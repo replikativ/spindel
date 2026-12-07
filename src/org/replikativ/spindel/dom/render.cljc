@@ -63,8 +63,9 @@
   setup, claims the ledger, clears the container and leaves the mount
   :failed; the next delivery mounts from scratch.
 
-  The public names are `render!`, `batch` and the mount readers `phase`,
-  `error`, `revision` and `on-revision`. `PMountHost`, the
+  `render!` returns an opaque `Mount`. The public names are `render!`,
+  `batch` and the mount operations `stop!`, `unmount!`, `phase`, `error`,
+  `revision` and `on-revision`. The `Mount` factory, `PMountHost`, the
   `MountDischarge` type and its factory are not API."
   (:require [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
@@ -114,15 +115,23 @@
 
 (defn- on-rev!
   "Calls `(f :ok)` once `(kind @rev)` reaches `n`, at once when it has;
-   `(f ::unmounted)` when the mount is torn down first."
+   `(f ::unmounted)` when the mount is torn down first. Every delivery
+   path claims the registration's flag first, so `f` runs at most once.
+   Returns the withdrawal: it takes the flag, so no claim succeeds after it
+   returns, and drops the waiter."
   [rev kind n f]
-  (let [[old _] (swap-vals! rev (fn [r]
+  (let [claim (atom false)
+        g (fn [x] (when (compare-and-set! claim false true) (f x)))
+        [old _] (swap-vals! rev (fn [r]
                                   (if (or (::closed r) (>= (get r kind 0) n))
                                     r
-                                    (update r :waiters conj [kind n f]))))]
-    (cond (::closed old) (f ::unmounted)
-          (>= (get old kind 0) n) (f :ok)))
-  nil)
+                                    (update r :waiters conj [kind n g claim]))))]
+    (cond (::closed old) (g ::unmounted)
+          (>= (get old kind 0) n) (g :ok))
+    (fn []
+      (reset! claim true)
+      (swap! rev update :waiters (fn [ws] (filterv #(not (identical? claim (nth % 3))) ws)))
+      nil)))
 
 (defn- ack!
   "Calls waiter `f` with `x`, isolated: a waiter is acknowledgement code,
@@ -149,18 +158,27 @@
 ;; ---------------------------------------------------------------------------
 ;; Reading a mount (tests, tooling)
 
-(defn phase "The mount's lifecycle phase." [state] (:phase @state))
-(defn ^:no-doc committed "The committed vdom, nil before a commit and after teardown." [state] (:current-vdom @state))
-(defn ^:no-doc ledger "The ledger: addr -> {kind {:cleanup :seq}}." [state] (:ledger @state))
-(defn error "The last error delivery shown, nil after a successful commit." [state] (:error @state))
-(defn ^:no-doc store "The mount's commit store." [state] (:store @state))
-(defn revision "The committed render revision." [state] (:revision @(:rev @state)))
-(defn ^:no-doc deferred-revision "How many deferred-effect flushes have ended." [state] (:deferred @(:rev @state)))
+(deftype Mount [state])
+#?(:clj (alter-meta! #'->Mount assoc :no-doc true))
+
+(defn- state-of [mount] (.-state ^Mount mount))
+
+(defn phase
+  "The mount's lifecycle phase: :pending :committing :mounted :failed
+   :stopped :tearing-down or :unmounted."
+  [mount]
+  (:phase @(state-of mount)))
+(defn ^:no-doc committed "The committed vdom, nil before a commit and after teardown." [mount] (:current-vdom @(state-of mount)))
+(defn ^:no-doc ledger "The ledger: addr -> {kind {:cleanup :seq}}." [mount] (:ledger @(state-of mount)))
+(defn error "The last error delivery shown, nil after a successful commit." [mount] (:error @(state-of mount)))
+(defn ^:no-doc store "The mount's commit store." [mount] (:store @(state-of mount)))
+(defn revision "The committed render revision." [mount] (:revision @(:rev @(state-of mount))))
+(defn ^:no-doc deferred-revision "How many deferred-effect flushes have ended." [mount] (:deferred @(:rev @(state-of mount))))
 
 (defn ^:no-doc clean?
   "Whether the mount holds no committed tree, caches or effects."
-  [state]
-  (let [s @state]
+  [mount]
+  (let [s @(state-of mount)]
     (and (nil? (:current-vdom s))
          (empty? (:ledger s))
          (empty? (:current s))
@@ -168,34 +186,39 @@
          (cache/store-empty? (:store s)))))
 
 (defn on-revision
-  "Calls `(cb :ok)` once the mount's render revision is at least `n` (at
-   once when it is), or `(cb ::unmounted)` when it is torn down first. The
-   callback runs on the thread that commits, under the world's gate."
-  [state n cb]
-  (on-rev! (:rev @state) :revision n cb))
+  "Calls `(cb :ok)` once the mount's render revision is at least `n`, or
+   `(cb ::unmounted)` when it is torn down first: exactly once unless
+   withdrawn. When the revision is already reached or the mount already
+   torn down, `cb` runs at once on the calling thread, before this returns;
+   otherwise on the thread that commits the revision or the teardown,
+   under the world's gate. Returns a withdrawal, a fn of no arguments:
+   after it returns no delivery starts (one already started may finish),
+   and the mount no longer holds `cb`. Withdrawing again does nothing."
+  [mount n cb]
+  (on-rev! (:rev @(state-of mount)) :revision n cb))
 
 (defn ^:no-doc on-deferred
   "As `on-revision`, for the count of ended deferred-effect flushes (the
    completion barrier of `:on-commit-deferred`)."
-  [state n cb]
-  (on-rev! (:rev @state) :deferred n cb))
+  [mount n cb]
+  (on-rev! (:rev @(state-of mount)) :deferred n cb))
 
 #?(:clj
    (defn ^:no-doc await-revision
      "Blocks until the render revision is at least `n`: :ok, ::unmounted, or
       ::timeout after `timeout-ms`."
-     [state n timeout-ms]
+     [mount n timeout-ms]
      (let [p (promise)]
-       (on-revision state n #(deliver p %))
+       (on-revision mount n #(deliver p %))
        (deref p timeout-ms ::timeout))))
 
 #?(:clj
    (defn ^:no-doc await-deferred
      "Blocks until `n` deferred-effect flushes have ended: :ok, ::unmounted,
       or ::timeout after `timeout-ms`."
-     [state n timeout-ms]
+     [mount n timeout-ms]
      (let [p (promise)]
-       (on-deferred state n #(deliver p %))
+       (on-deferred mount n #(deliver p %))
        (deref p timeout-ms ::timeout))))
 
 ;; ---------------------------------------------------------------------------
@@ -305,9 +328,10 @@
 
 (defn- unobserve!
   "Withdraws the mount's observation, exactly once (render! may store the
-   unobserve fn after a first commit already stopped the mount)."
+   unobserve fn after a first commit already stopped the mount), and drops
+   the root: the mount no longer holds the root's alias."
   [m]
-  (let [[old _] (swap-vals! m assoc :unobserved? true :unobserve nil)]
+  (let [[old _] (swap-vals! m assoc :unobserved? true :unobserve nil :root nil)]
     (when-let [u (:unobserve old)] (u))))
 
 (defn- stop-now! [m]
@@ -329,7 +353,7 @@
             (disch/remove-element! discharge a))
           (clear-container! discharge container)
           (cache/reset-store! store)))
-      (swap! m assoc :ledger {} :current {} :current-vdom nil :root nil)
+      (swap! m assoc :ledger {} :current {} :current-vdom nil)
       (close-rev! (:rev @m))
       (finally (swap! m assoc :phase :unmounted)))))
 
@@ -706,46 +730,56 @@
            (if (released? t) (f) (throw t))))
     nil))
 
-(defn- controller [m]
-  ;; On JS these callbacks share their enclosing lexical environment.
-  ;; Capture the mount state in a scope without render!'s root handle.
-  {:state m
-   :stop! (fn [] (in-world! m #(request! m :stop)))
-   :unmount! (fn [] (in-world! m #(request! m :unmount)))})
+(defn stop!
+  "Ends the mount's updates and keeps its DOM. Runs under the world's gate;
+   asked for while the mount runs user code (a ref, a cleanup), it waits
+   until that code returns. Returns nil."
+  [mount]
+  (let [m (state-of mount)] (in-world! m #(request! m :stop))))
+
+(defn unmount!
+  "Tears the mount down: its cleanups run and the container is cleared.
+   Runs under the world's gate; asked for while the mount runs user code,
+   it waits until that code returns. Returns nil."
+  [mount]
+  (let [m (state-of mount)] (in-world! m #(request! m :unmount))))
 
 (defn render!
   "Renders root handle `h` (a computation or source whose value is a vnode)
    into `container` through `discharge`, in the world `(:world opts)` or
-   `(sp/current-world)`. Returns {:state s :stop! f :unmount! g}.
+   `(sp/current-world)`, and returns the mount, an opaque `Mount`.
+
+   The mount observes `h`'s alias in that world (`in-world`; a handle of
+   another family is refused with :lineage) and holds the alias until its
+   observation is withdrawn: by `stop!`, `unmount!`, or the world's
+   release.
 
    The root's value is an element vnode, kept across commits while its
    tag, address and key stay the same and replaced as a whole otherwise. A
    root without an address (`el/fragment`, text) is replaced on every
    commit. A nil value keeps the last frame and commits nothing.
 
-   `:stop!` ends the updates and keeps the DOM; `:unmount!` tears the mount
-   down: the cleanups run, the container is cleared. Both run under the
-   world's gate; asked for while the mount runs user code (a ref, a
-   cleanup), they wait until that code returns. The one option is
-   `:world`; an unknown key is refused before anything is mounted, a key
-   given as nil is omitted."
+   `stop!` ends the updates and keeps the DOM; `unmount!` tears the mount
+   down. The one option is `:world`; an unknown key is refused before
+   anything is mounted, a key given as nil is omitted."
   ([container h discharge] (render! container h discharge {}))
   ([container h discharge opts]
    (let [{:keys [world]} (engine/options :render! #{:world} opts)
          w (or world (engine/current-world)
                (throw (ex-info "render!: no world (use sp/with-world or pass :world)" {})))
-         m (atom {:world w :root h :container container
+         a (engine/in-world w h)
+         m (atom {:world w :root a :container container
                   :phase :pending :request nil :busy false
                   :current-vdom nil :store (cache/new-store)
                   :ledger {} :current {} :deferred [] :seq 0
                   :next nil :posted? false :restore-pending []
                   :rev (new-rev)})
          _ (swap! m assoc :discharge (mount-discharge discharge m))
-         u (engine/with-world w (engine/observe! h (fn [v err?] (deliver! m v err?))))
+         u (engine/with-world w (engine/observe! a (fn [v err?] (deliver! m v err?))))
          ;; the fn holds the root's row (through its edge): dropped once used
          [old _] (swap-vals! m #(if (:unobserved? %) % (assoc % :unobserve u)))]
      (when (:unobserved? old) (u))
-     (controller m))))
+     (->Mount m))))
 
 #?(:clj
    (defmacro batch

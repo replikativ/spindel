@@ -14,7 +14,7 @@
            extended (conj base "d")
            items (core/signal base)
            root (spin (el/ul (ifor-each identity (track items) (fn [x] (el/li x)))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge log]} (:mock env)
            [ul] (mock/children discharge :container)
            before (mock/children discharge ul)]
@@ -34,4 +34,4 @@
               (frequencies (map :op (filter #(= ul (:parent %)) @log)))))
        (is (= [ul] (mock/children discharge :container)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

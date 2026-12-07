@@ -35,7 +35,7 @@
           (swap! runs inc)
           (el/div (el/button {:on-click on-click} "go") (str x "," y)))))
 
-(defn- button-addr [state] (:addr (first (:children (render/committed state)))))
+(defn- button-addr [mount] (:addr (first (:children (render/committed mount)))))
 
 ;; ---------------------------------------------------------------------------
 ;; CB1: two writes in one batch, one commit
@@ -48,13 +48,13 @@
            runs (atom 0)
            returned (atom nil)
            root (root-of a b runs (fn [_] (batch (reset! a 1) (reset! b 2))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (reset! runs 0)
-       ((handler env (button-addr state) :on-click) {})
-       (reset! returned [@runs (render/revision state)])
+       ((handler env (button-addr ctl) :on-click) {})
+       (reset! returned [@runs (render/revision ctl)])
        (fx/settle! env)
        (is (= 1 @runs) "one root run")
-       (is (= 2 (render/revision state)) "one commit")
+       (is (= 2 (render/revision ctl)) "one commit")
        (when (:inline? env)
          (is (= [1 2] @returned) "before the handler returns (inline, within the budget)"))
        (is (= [[:div {} [:button {} "go"] "1,2"]] (mock/dom (d env) :container)))
@@ -68,12 +68,12 @@
             b (core/signal 0)
             runs (atom 0)
             root (root-of a b runs (fn [_] (reset! a 1) (reset! b 2)))
-            {:keys [state] :as ctl} (fx/render! env root)]
+            ctl (fx/render! env root)]
         (reset! runs 0)
-        ((handler env (button-addr state) :on-click) {})
+        ((handler env (button-addr ctl) :on-click) {})
         (fx/settle! env)
         (is (= 2 @runs))
-        (is (= 3 (render/revision state)) "two commits")
+        (is (= 3 (render/revision ctl)) "two commits")
         (fx/unmount! env ctl)))))
 
 ;; ---------------------------------------------------------------------------
@@ -86,13 +86,13 @@
    (fn [env]
      (let [v (core/signal (vnode 0))
            seen (atom [])
-           {:keys [state] :as ctl} (fx/render! env v)]
+           ctl (fx/render! env v)]
        (core/observe! v (fn [x _] (swap! seen conj (:attrs x))))
        (fx/settle! env)
        (batch (reset! v (vnode 1)) (reset! v (vnode 2)))
        (fx/settle! env)
        (is (= [{:id "v0"} {:id "v2"}] @seen) "a plain observer sees the newest delivery")
-       (is (= 2 (render/revision state)) "the mount commits once")
+       (is (= 2 (render/revision ctl)) "the mount commits once")
        (is (= [[:div {:id "v2"} "2"]] (mock/dom (d env) :container)) "the newest")
        (fx/unmount! env ctl)))))
 
@@ -129,7 +129,7 @@
       (fn [env]
         (let [a (core/signal 0)
               root (spin (el/div (str (iv/get-new (track a)))))
-              {:keys [state] :as ctl} (fx/render! env root)
+              ctl (fx/render! env root)
               thrown (try (batch (reset! a 1) (throw (ex-info "after the write" {}))) nil
                           (catch #?(:clj Exception :cljs :default) e (ex-message e)))]
           (fx/settle! env)
@@ -137,7 +137,7 @@
             (is (= "after the write" thrown) "inline, the throw reaches the caller")
             (is (nil? thrown) "queued, it is reported by the processing thread"))
           (is (= [[:div {} "1"]] (mock/dom (d env) :container)) "the first write stays and propagates")
-          (is (= 2 (render/revision state)))
+          (is (= 2 (render/revision ctl)))
           (fx/unmount! env ctl))))))
 
 ;; ---------------------------------------------------------------------------
@@ -175,12 +175,12 @@
                             (if (< i (count mids))
                               (recur (inc i) (+ acc (core/await (nth mids i))))
                               (el/div (str acc)))))
-               {:keys [state] :as ctl} (fx/render! env root)]
+               ctl (fx/render! env root)]
            (reset! seen [])
            (batch (reset! a 1) (reset! b 2))
-           (is (= 1 (render/revision state)) "the commit has not landed when the batch returns")
+           (is (= 1 (render/revision ctl)) "the commit has not landed when the batch returns")
            (fx/settle! env)
-           (is (= 2 (render/revision state)) "it comes in a later turn")
+           (is (= 2 (render/revision ctl)) "it comes in a later turn")
            (is (every? #{[1 2]} @seen) "no computation saw one write without the other")
            (is (= [[:div {} (str (+ 66 36))]] (mock/dom (d env) :container)))
            (fx/unmount! env ctl))))))

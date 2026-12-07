@@ -34,6 +34,8 @@
   (every? (fn [[_ calls]] (= #{[true 1] [false 1]} (set (frequencies (map second calls)))))
           (group-by first log)))
 
+(def ^:private request-fn {:stop! render/stop! :unmount! render/unmount!})
+
 (defn- dom [env] (mock/dom (:discharge (:mock env)) :container))
 
 (defn- clears
@@ -49,18 +51,18 @@
   (fx/each-world
    (fn [env]
      (let [root (spin (el/div {:id "r"} (el/p "hello")))
-           {:keys [state] :as ctl} (fx/render! env root)]
-       (is (= :mounted (render/phase state)))
-       (is (= 1 (render/revision state)))
+           ctl (fx/render! env root)]
+       (is (= :mounted (render/phase ctl)))
+       (is (= 1 (render/revision ctl)))
        (is (= [[:div {:id "r"} [:p {} "hello"]]] (dom env)))
-       (is (identical? (fx/read! env root) (render/committed state))
+       (is (identical? (fx/read! env root) (render/committed ctl))
            "the committed vdom is the root's value")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))
-       (is (= ::render/unmounted (render/await-revision state 5 100)) "a later waiter is released")
+       (is (empty? (fx/leftovers env ctl)))
+       (is (= ::render/unmounted (render/await-revision ctl 5 100)) "a later waiter is released")
        (testing "unmount is idempotent"
          (fx/unmount! env ctl)
-         (is (= :unmounted (render/phase state)))
+         (is (= :unmounted (render/phase ctl)))
          (is (= 2 (clears env))))
        (is (empty? (fx/violations)))))))
 
@@ -70,16 +72,16 @@
      (let [s (core/signal 1)
            root (spin (let [x (iv/get-new (track s))]
                         (el/div {:class (str "c" x)} (str x))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (is (= [[:div {:class "c1"} "1"]] (dom env)))
        (fx/write! env s 2)
        (is (= [[:div {:class "c2"} "2"]] (dom env)))
-       (is (= 2 (render/revision state)))
-       (is (identical? (fx/read! env root) (render/committed state)))
+       (is (= 2 (render/revision ctl)))
+       (is (identical? (fx/read! env root) (render/committed ctl)))
        (fx/unmount! env ctl)
        (fx/write! env s 3)
-       (is (= 2 (render/revision state)) "no commit after teardown")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (= 2 (render/revision ctl)) "no commit after teardown")
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest the-revision-waiter
   (fx/with-world
@@ -87,20 +89,20 @@
     (fn [env]
       (let [s (core/signal 1)
             root (spin (el/div (str (iv/get-new (track s)))))
-            {:keys [state] :as ctl} (fx/render! env root)]
-        (is (= :ok (render/await-revision state 1 10)) "reached: returns at once")
-        (is (= ::render/timeout (render/await-revision state 2 10)))
-        (let [f (future (render/await-revision state 2 5000))]
+            ctl (fx/render! env root)]
+        (is (= :ok (render/await-revision ctl 1 10)) "reached: returns at once")
+        (is (= ::render/timeout (render/await-revision ctl 2 10)))
+        (let [f (future (render/await-revision ctl 2 5000))]
           (Thread/sleep 20)
           (fx/write! env s 2)
           (is (= :ok (deref f 5000 :hung)) "a commit wakes the waiter"))
-        (let [f (future (render/await-revision state 10 5000))]
+        (let [f (future (render/await-revision ctl 10 5000))]
           (Thread/sleep 20)
           (fx/unmount! env ctl)
           (is (= ::render/unmounted (deref f 5000 :hung)) "teardown releases it"))
         (testing "on-revision calls back"
           (let [seen (atom nil)]
-            (render/on-revision state 1 #(reset! seen %))
+            (render/on-revision ctl 1 #(reset! seen %))
             (is (= ::render/unmounted @seen))))))))
 
 ;; ---------------------------------------------------------------------------
@@ -122,20 +124,20 @@
                 ctl (volatile! nil)
                 other (fn [v _]
                         (when (= "2" (get-in v [:children 0 :content]))
-                          ((get @ctl request))))
+                          ((request-fn request) @ctl)))
                 _ (when (= order :callback-queued) (core/observe! root other))
-                {:keys [state] :as c} (fx/render! env root)]
+                c (fx/render! env root)]
             (vreset! ctl c)
             (when (= order :flush-posted) (core/observe! root other))
             (fx/settle! env)
             (fx/write! env s 2)
-            (is (= 1 (render/revision state)) "the queued delivery did not commit")
-            (is (= (if (= request :unmount!) :unmounted :stopped) (render/phase state)))
+            (is (= 1 (render/revision c)) "the queued delivery did not commit")
+            (is (= (if (= request :unmount!) :unmounted :stopped) (render/phase c)))
             (if (= request :unmount!)
-              (is (empty? (fx/leftovers env state)))
+              (is (empty? (fx/leftovers env c)))
               (is (= [[:div {} "1"]] (dom env)) "a stopped mount keeps its DOM"))
             (fx/write! env s 3)
-            (is (= 1 (render/revision state)) "and nothing later commits")))))))
+            (is (= 1 (render/revision c)) "and nothing later commits")))))))
 
 ;; ---------------------------------------------------------------------------
 ;; M2: :unmount! from a mount ref during the first commit
@@ -146,7 +148,7 @@
      (let [d (core/deferred)
            log (atom [])
            ctl (volatile! nil)
-           unmount! #((:unmount! @ctl))
+           unmount! #(render/unmount! @ctl)
            root (spin (let [x (await d)]
                         (el/div {:ref (ref-fn log :outer)}
                                 (el/span {:ref (fn [el]
@@ -155,17 +157,17 @@
                                                  ;; nil call during the teardown
                                                  (unmount!) (unmount!))}
                                          (str x)))))
-           {:keys [state] :as c} (fx/render! env root)]
+           c (fx/render! env root)]
        (vreset! ctl c)
-       (is (= :pending (render/phase state)))
+       (is (= :pending (render/phase c)))
        (core/deliver! d "x")
        (fx/settle! env)
-       (is (= :unmounted (render/phase state)) "the commit completed, then the teardown")
+       (is (= :unmounted (render/phase c)) "the commit completed, then the teardown")
        (is (= [[:inner true] [:inner false]] @log)
            "the outer ref, after the request, never ran; the inner one is claimed once")
-       (is (= 1 (render/revision state)) "the commit counted")
+       (is (= 1 (render/revision c)) "the commit counted")
        (is (= 2 (clears env)) "one mount, one teardown")
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env c)))))))
 
 (deftest m2-a-ref-writes-a-signal-of-its-world
   (fx/each-world
@@ -175,14 +177,14 @@
            wrote (atom nil)
            root (spin (let [_ (await d) x (iv/get-new (track s))]
                         (el/div {:ref (fn [el] (when el (reset! wrote (core/write! s 5))))} (str x))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (core/deliver! d true)
        (fx/settle! env)
        (is (= 5 @wrote) "the write ran at once")
-       (is (= 2 (render/revision state)) "the next delivery committed after the first commit")
+       (is (= 2 (render/revision ctl)) "the next delivery committed after the first commit")
        (is (= [[:div {} "5"]] (dom env)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; M3: :unmount! from another thread during a slow commit waits for it
@@ -198,10 +200,10 @@
                          (el/div (if (= x 2)
                                    (el/span {:ref (fn [el] (when el (deliver in-commit true) (deref release 5000 nil) nil))} "slow")
                                    (el/i "fast")))))
-            {:keys [state] :as ctl} (fx/render! env root)
+            ctl (fx/render! env root)
             writer (future (core/write! s 2))]
         (is (true? (deref in-commit 5000 false)) "the slow commit runs")
-        (let [unmounter (future ((:unmount! ctl)) :done)
+        (let [unmounter (future (render/unmount! ctl) :done)
               ingress (aget ^objects (:w env) rw/W-INGRESS)
               deadline (+ (System/currentTimeMillis) 5000)]
           ;; the acknowledgement: the unmount's item is queued behind the commit
@@ -213,8 +215,8 @@
           (is (= :done (deref unmounter 5000 :hung))))
         (deref writer 5000 nil)
         (fx/settle! env)
-        (is (= 2 (render/revision state)) "the slow commit completed; none after the teardown")
-        (is (empty? (fx/leftovers env state)))))))
+        (is (= 2 (render/revision ctl)) "the slow commit completed; none after the teardown")
+        (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; M4: the control object kept after unmount holds no tree
@@ -244,12 +246,12 @@
     (fn [env]
       (let [kept (atom nil)
             run (atom nil)
-            {:keys [state] :as ctl} (m4-mount env kept run)
-            weak (java.lang.ref.WeakReference. (render/committed state))
+            ctl (m4-mount env kept run)
+            weak (java.lang.ref.WeakReference. (render/committed ctl))
             mounted? (some? (.get weak))]
         (is mounted?)
         (fx/unmount! env ctl)
-        (is (nil? (render/committed state)))
+        (is (nil? (render/committed ctl)))
         (gc! env)
         (let [run-gone? (nil? (.get ^java.lang.ref.WeakReference @run))]
           (is run-gone? "a retained child computation does not keep its creator's run (D8)"))
@@ -257,7 +259,7 @@
         (gc! env)
         (let [tree-gone? (nil? (.get weak))]
           (is tree-gone? "with the child dropped too, the vnode tree is collectable"))
-        (is (= :unmounted (render/phase (:state ctl))))))))
+        (is (= :unmounted (render/phase ctl)))))))
 
 (deftest m4-a-retained-child-releases-its-ancestors-result
   (fx/with-world
@@ -265,8 +267,8 @@
     (fn [env]
       (let [kept (atom nil)
             run (atom nil)
-            {:keys [state] :as ctl} (m4-mount env kept run)
-            weak (java.lang.ref.WeakReference. (render/committed state))]
+            ctl (m4-mount env kept run)
+            weak (java.lang.ref.WeakReference. (render/committed ctl))]
         (fx/unmount! env ctl)
         (gc! env)
         (let [child-kept? (some? @kept)
@@ -290,10 +292,10 @@
        (fx/settle! env)
        (fx/unmount! env c1)
        (fx/write! env s 2)
-       (is (empty? (fx/leftovers env (:state c1))))
+       (is (empty? (fx/leftovers env c1)))
        (is (= [[:div {:id "b"} "2"]] (mock/dom (:discharge m2) :container)) "the other mount still commits")
-       (is (= 2 (render/revision (:state c2))))
-       (is (= 1 (count (render/ledger (:state c2)))))
+       (is (= 2 (render/revision c2)))
+       (is (= 1 (count (render/ledger c2))))
        (is (= 1 (count @(:elements m2))))
        (is (= [[:a true] [:b true] [:a false]] @log))
        (fx/unmount! env c2)
@@ -320,25 +322,25 @@
    (fn [env]
      (let [s (core/signal 1)
            log (atom [])
-           {:keys [state] :as ctl} (fx/render! env (failing-root s log))]
+           ctl (fx/render! env (failing-root s log))]
        (fail-span! env true)
        (fx/write! env s 2)
-       (is (= :failed (render/phase state)))
+       (is (= :failed (render/phase ctl)))
        (is (= [[:root true] [:root false]] @log)
            "M7: the ref of the subtree the failed commit attached never ran; the mounted ones are claimed")
-       (is (empty? (render/ledger state)) "M6: the ledger is empty")
+       (is (empty? (render/ledger ctl)) "M6: the ledger is empty")
        (is (empty? @(:elements (:mock env))) "no stale registry entry")
        (is (empty? (mock/children (:discharge (:mock env)) :container)))
-       (is (= 1 (render/revision state)) "a failed commit does not count")
-       (is (some? (render/error state)))
+       (is (= 1 (render/revision ctl)) "a failed commit does not count")
+       (is (some? (render/error ctl)))
        (fail-span! env false)
        (fx/write! env s 3)
-       (is (= :mounted (render/phase state)) "the next delivery remounts")
+       (is (= :mounted (render/phase ctl)) "the next delivery remounts")
        (is (= [[:div {} [:p {} "x"] [:i {} "3"]]] (dom env)))
-       (is (nil? (render/error state)))
+       (is (nil? (render/error ctl)))
        (is (= [[:root true] [:root false] [:x true] [:root true]] @log))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; M8: :stop! from a mount ref during a commit
@@ -354,19 +356,19 @@
                         (el/div {:ref (ref-fn log :outer)}
                                 (el/span {:ref (fn [el]
                                                  (swap! log conj [:inner (some? el)])
-                                                 (when el ((:stop! @ctl))))}
+                                                 (when el (render/stop! @ctl)))}
                                          (str x)))))
-           {:keys [state] :as c} (fx/render! env root)]
+           c (fx/render! env root)]
        (vreset! ctl c)
        (core/deliver! d true)
        (fx/settle! env)
-       (is (= :stopped (render/phase state)))
+       (is (= :stopped (render/phase c)))
        (is (= [[:inner true] [:outer true]] @log) "a stop lets the commit run everything")
        (fx/write! env s 2)
-       (is (= 1 (render/revision state)) "no later commit")
+       (is (= 1 (render/revision c)) "no later commit")
        (is (= [[:div {} [:span {} "1"]]] (dom env)) "the DOM stays")
        (fx/unmount! env c)
-       (is (empty? (fx/leftovers env state)))
+       (is (empty? (fx/leftovers env c)))
        (is (once-each? @log))))))
 
 ;; ---------------------------------------------------------------------------
@@ -381,16 +383,16 @@
                ctl (volatile! nil)
                root (spin (let [x (iv/get-new (track s))]
                             (el/div (when (= x 1)
-                                      (el/p {:ref (fn [_] #((get @ctl request)))} "p"))
+                                      (el/p {:ref (fn [_] #((request-fn request) @ctl))} "p"))
                                     (if (= x 2) (el/span "bad") (el/i "ok")))))
-               {:keys [state] :as c} (fx/render! env root)]
+               c (fx/render! env root)]
            (vreset! ctl c)
            (fail-span! env true)
            (fx/write! env s 2)
-           (is (= (if (= request :unmount!) :unmounted :stopped) (render/phase state))
+           (is (= (if (= request :unmount!) :unmounted :stopped) (render/phase c))
                "never :failed")
            (when (= request :stop!) (fx/unmount! env c))
-           (is (empty? (fx/leftovers env state)))))))))
+           (is (empty? (fx/leftovers env c)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; M10: the observe error ::released
@@ -400,13 +402,13 @@
    (fn [env]
      (let [log (atom [])
            root (spin (el/div {:ref (ref-fn log :r)} "r"))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (core/release-world! (:w env))
        (fx/settle! env)
-       (is (= :stopped (render/phase state)))
+       (is (= :stopped (render/phase ctl)))
        (is (= [[:div {} "r"]] (dom env)) "the DOM stays")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)) "a later :unmount! tears down")
+       (is (empty? (fx/leftovers env ctl)) "a later :unmount! tears down")
        (is (once-each? @log))))))
 
 ;; ---------------------------------------------------------------------------
@@ -418,10 +420,10 @@
   (fx/each-world
    (fn [env]
      (let [v (core/signal (vnode 0))
-           {:keys [state] :as ctl} (fx/render! env v)]
+           ctl (fx/render! env v)]
        (engine/host! (:w env) #(do (reset! v (vnode 1)) (reset! v (vnode 2))))
        (fx/settle! env)
-       (is (= 2 (render/revision state)) "two deliveries, one commit")
+       (is (= 2 (render/revision ctl)) "two deliveries, one commit")
        (is (= [[:div {:id "v2"} "2"]] (dom env)) "of the newest")
        (fx/unmount! env ctl)))))
 
@@ -431,13 +433,13 @@
      (let [s (core/signal 1)
            w (:w env)
            root (spin (el/div (str (iv/get-new (track s)))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            _ (core/observe! root (fn [vn _]
                                    (when (= "2" (get-in vn [:children 0 :content]))
                                      (core/send-world! w #(core/write! s 3)))))]
        (fx/settle! env)
        (fx/write! env s 2)
-       (is (= 3 (render/revision state)) "the flush committed the older delivery, a second one the newest")
+       (is (= 3 (render/revision ctl)) "the flush committed the older delivery, a second one the newest")
        (is (= [[:div {} "3"]] (dom env)))
        (fx/unmount! env ctl)))))
 
@@ -449,17 +451,17 @@
             ;; each committed tree records itself: its hook fn is new every time
             node (fn [i] (el/div {:id (str "v" i) :on-commit (fn [_] (swap! commits conj i) nil)} (str i)))
             v (core/signal (node 0))
-            {:keys [state] :as ctl} (fx/render! env v)]
+            ctl (fx/render! env v)]
         (engine/host! (:w env) #(dotimes [i 10] (reset! v (node (inc i)))))
         (fx/settle! env)
         (is (= [0 10] @commits) "the mount receives the newest pending tree")
         (is (= [[:div {:id "v10"} "10"]] (dom env)) "the final committed tree is the newest delivery")
-        (is (= 2 (render/revision state)))
+        (is (= 2 (render/revision ctl)))
         (fx/unmount! env ctl)
         (engine/host! (:w env) #(dotimes [i 10] (reset! v (node (+ 20 i)))))
         (fx/settle! env)
         (is (= [0 10] @commits) "no commit after :unmount!")
-        (is (empty? (fx/leftovers env state)))))))
+        (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest cb4-observers-deliver-the-latest-value-and-accumulated-deltas
   (fx/each-world
@@ -469,7 +471,7 @@
            deltas (atom [])
            root (spin (el/ul (str (iv/get-new (track s)))))
            dc (spin (:deltas (track s)))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (core/observe! s (fn [x _] (swap! seen conj x)))
        (core/observe! dc (fn [x _] (when x (swap! deltas conj x))))
        (fx/settle! env)
@@ -479,7 +481,7 @@
        (is (= [[{:delta :add :path [0] :value :a} {:delta :add :path [1] :value :b}]] @deltas)
            "a delta-valued observer sees both deltas")
        (is (= [:a :b] (fx/read! env s)) "value-async is unchanged")
-       (is (= 2 (render/revision state)) "the mount commits once")
+       (is (= 2 (render/revision ctl)) "the mount commits once")
        (fx/unmount! env ctl)))))
 
 (deftest cb6-delivery-kinds
@@ -488,39 +490,39 @@
      ;; the mount's observe callback fed synthetic deliveries, two per host item
      (let [v (core/signal (vnode 0))
            w (:w env)]
-       (let [{:keys [state] :as ctl} (fx/render! env v)
-             deliver! (fn [x err?] (#'render/deliver! state x err?))
+       (let [ctl (fx/render! env v)
+             deliver! (fn [x err?] (#'render/deliver! (.-state ctl) x err?))
              boom (ex-info "boom" {})]
          (testing "error then success in one batch: a commit, no overlay"
            (engine/host! w #(do (deliver! boom true) (deliver! (vnode 1) false)))
            (fx/settle! env)
-           (is (= 2 (render/revision state)))
-           (is (nil? (render/error state))))
+           (is (= 2 (render/revision ctl)))
+           (is (nil? (render/error ctl))))
          (testing "success then error: the overlay, the last frame kept"
            (engine/host! w #(do (deliver! (vnode 2) false) (deliver! boom true)))
            (fx/settle! env)
-           (is (= 2 (render/revision state)))
-           (is (= boom (render/error state)))
+           (is (= 2 (render/revision ctl)))
+           (is (= boom (render/error ctl)))
            (is (= [[:div {:id "v1"} "1"]] (dom env)))
-           (is (= :mounted (render/phase state))))
+           (is (= :mounted (render/phase ctl))))
          (testing "::released with a flush posted: stopped, the flush does nothing"
            (engine/host! w #(do (deliver! (vnode 3) false) (deliver! (engine/released-ex) true)))
            (fx/settle! env)
-           (is (= :stopped (render/phase state)))
-           (is (= 2 (render/revision state))))
+           (is (= :stopped (render/phase ctl)))
+           (is (= 2 (render/revision ctl))))
          (fx/unmount! env ctl)
-         (is (empty? (fx/leftovers env state))))))))
+         (is (empty? (fx/leftovers env ctl))))))))
 
 (deftest cb6-an-initial-delivery-and-writes-before-the-flush
   (fx/with-world
     {:inline? false :budget 8}
     (fn [env]
       (let [v (core/signal (vnode 0))
-            {:keys [state] :as ctl} (render/render! :container v (:discharge (:mock env)))]
+            ctl (render/render! :container v (:discharge (:mock env)))]
         (core/write! v (vnode 1))
         (core/write! v (vnode 2))
         (fx/settle! env)
-        (is (= 1 (render/revision state)) "one commit")
+        (is (= 1 (render/revision ctl)) "one commit")
         (is (= [[:div {:id "v2"} "2"]] (dom env)) "the first commit shows the newest")
         (fx/unmount! env ctl)))))
 
@@ -557,7 +559,7 @@
               (is (= v (wait-for read-result)))
               (fx/settle! env)
               (is (pos? (wait-for handed-off)) "the competing turn queued its drainer")
-              (is (= 1 (render/revision (:state (wait-for ctl)))))
+              (is (= 1 (render/revision (wait-for ctl))))
               (finally
                 (deliver empty-poll true)
                 (wait-for handed-off)

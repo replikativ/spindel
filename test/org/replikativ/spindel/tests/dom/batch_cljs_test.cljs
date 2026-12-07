@@ -43,13 +43,13 @@
                m (mock/make-mock)]
            (core/with-world w
              (let [a (core/signal 0)
-                   {:keys [state] :as ctl} (render/render! :container (spin (el/div (str (iv/get-new (track a)))))
-                                                           (:discharge m))
+                   ctl (render/render! :container (spin (el/div (str (iv/get-new (track a)))))
+                                       (:discharge m))
                    thrown (try (batch (reset! a 1) (throw (ex-info "after the write" {}))) nil
                                (catch :default e (ex-message e)))]
                (is (= "after the write" thrown) "inline, the throw reaches the caller")
-               (render/on-revision state 2
+               (render/on-revision ctl 2
                                    (fn [_]
                                      (is (= [[:div {} "1"]] (mock/dom (:discharge m) :container))
                                          "the first write stays and propagates")
-                                     (js/setTimeout (fn [] ((:unmount! ctl)) (core/release-world! w) (done)) 0))))))))
+                                     (js/setTimeout (fn [] (render/unmount! ctl) (core/release-world! w) (done)) 0))))))))

@@ -39,4 +39,4 @@
              (is (empty? (filter #(#{:create-element :insert-child :remove-child :replace-child
                                      :move-child :set-attr :remove-attr} (:op %)) @log))))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))

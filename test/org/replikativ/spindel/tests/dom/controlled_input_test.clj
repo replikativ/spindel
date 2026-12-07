@@ -23,8 +23,8 @@
 
 (defn- input-el
   "The mock element of the input, the first child of the root's div."
-  [env state]
-  (get @(:elements (:mock env)) (:addr (first (:children (render/committed state))))))
+  [env mount]
+  (get @(:elements (:mock env)) (:addr (first (:children (render/committed mount))))))
 
 (defn- type!
   "The user types: the property changes, then the input event fires."
@@ -48,8 +48,8 @@
 (defn- mount [env extra]
   (let [t (core/signal "12")
         u (core/signal 0)
-        {:keys [state] :as ctl} (fx/render! env (digits-root env t u #(extra u)))]
-    {:t t :u u :state state :ctl ctl :el (input-el env state)}))
+        ctl (fx/render! env (digits-root env t u #(extra u)))]
+    {:t t :u u :ctl ctl :el (input-el env ctl)}))
 
 (deftest cb5a-a-rejected-keystroke-is-reverted
   (fx/with-world
@@ -65,9 +65,9 @@
   (fx/with-world
     {}
     (fn [env]
-      (let [{:keys [el state ctl]} (mount env #(swap! % inc))]
+      (let [{:keys [el ctl]} (mount env #(swap! % inc))]
         (type! env el "12a")
-        (is (= 2 (render/revision state)) "the unrelated commit lands")
+        (is (= 2 (render/revision ctl)) "the unrelated commit lands")
         (is (= "12" (mock/prop (d env) el :value)) "and the value is restored")
         (fx/unmount! env ctl)))))
 
@@ -83,13 +83,13 @@
                            (if (< i (count mids))
                              (recur (inc i) (+ acc (core/await (nth mids i))))
                              (el/div (el/input {:value v :on-input h}) (str acc))))))
-            {:keys [state] :as ctl} (fx/render! env root)
-            el (input-el env state)]
+            ctl (fx/render! env root)
+            el (input-el env ctl)]
         (type! env el "123")
-        (is (= 1 (render/revision state)) "the commit has not landed: the check is withdrawn")
+        (is (= 1 (render/revision ctl)) "the commit has not landed: the check is withdrawn")
         (is (= "123" (mock/prop (d env) el :value)) "the typed value stays")
         (fx/settle! env)
-        (is (= 2 (render/revision state)))
+        (is (= 2 (render/revision ctl)))
         (is (= "123" (mock/prop (d env) el :value)) "the later commit sets the same value")
         (is (empty? (prop-writes env)) "no restore write")
         (fx/unmount! env ctl)))))
@@ -101,8 +101,8 @@
       (let [c (core/signal false)
             h (fn [_] nil)                        ; the toggle is rejected
             root (spin (el/div (el/input {:type "checkbox" :checked (iv/get-new (track c)) :on-change h})))
-            {:keys [state] :as ctl} (fx/render! env root)
-            el (input-el env state)]
+            ctl (fx/render! env root)
+            el (input-el env ctl)]
         (mock/set-prop! (d env) el :checked true)
         ((get (mock/attrs-of (d env) el) :on-change) {:target el})
         (is (false? (mock/prop (d env) el :checked)))
@@ -112,9 +112,9 @@
   (fx/with-world
     {}
     (fn [env]
-      (let [{:keys [el state ctl]} (mount env (fn [_]))]
+      (let [{:keys [el ctl]} (mount env (fn [_]))]
         (type! env el "123")
-        (is (= 2 (render/revision state)) "one commit")
+        (is (= 2 (render/revision ctl)) "one commit")
         (is (= "123" (mock/prop (d env) el :value)))
         (is (empty? (prop-writes env)) "no restore write")
         (fx/unmount! env ctl)))))
@@ -155,16 +155,16 @@
       (fx/with-world
         {:budget budget}
         (fn [env]
-          (let [{:keys [el u state ctl]} (mount env (fn [_]))
+          (let [{:keys [el u ctl]} (mount env (fn [_]))
                 deferred? (atom false)]
             (engine/no-inline (core/write! u 1))
-            (add-watch state ::pending (fn [_ _ _ n] (when (seq (:restore-pending n)) (reset! deferred? true))))
+            (add-watch (.-state ctl) ::pending (fn [_ _ _ n] (when (seq (:restore-pending n)) (reset! deferred? true))))
             (type! env el "12a")
-            (remove-watch state ::pending)
+            (remove-watch (.-state ctl) ::pending)
             (when (and @deferred? (= "12a" (mock/prop (d env) el :value)))
               (reset! hit budget)
               (fx/settle! env)
-              (is (= 2 (render/revision state)) "the flush commits")
+              (is (= 2 (render/revision ctl)) "the flush commits")
               (is (= "12a" (mock/prop (d env) el :value)) "but does not restore")
               (is (empty? (prop-writes env))))
             (fx/settle! env)
@@ -177,10 +177,10 @@
       {}
       (fn [env]
         (let [ctl (volatile! nil)
-              {:keys [el state] :as m} (mount env (fn [_] ((:unmount! @ctl))))]
+              {:keys [el] :as m} (mount env (fn [_] (render/unmount! @ctl)))]
           (vreset! ctl (:ctl m))
           (type! env el "12a")
-          (is (= :unmounted (render/phase state)))
+          (is (= :unmounted (render/phase @ctl)))
           (is (empty? (prop-writes env)) "no restore, no throw")))))
   (testing "the handler removes the target's element"
     (fx/with-world
@@ -191,8 +191,8 @@
               h (fn [_] (reset! show false))
               root (spin (let [v (iv/get-new (track t)) sh (iv/get-new (track show))]
                            (el/div (when sh (el/input {:value v :on-input h})))))
-              {:keys [state] :as ctl} (fx/render! env root)
-              el (input-el env state)]
+              ctl (fx/render! env root)
+              el (input-el env ctl)]
           (type! env el "12a")
           (is (= [[:div {}]] (mock/dom (d env) :container)))
           (is (empty? (prop-writes env)) "no restore, no throw")

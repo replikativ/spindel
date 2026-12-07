@@ -34,7 +34,7 @@
                                                              ;; the library owns the children
                                                              (library-child! d el))
                                                  :on-unmount (fn [x] (swap! log conj [:unmount x]))})))))
-           {:keys [state] :as ctl} (fx/render! env root)]
+           ctl (fx/render! env root)]
        (is (= [[:mount true]] @log) "on-mount sees the attached container")
        (is (= [[:div {} [:pre {:class "a"} "library"]]] (mock/dom d :container)))
        (fx/write! env cls "b")
@@ -45,7 +45,7 @@
        (is (= [[:mount true] [:unmount nil]] @log) "on-unmount is the cleanup, called once with nil")
        (fx/unmount! env ctl)
        (is (= 2 (count @log)))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest a-foreign-node-without-on-unmount
   (fx/each-world
@@ -64,8 +64,8 @@
            unm (fn [_] (swap! events conj :unmount) (throw (ex-info "cleanup failed" {})))
            root (spin (el/main (foreign-node {:class "default" :on-mount ref :on-unmount unm})
                                (foreign-node {:tag :pre :on-unmount unm})))
-           {:keys [state] :as ctl} (fx/render! env root)
-           [first-node second-node] (:children (render/committed state))]
+           ctl (fx/render! env root)
+           [first-node second-node] (:children (render/committed ctl))]
        (is (= :div (:tag first-node)))
        (is (= :pre (:tag second-node)))
        (is (= {:class "default"} (:attrs first-node)))
@@ -76,4 +76,4 @@
        (fx/unmount! env ctl)
        (is (= [:mount :unmount] @events) "the mount that threw registered no cleanup")
        (is (= [:effect-error] (mapv :kind (fx/violations))))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

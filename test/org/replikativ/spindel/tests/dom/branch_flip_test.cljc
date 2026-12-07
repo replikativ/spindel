@@ -37,4 +37,4 @@
            (is (= 2 @branch-runs))
            (when nested? (is (= 1 @parent-runs)))
            (fx/unmount! env ctl)
-           (is (empty? (fx/leftovers env (:state ctl))))))))))
+           (is (empty? (fx/leftovers env ctl)))))))))

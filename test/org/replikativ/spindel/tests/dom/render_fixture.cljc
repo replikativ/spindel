@@ -186,7 +186,7 @@
 
 (defn render!
   "render! of root `h` on `env`'s mock with container :container; settles.
-   Returns the control map."
+   Returns the mount."
   [env h]
   (let [ctl (render/render! :container h (:discharge (:mock env)))]
     (settle! env)
@@ -226,9 +226,9 @@
 (defn on-revision
   "Calls `(k x)` once the mount's revision reaches `n`, `x` the waiter's
    answer. JVM: runs the handed off work first."
-  [env state n k]
+  [env mount n k]
   #?(:clj (settle! env))
-  (render/on-revision state n k))
+  (render/on-revision mount n k))
 
 (defn after-turns
   "Continues outside the revision callback once the world's handed-off
@@ -244,8 +244,8 @@
                            (f))))]
                (js/setTimeout step 0)))))
 
-(defn unmount! [env ctl] (call! env (:unmount! ctl)) (settle! env))
-(defn stop! [env ctl] (call! env (:stop! ctl)) (settle! env))
+(defn unmount! [env mount] (call! env #(render/unmount! mount)) (settle! env))
+(defn stop! [env mount] (call! env #(render/stop! mount)) (settle! env))
 
 (defn write!
   "Writes `v` to source `h` (a host item; it does not wait) and settles."
@@ -264,14 +264,14 @@
    the mock's registry, the store, the ledger, the container and the mock's
    live tree model are empty, the committed vdom is nil and the phase is
    :unmounted."
-  [env state]
+  [env mount]
   (let [{:keys [elements discharge]} (:mock env)]
     (cond-> []
-      (not= :unmounted (render/phase state)) (conj [:phase (render/phase state)])
+      (not= :unmounted (render/phase mount)) (conj [:phase (render/phase mount)])
       (seq @elements) (conj :registry)
       (seq (mock/children discharge :container)) (conj :container)
       (some pos? (vals (mock/live-state discharge))) (conj [:mock-live (mock/live-state discharge)])
-      (not (render/clean? state)) (conj :mount-state))))
+      (not (render/clean? mount)) (conj :mount-state))))
 
 (defn violations
   "The integrity violations collected since the last drain."

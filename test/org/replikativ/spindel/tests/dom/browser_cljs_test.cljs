@@ -52,7 +52,7 @@
 
 (defn- mount-input
   "A controlled text input of `t` that rejects non-digits; `extra` runs in
-   the handler. Returns {:state :ctl :input :t :u}."
+   the handler. Returns {:ctl :input :t :u}."
   [p extra]
   (let [t (core/signal "12")
         u (core/signal 0)
@@ -62,8 +62,8 @@
               (extra u)))
         root (spin (let [v (iv/get-new (track t)) x (iv/get-new (track u))]
                      (el/div (el/input {:value v :on-input h}) (el/span (str x)))))
-        {:keys [state] :as ctl} (render/render! (:container p) root (:d p))]
-    {:state state :ctl ctl :t t :u u :input (.querySelector (:container p) "input")}))
+        ctl (render/render! (:container p) root (:d p))]
+    {:ctl ctl :t t :u u :input (.querySelector (:container p) "input")}))
 
 ;; ---------------------------------------------------------------------------
 ;; The browser discharge
@@ -71,11 +71,11 @@
 (deftest static-root-render-and-unmount
   (with-world {}
     (fn [_ p done]
-      (let [{:keys [state] :as ctl} (render/render! (:container p) (spin (el/div {:id "r"} (el/p "hello"))) (:d p))]
+      (let [ctl (render/render! (:container p) (spin (el/div {:id "r"} (el/p "hello"))) (:d p))]
         (is (= "<div id=\"r\"><p>hello</p></div>" (html p)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (is (= "" (html p)))
-        (is (render/clean? state))
+        (is (render/clean? ctl))
         (done)))))
 
 (deftest refs-see-attached-elements-and-the-deferred-hook-runs-later
@@ -88,9 +88,9 @@
                                                   #(swap! log conj [:ref-cleanup (.-isConnected el)]))
                                            :on-commit-deferred (fn [el] (swap! log conj [:deferred (.-isConnected el)]))}
                                           "s"))))
-            {:keys [state] :as ctl} (render/render! (:container p) root (:d p))]
+            ctl (render/render! (:container p) root (:d p))]
         (is (= [[:ref true]] @log) "the ref sees a connected element")
-        (render/on-deferred state 1
+        (render/on-deferred ctl 1
                             (fn [_]
                               (is (= [[:ref true] [:deferred true]] @log) "the deferred hook ran in a later macrotask")
                               ;; the waiter runs under the gate: act from a macrotask of its own
@@ -98,7 +98,7 @@
                                          (reset! show false)
                                          (is (= [[:ref true] [:deferred true] [:ref-cleanup true]] @log)
                                              "the cleanup runs while the element is attached")
-                                         ((:unmount! ctl))
+                                         (render/unmount! ctl)
                                          (done)))))))))
 
 (deftest cb1-two-writes-in-a-batched-handler
@@ -111,13 +111,13 @@
                          (swap! runs inc)
                          (el/div (el/button {:on-click (fn [_] (batch (reset! a 1) (reset! b 2)))} "go")
                                  (el/span (str x "," y)))))
-            {:keys [state] :as ctl} (render/render! (:container p) root (:d p))]
+            ctl (render/render! (:container p) root (:d p))]
         (reset! runs 0)
         (.click (.querySelector (:container p) "button"))
         (is (= 1 @runs) "one root run")
-        (is (= 2 (render/revision state)) "one commit, before the handler returned")
+        (is (= 2 (render/revision ctl)) "one commit, before the handler returned")
         (is (= "1,2" (.-textContent (.querySelector (:container p) "span"))))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 ;; ---------------------------------------------------------------------------
@@ -129,18 +129,18 @@
       (let [{:keys [input ctl]} (mount-input p (fn [_]))]
         (type! p input "12a")
         (is (= "12" (.-value input)) "before the handler returns")
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest cb5b-rejected-with-an-unrelated-commit
   (with-world {}
     (fn [_ p done]
-      (let [{:keys [input state ctl]} (mount-input p #(swap! % inc))]
+      (let [{:keys [input ctl]} (mount-input p #(swap! % inc))]
         (type! p input "12a")
-        (is (= 2 (render/revision state)) "the unrelated commit lands")
+        (is (= 2 (render/revision ctl)) "the unrelated commit lands")
         (is (= "1" (.-textContent (.querySelector (:container p) "span"))))
         (is (= "12" (.-value input)) "and the value is restored")
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest cb5c-accepted-but-deferred
@@ -154,19 +154,19 @@
                            (if (< i (count mids))
                              (recur (inc i) (+ acc (core/await (nth mids i))))
                              (el/div (el/input {:value v :on-input h}) (str acc))))))
-            {:keys [state] :as ctl} (render/render! (:container p) root (:d p))]
-        (render/on-revision state 1
+            ctl (render/render! (:container p) root (:d p))]
+        (render/on-revision ctl 1
                             (fn [_]
                               (later 0 (fn []
                                          (let [input (.querySelector (:container p) "input")
-                                               r (render/revision state)]
+                                               r (render/revision ctl)]
                                            (type! p input "123")
-                                           (is (= r (render/revision state)) "the commit has not landed: the check is withdrawn")
+                                           (is (= r (render/revision ctl)) "the commit has not landed: the check is withdrawn")
                                            (is (= "123" (.-value input)) "the typed value stays")
-                                           (render/on-revision state (inc r)
+                                           (render/on-revision ctl (inc r)
                                                                (fn [_]
                                                                  (is (= "123" (.-value input)) "the later commit sets the same value")
-                                                                 (later 0 (fn [] ((:unmount! ctl)) (done))))))))))))))
+                                                                 (later 0 (fn [] (render/unmount! ctl) (done))))))))))))))
 
 (deftest cb5d-a-rejected-checkbox-toggle-is-reverted
   (with-world {}
@@ -178,42 +178,42 @@
         (set! (.-checked input) true)
         (fire! p input "change")
         (is (false? (.-checked input)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest cb5e-an-accepted-keystroke-is-not-touched
   (with-world {}
     (fn [_ p done]
-      (let [{:keys [input state ctl]} (mount-input p (fn [_]))]
+      (let [{:keys [input ctl]} (mount-input p (fn [_]))]
         (type! p input "123")
-        (is (= 2 (render/revision state)) "one commit")
+        (is (= 2 (render/revision ctl)) "one commit")
         (is (= "123" (.-value input)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest cb5f-a-non-inline-world-does-not-restore
   (with-world {:inline? false :budget 8}
     (fn [_ p done]
-      (let [{:keys [state ctl] :as m} (mount-input p (fn [_]))]
-        (render/on-revision state 1
+      (let [{:keys [ctl] :as m} (mount-input p (fn [_]))]
+        (render/on-revision ctl 1
                             (fn [_]
                               (let [input (.querySelector (:container p) "input")]
                                 (later 0 (fn []
                                            (type! p input "12a")
                                            ;; the acknowledgement: a read queued behind the
                                            ;; handler's wait and withdrawal
-                                           (core/value-async (:root @state)
+                                           (core/value-async (:root @(.-state ctl))
                                                              (fn [_ _]
                                                                (is (= "12a" (.-value input)) "the P4 scope: no asynchronous restore")
-                                                               ((:unmount! ctl))
+                                                               (render/unmount! ctl)
                                                                (done))))))))))))
 
 (deftest cb5g-a-queued-callback-after-the-withdrawal
   (with-world {:budget 2}
     (fn [w p done]
-      (let [{:keys [state ctl]} (mount-input p (fn [_]))
+      (let [{:keys [ctl]} (mount-input p (fn [_]))
             ack (core/signal 0)]
-        (render/on-revision state 1
+        (render/on-revision ctl 1
                             (fn [_]
                               (later 0 (fn []
                                          (let [input (.querySelector (:container p) "input")]
@@ -226,7 +226,7 @@
                                            (core/value-async ack
                                                              (fn [_ _]
                                                                (is (= "999" (.-value input)) "the late callback writes nothing")
-                                                               ((:unmount! ctl))
+                                                               (render/unmount! ctl)
                                                                (done))))))))))))
 
 (deftest cb5h-the-callback-defers-to-a-flush-that-spills
@@ -240,25 +240,25 @@
                        (done))
                    (let [w (core/world {:budget budget :slice-ms 0})
                          p (page)
-                         {:keys [state ctl u input]} (core/with-world w (mount-input p (fn [_])))
+                         {:keys [ctl u input]} (core/with-world w (mount-input p (fn [_])))
                          deferred? (atom false)]
-                     (render/on-revision state 1 (fn [_] (later 0 (fn []
-                                                                    (core/send-world! w #(reset! u 1))
-                                                                    (add-watch state ::pending (fn [_ _ _ n] (when (seq (:restore-pending n)) (reset! deferred? true))))
-                                                                    (type! p input "12a")
-                                                                    (remove-watch state ::pending)
-                                                                    (let [this? (and @deferred? (= "12a" (.-value input)))]
-                                                                      (when this? (reset! hit budget))
+                     (render/on-revision ctl 1 (fn [_] (later 0 (fn []
+                                                                  (core/send-world! w #(reset! u 1))
+                                                                  (add-watch (.-state ctl) ::pending (fn [_ _ _ n] (when (seq (:restore-pending n)) (reset! deferred? true))))
+                                                                  (type! p input "12a")
+                                                                  (remove-watch (.-state ctl) ::pending)
+                                                                  (let [this? (and @deferred? (= "12a" (.-value input)))]
+                                                                    (when this? (reset! hit budget))
                                   ;; the acknowledgement: a read queued behind the flush
-                                                                      (core/value-async (:root @state)
-                                                                                        (fn [_ _]
-                                                                                          (when this?
-                                                                                            (is (= 2 (render/revision state)) "the flush commits")
-                                                                                            (is (= "12a" (.-value input)) "but does not restore"))
-                                                                                          ((:unmount! ctl))
-                                                                                          (later 0 (fn []
-                                                                                                     (core/release-world! w)
-                                                                                                     (try-budget (inc budget))))))))))))))]
+                                                                    (core/value-async (:root @(.-state ctl))
+                                                                                      (fn [_ _]
+                                                                                        (when this?
+                                                                                          (is (= 2 (render/revision ctl)) "the flush commits")
+                                                                                          (is (= "12a" (.-value input)) "but does not restore"))
+                                                                                        (render/unmount! ctl)
+                                                                                        (later 0 (fn []
+                                                                                                   (core/release-world! w)
+                                                                                                   (try-budget (inc budget))))))))))))))]
            (try-budget 3))))
 
 (deftest cb5i-liveness
@@ -266,10 +266,10 @@
     (with-world {}
       (fn [_ p done]
         (let [ctl (volatile! nil)
-              {:keys [input state] :as m} (mount-input p (fn [_] ((:unmount! @ctl))))]
+              {:keys [input] :as m} (mount-input p (fn [_] (render/unmount! @ctl)))]
           (vreset! ctl (:ctl m))
           (type! p input "12a")
-          (is (= :unmounted (render/phase state)))
+          (is (= :unmounted (render/phase @ctl)))
           (is (= "" (html p)) "no restore, no throw")
           (done))))))
 
@@ -284,7 +284,7 @@
         (type! p input "12a")
         (is (= "<div></div>" (html p)))
         (is (= "12a" (.-value input)) "no restore on the removed element, no throw")
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 ;; ---------------------------------------------------------------------------
@@ -304,7 +304,7 @@
             ctl (render/render! (:container p) root (:d p))]
         (reset! ks ["a"])
         (is (= "<div><h1>head</h1><li>a</li><footer>foot</footer></div>" (html p)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest a-fragment-grows-while-a-later-sibling-goes
@@ -318,7 +318,7 @@
         (is (= "<div><li>A</li><p>tail</p></div>" (html p)))
         (reset! step 1)
         (is (= "<div><li>A</li><li>B</li></div>" (html p)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 ;; ---------------------------------------------------------------------------
@@ -337,7 +337,7 @@
         (is (= "a" (.-value select)))
         (reset! two? true)
         (is (= "b" (.-value select)) "the value is set after the option exists")
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (defn- fragments-root [order]
@@ -353,7 +353,7 @@
         (is (= "<div><li>G</li><li>F</li><li>H</li></div>" (html p)) "a swap")
         (reset! order ["F" "H" "G"])
         (is (= "<div><li>F</li><li>H</li><li>G</li></div>" (html p)) "a rotation")
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest refs-follow-the-connected-subtree-across-insert-flip-and-replacement
@@ -392,7 +392,7 @@
           (reset! tag :aside)
           (is (= [[:leaf true true] [:section true true] [1 true true] [:shell true true]] @events))
           (is (false? (.-isConnected item))))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (is (= "" (html p)))
         (done)))))
 
@@ -424,7 +424,7 @@
         (reset! panel :a)
         (is (identical? nav (query "nav")))
         (is (= [[:a true] [:b true] [:a true]] @mounted))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest removing-managed-attributes-clears-the-browser-state
@@ -448,7 +448,7 @@
         (fire! p input "change")
         (is (= 1 @calls))
         (is (identical? input (.querySelector (:container p) "input")))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest collapse-and-reopen-during-a-pending-list-build
@@ -488,7 +488,7 @@
               (is (= ["2" "1"] (mapv #(.-textContent %) (array-seq (.querySelectorAll (:container p) "li"))))))
             (is (identical? header (query "header")))
             (is (identical? footer (query "footer")))))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest browser-discharge-batch-operations-preserve-siblings
@@ -532,7 +532,7 @@
         (is (zero? (.-length (.-attributes disabled))))
         (is (= "Name" (.-textContent (q "thead th"))))
         (is (= ["A" "B"] (mapv #(.-textContent %) (array-seq (.querySelectorAll site "tbody tr")))))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest clearing-discharged-properties-also-clears-initial-html
@@ -608,7 +608,7 @@
           (core/deliver! final nil)
           (verify "after-await" 1))
         (is (empty? (fx/violations)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest nested-reactive-fragments-remain-unique-after-staggered-deliveries
@@ -647,7 +647,7 @@
                  (mapv #(.-textContent %) (array-seq (.querySelectorAll (:container p) "li:nth-child(2)"))))))
         (is (identical? shell (q "nav")))
         (is (empty? (fx/violations)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))
 
 (deftest saved-view-islands-can-share-a-key-with-independent-lifetimes
@@ -663,13 +663,13 @@
             a (render/render! left (island "a") d)
             b (render/render! right (island "b") (browser/make-dom-discharge doc))
             survivor (.-firstElementChild right)]
-        ((:unmount! a))
+        (render/unmount! a)
         (let [replacement (render/render! left (island "replacement") d)]
           (is (= "replacement" (.. left -firstElementChild -dataset -label)))
           (is (identical? survivor (.-firstElementChild right)))
           (is (= ["a"] @destroyed))
-          ((:unmount! replacement)))
-        ((:unmount! b))
+          (render/unmount! replacement))
+        (render/unmount! b)
         (is (= ["a" "replacement" "b"] @destroyed))
         (done)))))
 
@@ -682,7 +682,7 @@
                         (el/nav (str (iv/get-new (track tick))))
                         (el/article {:key (iv/get-new (track tab))}
                                     (el/p (name (iv/get-new (track tab)))))))
-            {:keys [state] :as ctl} (render/render! (:container p) root (:d p))
+            ctl (render/render! (:container p) root (:d p))
             query #(.querySelector (:container p) %)
             nav (query "nav")]
         (doseq [[tab-id n] [[:b 1] [:a 2]]]
@@ -694,8 +694,8 @@
             (is (identical? nav (query "nav")))
             (is (= (str n) (.-textContent nav)))))
         (is (empty? (fx/violations)))
-        ((:unmount! ctl))
-        (is (render/clean? state))
+        (render/unmount! ctl)
+        (is (render/clean? ctl))
         (done)))))
 
 ;; ---------------------------------------------------------------------------
@@ -724,5 +724,5 @@
               (is (identical? first-span (.querySelector (:container p) "p.inline span.c"))
                   "a for's first item is patched in place"))))
         (is (empty? (fx/violations)))
-        ((:unmount! ctl))
+        (render/unmount! ctl)
         (done)))))

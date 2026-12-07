@@ -22,16 +22,16 @@
   (core/with-world w
     (let [root (spin (el/div {:ref (fn [_] (fn [] nil))}
                              (str (iv/get-new (track source)))))
-          {:keys [state unmount!]} (render/render! container root discharge)]
-      #?(:clj (render/await-revision state 1 5000))
+          ctl (render/render! container root discharge)]
+      #?(:clj (render/await-revision ctl 1 5000))
       (core/write! source i)
-      #?(:clj (render/await-revision state 2 5000))
-      (when-not (and (= 2 (render/revision state))
+      #?(:clj (render/await-revision ctl 2 5000))
+      (when-not (and (= 2 (render/revision ctl))
                      (= (str i) #?(:clj (last (first (mock/dom discharge container)))
                                    :cljs (.-textContent container))))
         (throw (ex-info "missing update before unmount" {:cycle i})))
-      (unmount!)
-      (when-not (and (render/clean? state)
+      (render/unmount! ctl)
+      (when-not (and (render/clean? ctl)
                      (empty? @(:elements discharge))
                      #?(:clj (and (empty? (mock/children discharge container))
                                   (every? zero? (vals (mock/live-state discharge))))
@@ -70,11 +70,11 @@
                                            (reset! child h)
                                            (let [vn (core/await h)] (el/div vn))))
                               ctl (render/render! container root discharge)
-                              weak (js/WeakRef. (render/committed (:state ctl)))]
-                          ((:unmount! ctl))
+                              weak (js/WeakRef. (render/committed ctl))]
+                          (render/unmount! ctl)
                           [ctl weak]))]
        (settle! 4 (fn []
-                   (when-not (and @child (render/clean? (:state ctl)) (nil? (.deref weak)))
+                   (when-not (and @child (render/clean? ctl) (nil? (.deref weak)))
                      (throw (ex-info "held child retained its parent's vnode" {})))
                    (println "held-child vnode collected")
                    (core/release-world! w)

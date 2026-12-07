@@ -42,19 +42,19 @@
                     ctl (volatile! nil)]
                 (core/observe! root (fn [vn _]
                                       (when (= "2" (get-in vn [:children 0 :content]))
-                                        ((:unmount! @ctl)))))
-                (let [{:keys [state] :as c} (render/render! :container root (:discharge m))]
+                                        (render/unmount! @ctl))))
+                (let [c (render/render! :container root (:discharge m))]
                   (vreset! ctl c)
-                  (render/on-revision state 1
+                  (render/on-revision c 1
                                       (fn [_]
                                         (core/write! s 2)
                                         ;; the acknowledgement: the teardown releases this waiter
-                                        (render/on-revision state 10
+                                        (render/on-revision c 10
                                                             (fn [x]
                                                               (is (= ::render/unmounted x))
-                                                              (is (= 1 (render/revision state)) "the queued delivery did not commit")
+                                                              (is (= 1 (render/revision c)) "the queued delivery did not commit")
                                                               (is (empty? (text m)))
-                                                              (is (render/clean? state))
+                                                              (is (render/clean? c))
                                                               (done))))))))))
 
 (deftest m2-unmount-from-a-ref-during-the-first-commit
@@ -68,17 +68,17 @@
                                  (el/div {:ref (fn [el] (swap! log conj [:outer (some? el)]))}
                                          (el/span {:ref (fn [el]
                                                           (swap! log conj [:inner (some? el)])
-                                                          ((:unmount! @ctl))
-                                                          ((:unmount! @ctl)))}
+                                                          (render/unmount! @ctl)
+                                                          (render/unmount! @ctl))}
                                                   (str x)))))
-                    {:keys [state] :as c} (render/render! :container root (:discharge m))]
+                    c (render/render! :container root (:discharge m))]
                 (vreset! ctl c)
                 (core/deliver! d "x")
-                (is (= :unmounted (render/phase state)) "the commit completed, then the teardown")
+                (is (= :unmounted (render/phase c)) "the commit completed, then the teardown")
                 (is (= [[:inner true] [:inner false]] @log))
-                (is (= 1 (render/revision state)))
+                (is (= 1 (render/revision c)))
                 (is (empty? (text m)))
-                (is (render/clean? state))
+                (is (render/clean? c))
                 (done)))))
 
 (deftest m8-stop-from-a-ref-during-a-commit
@@ -93,19 +93,19 @@
                                  (el/div {:ref (fn [el] (swap! log conj [:outer (some? el)]))}
                                          (el/span {:ref (fn [el]
                                                           (swap! log conj [:inner (some? el)])
-                                                          (when el ((:stop! @ctl))))}
+                                                          (when el (render/stop! @ctl)))}
                                                   (str x)))))
-                    {:keys [state] :as c} (render/render! :container root (:discharge m))]
+                    c (render/render! :container root (:discharge m))]
                 (vreset! ctl c)
                 (core/deliver! d true)
-                (is (= :stopped (render/phase state)))
+                (is (= :stopped (render/phase c)))
                 (is (= [[:inner true] [:outer true]] @log))
                 (core/write! s 2)
-                (is (= 1 (render/revision state)) "no later commit")
+                (is (= 1 (render/revision c)) "no later commit")
                 (is (= [[:div {} [:span {} "1"]]] (text m)) "the DOM stays")
-                ((:unmount! c))
-                (is (= :unmounted (render/phase state)))
+                (render/unmount! c)
+                (is (= :unmounted (render/phase c)))
                 (is (empty? (text m)))
-                (is (render/clean? state))
+                (is (render/clean? c))
                 (is (= [[:inner true] [:outer true] [:outer false] [:inner false]] @log))
                 (done)))))

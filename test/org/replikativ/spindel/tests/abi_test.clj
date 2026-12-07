@@ -15,6 +15,7 @@
             [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.testing.dom :as tdom])
   (:import [clojure.lang Compiler DynamicClassLoader RT]
            [java.nio.file Files]
@@ -72,7 +73,7 @@
     (try
       (doseq [[h expected] (concat (bodies w) (control-bodies w))]
         (is (= expected (core/value h 5000 ::timeout))))
-      (let [[mock rows {:keys [unmount!]}] (view w)
+      (let [[mock rows mount] (view w)
             d (:discharge mock)
             page #(tdom/dom d :container)
             settled? (fn [f] (loop [n 0] (cond (f) true (> n 400) false
@@ -81,7 +82,7 @@
         (is (= [:div {:class "app"} [:h1 {} "title"]] (subvec (first (page)) 0 3)))
         (batched! w rows)
         (is (settled? #(= [:ul {} [:li {} "b2"]] (get-in (page) [0 3]))))
-        (unmount!))
+        (render/unmount! mount))
       (is (= "<div id=\"x\"><b>static</b></div>" ((resolve 'abi-consumer.fixture/static-html))))
       (finally (core/release-world! w)))))
 
