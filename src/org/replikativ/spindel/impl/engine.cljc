@@ -545,6 +545,15 @@
 ;; clock read per unit cost 2-7% in the quickbench graphs.
 (def ^:private default-slice-ms #?(:clj nil :cljs 5))
 
+#?(:cljs
+   (defn- printable-world!
+     "A world prints as #world[id] (§3). Printed as the array it is, it would
+      walk its state, which reaches the world. The JVM prints the array as
+      an #object without its elements."
+     [w]
+     (specify! w IPrintWithWriter
+               (-pr-writer [this wr _] (-write wr (str "#world[" (aget this rw/ID) "]"))))))
+
 (defn- world*
   [{:keys [verify? verify-rows? hook inline? budget slice-ms executor]
     :or {inline? true budget 4096 slice-ms default-slice-ms}}]
@@ -553,7 +562,7 @@
                                 (.getRejectedExecutionHandler ^java.util.concurrent.ThreadPoolExecutor executor)))
             (throw (invalid-ex :executor "world: a CallerRunsPolicy executor would run submissions on the caller (H2)"))))
   (prohibit-initializer-reentry!)
-  (let [w (rw/new-row nil nil rw/W-SIZE)
+  (let [w #?(:clj (rw/new-row nil nil rw/W-SIZE) :cljs (printable-world! (rw/new-row nil nil rw/W-SIZE)))
         next #?(:clj (java.util.concurrent.atomic.AtomicLong. 1)
                 :cljs (doto (long-array 1) (aset 0 1)))]
     (s! w rw/TYPE rw/T-WORLD)
@@ -8560,7 +8569,7 @@
   "A copy of `source` for a derived world. Rule R's scratch and spare lists
    are the source's own: the copy starts without them."
   [source]
-  (let [copy (aclone ^objects source)]
+  (let [copy #?(:clj (aclone ^objects source) :cljs (printable-world! (aclone source)))]
     (when (g copy rw/W-RELEASED) (throw (released-ex)))
     (s! copy rw/W-PURPLE-SPARE nil)
     (s! copy rw/W-RQ-SPARE nil)

@@ -5,6 +5,8 @@
   (:require #?(:clj [clojure.test :refer [deftest is testing]]
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace]
             #?@(:clj [[org.replikativ.spindel.impl.engine :as engine]
                       [org.replikativ.spindel.impl.lifetime :as lt]
                       [org.replikativ.spindel.impl.rows :as rw]])))
@@ -51,6 +53,23 @@
                          (core/host-call! w2 #(rw/g (engine/row-of s2) rw/ID)))
                       "same-id rows"))
           (is (not= (core/world-ref s1) (core/world-ref s2)))))))))
+
+(deftest opaque-values-print-without-their-state
+  ;; §3: printing an opaque value never walks its state. A world's state
+  ;; reaches the world itself: printed as an array, it overflowed on CLJS
+  (in-fresh-world
+   (fn [w]
+     (let [s (core/signal w 1)
+           child (core/fork! w)
+           session (sp/open! child)]
+       (try
+         (doseq [[label x] [[:world w] [:fork child] [:ref (core/world-ref s)] [:handle s]
+                            [:session session] [:anchor-id (trace/->AnchorId 1 2 3)]]]
+           (let [p (pr-str x)]
+             (is (< (count p) 200) (str label " prints " (subs p 0 (min 200 (count p)))))))
+         #?(:cljs (is (= (str "#world[" (core/world-id child) "]") (pr-str child))))
+         (finally ((sp/close-op session) identity identity)
+                  (core/release-world! child)))))))
 
 #?(:clj
    (defn- queued-world
