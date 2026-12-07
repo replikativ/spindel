@@ -46,7 +46,7 @@
 
 (defn- spit-log [path w]
   (let [l (verify/log w)]
-    (spit (str dir path) (with-out-str (clojure.pprint/pprint l)))
+    (spit (str dir path) (verify/recording-edn l))
     [path (count l)]))
 
 (defn- record [path mk-old mk-new & [hook]]
@@ -135,7 +135,7 @@
   (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
     (core/with-world w
       (exercise)
-      (spit (str dir path) (str "[\n" (apply str (map #(str (pr-str %) "\n") (verify/log w))) "]\n")))))
+      (spit (str dir path) (verify/recording-edn (verify/log w) true)))))
 
 (defn- observe-running-task [cancel?]
   (let [gate (core/deferred)

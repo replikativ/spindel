@@ -54,6 +54,8 @@
 
 (def dir "test/spindel/oracle/")
 (defn- log [n] (o/read-log (str dir "log-sample-" n ".edn")))
+;; a family's recorded close events (not a log)
+(defn- events-file [n] (edn/read-string (slurp (str dir "log-sample-" n ".edn"))))
 
 (defn- cells [d] (set (map (juxt :table :id :field) (:diffs-all d))))
 (defn- by-commit [res] (into (sorted-map) (map (juxt :commit cells)) (:divergences res)))
@@ -328,12 +330,12 @@
         cl (vec (filter :proj (o/read-log "test/spindel/oracle/log-sample-14-child.edn")))
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) pl))
-        cr (o/replay cl :family? true :init (o/inherit (nth (:worlds pr) at) 0))]
+        cr (o/replay cl :family? true :init (o/derive-world (nth (:worlds pr) at) 0))]
     (is (= [:fork-host 22] (:item (nth pl at))))
     (is (= [23 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent, across the fork")
     (is (= [:write 3 15] (:item (first cl))) "the child's log starts after the fork")
     (is (= [[:resource-fire 18 2 16] [:resource-ack 18]] (map :item (subvec cl 1 3))) "the inherited offload fails with ::forked")
-    (is (= [13 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child, from the parent's world at the fork")
+    (is (= [11 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child, from the parent's world at the fork")
     (is (pos? (:skipped-ids pr))) (is (pos? (:skipped-ids cr)))))
 
 ;; sample 15 (engine feat/v2-layer2-conformance): the `(fork)` effect in a task body. The parent's run keeps its slice
@@ -371,10 +373,10 @@
     (is (= [[:cancel 20] [:resource-ack 22] [:cancel 13] [:resource-ack 15]] (map :item (subvec pl 16 20))) "abandon")
     (is (= [22 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
     (doseq [n [1 2]]
-      (let [l (inst n) r (o/replay l :family? true :init (o/inherit basis (peek (:item (nth pl at)))))]
+      (let [l (inst n) r (o/replay l :family? true :init (o/derive-world (assoc basis :unborn true) (peek (:item (nth pl at)))))]
         (is (= [[:resource-fire 22 1] [:resource-ack 22] [:resource-fire 15 2] [:resource-ack 15]] (map (comp vec (partial take 3) :item) (subvec l 0 4)))
             "activate: the pending savepoint fires ok, the other one err ::forked")
-        (is (= [13 0 0] ((juxt :checked :n-divergences :resyncs) r)) (str "instance " n))))))
+        (is (= [11 0 0] ((juxt :checked :n-divergences :resyncs) r)) (str "instance " n))))))
 
 ;; C0 async sequences (engine 567b3d8, notes: spec §4.3 rows link/stream, §8.1 "Links and forks").
 ;; A realized link projects its payload in `:state` ([:ok v] or [:err e]) and the next link in `:next`;
@@ -425,7 +427,7 @@
     (is (= [s/sk-stream 4] ((juxt :kind :tail) (src w0 3))) "the stream and its first tail")
     (is (= [s/sk-link 3 0] ((juxt :kind :tail :version) (src w0 4))) "a push link of stream 3")
     (is (= [14 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
-    (is (= [:append 3 12 16] (:item (first cl))))
+    (is (= [:append 3 10 16] (:item (first cl))))
     (is (= [7 0 0] ((juxt :checked :n-divergences :resyncs) cr)))
     (let [w (nth (:worlds cr) 3)]
       (is (= [false 1 0] [(:open (src w 3)) (:version (src w 16)) (:next (src w 16))]) "closed: the tail is the end"))))
@@ -619,7 +621,7 @@
   (let [pl (log p)
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
-    {:pl pl :pr pr :at at :basis (o/inherit (nth (:worlds pr) at) 0) :cl (when c (vec (filter :proj (log c))))}))
+    {:pl pl :pr pr :at at :basis (o/derive-world (nth (:worlds pr) at) 0) :cl (when c (vec (filter :proj (log c))))}))
 (defn- cur4 [f] (fn [x] (fn [b] (fn [p] (fn [c] (f x b p c))))))
 
 ;; 39: [:write 3 7] and [:post 4 8], admitted before the seal and processed after it, are refused in the item
@@ -773,7 +775,7 @@
 ;; replay classes. Row and world reasons (:final, :closed, :over-release, :kind) are model-checked refused items;
 ;; handle-local reasons (:released-handle, :unbound, :lineage) are stamped `[:refused-local ...]` diagnostics that
 ;; replay skips without re-syncing, checked by `check-handle-evidence` against the family's handle events.
-(def ^:private commands-sample (edn/read-string (slurp (str dir "log-sample-commands.edn"))))
+(def ^:private commands-sample (o/read-log (str dir "log-sample-commands.edn")))
 
 (deftest command-refusals-replay-in-two-classes
   (let [{:keys [spec handle-events]} commands-sample
@@ -1726,7 +1728,7 @@
 
 (deftest world-close-join-cancelled-while-fork-inherits-wait
   (let [family (close-family)
-        events (log "z66b-events")
+        events (events-file "z66b-events")
         model (o/replay-family family :strict? true :close-events events)]
     (doseq [[k {:keys [res]}] model]
       (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) res)) (name k)))
@@ -1734,7 +1736,7 @@
 
 (deftest close-debt-checked-at-every-transition
   (let [family (close-family)
-        events (log "z66b-events")
+        events (events-file "z66b-events")
         model (o/replay-family family :strict? true :close-events events)
         at (first (keep-indexed #(when (= :ack (first %2)) %1) events))
         item (events at)
@@ -1761,7 +1763,7 @@
 
 (deftest close-terminal-requires-local-retirement-normalize-and-owned-done
   (let [family (close-family)
-        events (log "z66b-events")
+        events (events-file "z66b-events")
         model (o/replay-family family :strict? true :close-events events)
         wid (get-in family [:target :engine-id])
         start (inc (first (keep-indexed #(when (= [:release-world] (:item %2)) %1)
@@ -1797,7 +1799,7 @@
     (is (= 1 (:index (check [:terminal 1 2 0 6]))) "a retired run cannot place a later terminal")))
 
 (deftest finalizer-exit-replays-the-family-request-prefix
-  (let [sample (log "z66b-root") events (log "z66b-events")
+  (let [sample (log "z66b-root") events (events-file "z66b-events")
         i (first (keep-indexed #(when (= :finalizer-exit (first (:item %2))) %1) sample))
         cut (get-in sample [i :item 9])
         replay #(get-in (o/replay-family {:root {:kind :root :log %}} :strict? true :close-events events)
@@ -1940,7 +1942,7 @@
 ;; strictly: the creation, each sub's own decision, the serves and the staged outcome are model-checked items, and
 ;; every executed close obligation's supply sits on the outermost item that contains its trigger (the worker's
 ;; T12 at the source's end, T16 at a scope's close, T21's wind-down in phase :release; a fork's copy on its own items).
-(def ^:private router-samples (:samples (edn/read-string (slurp (str dir "log-sample-router.edn")))))
+(def ^:private router-samples (:samples (o/read-log (str dir "log-sample-router.edn"))))
 
 (deftest router-samples-replay-strictly
   (doseq [[nm {:keys [spec]}] router-samples]
@@ -1973,10 +1975,10 @@
       (is (= [true 1] ((juxt :unborn (comp count :owed)) (:proj (first l)))) "cancel-refused: unborn, one owed")
       (is (empty? (supplied :cancel-refused :inst)) "cancel-refused: no supply"))))
 
-;; :link-state is chosen by provenance: a log recorded in projection format 2 (its header's :proj-format)
-;; compares a realized link's payload in ordinary replay too; the same log without the marker (pre-split) is
-;; tolerated
-(deftest a-current-log-compares-link-payloads-in-ordinary-replay
+;; A realized link's payload compares in both replay classes: no deviation tolerates it. A recorded log states its
+;; projection format in its data (`{:proj-format :log}`, a family world's spec); one without it is refused at
+;; reading, as is a family world without it, rather than read as an older format.
+(deftest link-payloads-compare-and-a-log-states-its-format
   (let [ws (get-in router-samples [:eof :spec :root])
         [i id] (first (for [[i e] (map-indexed vector (:log ws))
                             [id x] (get-in e [:proj :sources])
@@ -1984,9 +1986,18 @@
                                        (integer? (second (:state x))))]
                         [i id]))
         bad (update-in ws [:log i :proj :sources id :state 1] inc)
-        divs (fn [w] (:n-divergences (:res (:root (o/replay-family {:root w})))))]
-    (is (= 2 (:proj-format ws)) "a current sample carries the format")
+        divs (fn [w strict?] (:n-divergences (:res (:root (o/replay-family {:root w} :strict? strict?)))))
+        refused? #(try (o/recorded-log "mutated.edn" %) false (catch clojure.lang.ExceptionInfo _ true))]
+    (is (= o/proj-format (:proj-format ws)) "a current sample states the format")
     (is (some? i) "the sample realizes a link")
-    (is (zero? (divs ws)) "ordinary replay of the recorded log")
-    (is (pos? (divs bad)) "a wrong payload diverges")
-    (is (zero? (divs (dissoc bad :proj-format))) "a log without the marker tolerates it (:link-state)")))
+    (is (zero? (divs ws false)) "ordinary replay of the recorded log")
+    (is (zero? (divs ws true)) "strict replay of the recorded log")
+    (is (pos? (divs bad false)) "a wrong payload diverges in ordinary replay")
+    (is (pos? (divs bad true)) "and in strict replay")
+    (is (not (contains? o/pending-deviations :link-state)) "no link-state deviation")
+    (is (= (:log ws) (o/recorded-log "eof.edn" {:proj-format o/proj-format :log (:log ws)})) "a recorded log reads")
+    (is (refused? (:log ws)) "a log without a format is refused")
+    (is (refused? {:log (:log ws)}) "a file without its format is refused")
+    (is (refused? {:proj-format 1 :log (:log ws)}) "an older format is refused")
+    (is (refused? {:spec {:root (dissoc ws :proj-format)}}) "a family world without a format is refused")
+    (is (refused? {:samples {:eof {:spec {:root (dissoc ws :proj-format)}}}}) "a family sample world without one")))

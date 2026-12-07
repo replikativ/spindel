@@ -409,31 +409,13 @@
                   in `SourceRow.queue` (not projected by the engine)
   :wait-at        `:edges :at` of non-dep edges: spec §2 gives `at` a meaning for dep edges
                   only (re-entry point); the engine leaves 0, the model stores the site index
-  :link-state     `:sources :state` of a link (C0) in logs recorded before both sides projected a realized
-                  link's payload ([:ok v] or [:err e], apart from the next link's `:next`) and nil before
-                  its realization: the engine interned its value as one opaque Nat ([v next-handle], the
-                  failure box, nil as 0). Chosen by provenance: a log whose format (`log-proj-format`) is 2
-                  or later is compared without it
   :link-pull      `:sources :pull` of a realized link (C0): the engine keeps the realizer of a link
                   that a computation body created for as long as a handle holds the link (a lazy
                   sequence is a value: readers can still pull it), the model has no realizer
                   field; compared while the link is unrealized (a realizer can still start)"
-  {:mailbox-state true :wait-at true :link-state true :link-pull true})
+  {:mailbox-state true :wait-at true :link-pull true})
 
 (def ^:dynamic *deviations* pending-deviations)
-
-(defn log-proj-format
-  "The projection format a log was recorded in: its header's `:proj-format` (a recorded family's world
-  spec, a map log), carried as the log's metadata (verify's `log`, `read-log`); 1 when it has none
-  (recorded before the format was marked)."
-  [log]
-  (or (:proj-format (meta log)) 1))
-
-(defn- ordinary-deviations
-  "The deviations ordinary (non-strict) replay tolerates for `log`: `pending-deviations`, without
-  `:link-state` for a log recorded in format 2 or later (its links' payloads compare)."
-  [proj-format]
-  (cond-> pending-deviations (>= (long proj-format) 2) (dissoc :link-state)))
 
 (defn- canon-validity [v]
   (cond (= v :invalid) :invalid (empty? v) #{} :else (set v)))
@@ -463,8 +445,6 @@
                             (update :act (partial kw-of run-acts)) (update :mode (partial kw-of run-modes))))
      :sources (rows :sources #(cond-> (update % :kind (partial kw-of source-kinds))
                                 (and (:mailbox-state *deviations*) (= :mailbox (kw-of source-kinds (:kind %))))
-                                (dissoc :state)
-                                (and (:link-state *deviations*) (= :link (kw-of source-kinds (:kind %))))
                                 (dissoc :state)
                                 (and (:link-pull *deviations*) (= :link (kw-of source-kinds (:kind %)))
                                      (pos? (:version %)))
@@ -1092,15 +1072,86 @@
                          (let [d (diff proj (world->proj (proj->world proj)))] (when (seq d) {:commit i :diffs d}))))
                      log))))
 
+(def proj-format
+  "The projection format the oracle compares (verify's `proj-format`), which every recorded log states in its
+  data: a file `{:proj-format :log}`, or a family's world spec `{:log :proj-format ...}`. 2: a realized link's
+  `:sources :state` is its payload ([:ok v] or [:err e]) apart from the next link (`:next`), nil before its
+  realization."
+  2)
+
+(def legacy-format-fixtures
+  "Recorded files without a projection format, kept as recorded, by name (test/spindel/oracle/legacy-format.edn,
+  grouped by why they are not re-recorded; spindel.oracle-fields-test checks it is exactly the format-less
+  fixtures). Only these read without a format, their links normalized (`legacy-links`); any other file without a
+  format is refused."
+  (delay (into #{} cat (vals (edn/read-string (slurp "test/spindel/oracle/legacy-format.edn"))))))
+
+(defn- legacy-links
+  "A legacy fixture's link rows in the current encoding. Before format 2 the engine projected an unrealized
+  link's `:state` as 0 (nil interned) and a realized one's as one opaque Nat (its value and next link interned
+  together). An unrealized link's 0 becomes nil. A realized link's payload is derived from the fixture's own
+  engine items: `[:link-realize L tag v next]` (tag 2 an error, else a value; the end's v is nil's 0),
+  `[:append s v next]` and `[:close s tag e]` on the tail the stream projected before. A realized link whose
+  payload the log does not show (realized in its parent before a fork) loses `:state`: unchecked, which
+  legacy-absent.edn lists for its file. `:next` compares as recorded."
+  [entries]
+  (let [link? #(= :link (kw-of source-kinds (:kind %)))]
+    (loop [es entries prev nil paid {} out []]
+      (if-let [{:keys [item accepted proj] :as e} (first es)]
+        (let [[tag & args] item
+              tail (fn [s] (get-in prev [:sources s :tail]))
+              by (fn [x t v] (if x (assoc paid x (if (= 2 t) [:err v] [:ok v])) paid))
+              paid (if-not accepted
+                     paid
+                     (case tag
+                       :link-realize (let [[l t v] args] (by l t v))
+                       :append (let [[s v] args] (by (tail s) 1 v))
+                       :close (let [[s t err] args] (by (tail s) t err))
+                       paid))
+              fix (fn [[id x]]
+                    [id (cond (not (link? x)) x
+                              (vector? (:state x)) x
+                              (zero? (long (:version x)))
+                              (if (= 0 (:state x))
+                                (assoc x :state nil)
+                                (throw (ex-info "an unrealized legacy link with a state" {:link id :row x})))
+                              (contains? paid id) (assoc x :state (paid id))
+                              :else (dissoc x :state))])]
+          (recur (rest es) (or proj prev) paid
+                 (conj out (cond-> e (map? (:sources proj)) (update-in [:proj :sources] #(into (empty %) (map fix) %))))))
+        out))))
+
+(defn- check-format! [name where f]
+  (when-not (= proj-format f)
+    (throw (ex-info (str name ": " (if (nil? f) "a recorded log without a projection format" "an unknown projection format")
+                         (when where (str " (" where ")")))
+                    {:file name :world where :proj-format f}))))
+
+(defn recorded-log
+  "The log in a recorded file's data `x` (`read-log`), the file named `name`: `{:proj-format :log}` gives its
+  log; a family recording (`{:spec {world {:log :proj-format ...}}}`, or `{:samples {name {:spec ...}}}`) is
+  returned whole, each world's spec stating the format. A log with another format, or none, is refused, apart
+  from a `legacy-format-fixtures` journal without one (`legacy-links`); a named file that states the format is
+  read as any other. A log carries `name` as `:sample` metadata, which
+  selects the fields `replay` tolerates missing (`legacy-absent-by-sample`)."
+  [name x]
+  (let [tag #(vary-meta % assoc :sample name)]
+    (cond
+      (and (map? x) (contains? x :log))
+      (do (check-format! name nil (:proj-format x)) (tag (vec (:log x))))
+      (and (map? x) (or (:spec x) (:samples x)))
+      (do (doseq [[fam spec] (if (:samples x) (map (fn [[k v]] [k (:spec v)]) (:samples x)) [[nil (:spec x)]])
+                  [w {f :proj-format}] spec]
+            (check-format! name (if fam [fam w] w) f))
+          x)
+      (and (vector? x) (contains? @legacy-format-fixtures name))
+      (tag (legacy-links x))
+      :else (check-format! name nil nil))))
+
 (defn read-log
-  "A recorded log; a vector log (and a map log's `:log`) carries its file name as `:sample` metadata,
-  which selects the fields `replay` tolerates missing (`legacy-absent-by-sample`)."
+  "A recorded log file (`recorded-log`)."
   [path]
-  (let [x (edn/read-string (slurp path))
-        tag #(if (instance? clojure.lang.IObj %) (vary-meta % assoc :sample (.getName (io/file path))) %)]
-    (cond-> (tag x)
-      (and (map? x) (vector? (:log x))) (update :log tag)
-      (and (map? x) (vector? (:log x)) (:proj-format x)) (update :log vary-meta assoc :proj-format (:proj-format x)))))
+  (let [f (io/file path)] (recorded-log (.getName f) (edn/read-string (slurp f)))))
 
 (defn- cells [ds] (set (map (juxt :table :id :field) ds)))
 
@@ -1269,8 +1320,6 @@
   :refusal-state? (require snapshots on every refused await; any refused await
   with :refusal-state {:before ... :after ...} is checked automatically, with
   :next-id, the acting run's :effect-index and :cursor in both snapshots),
-  :proj-format (the log's projection format, default `log-proj-format`: from 2 a realized link's payload
-  compares in ordinary replay too),
   :sealed-from (C2, Z#74: the world is sealed from this commit on; seal makes no item, and an item the
   model's `seal-shut` refuses there, a host source change outside a slice, is refused unchanged, as the
   layer-2 `cstep` does), :first-items (model items applied after the first commit's `[:retire-local]` within that
@@ -1278,8 +1327,8 @@
   :first-items its first gate entry must be T28, without them it must not be; either mismatch is a divergence at
   commit 0, flagged `t28-flag`). Returns the summary map."
   [log & {:keys [format from resync-on-divergence? max-diffs strict? deviations init family? worlds? unborn? owned? sealed-from first-items derived?
-                 i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step proj-format] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
-  (binding [*deviations* (if strict? (or deviations {}) (ordinary-deviations (or proj-format (log-proj-format log))))
+                 i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
+  (binding [*deviations* (if strict? (or deviations {}) pending-deviations)
             *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
         t28-at-0 (t28-first? log)
@@ -1544,7 +1593,7 @@
   commit i: the fork-host commit, the savepoint's arm), :fork (the fork effect `[:fork r c]` at
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
-  await snapshots in its log; its :proj-format (else the log's) selects ordinary replay's deviations. Returns {world {:res :init}}."
+  await snapshots in its log. Returns {world {:res :init}}."
   [spec & {:keys [strict? deviations fail-fast? logged-only? checked-step close-events i15?] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
@@ -1564,7 +1613,7 @@
                                                          (s/resource-find (proj->world proj) (last item)))) log)]))]
     (loop [todo (keys spec) out {}]
     (if-let [k (first (filter #(let [p (:from (spec %))] (or (nil? p) (contains? out p))) todo))]
-      (let [{:keys [log at kind refusal-state? proj-format] parent :from} (spec k)
+      (let [{:keys [log at kind refusal-state?] parent :from} (spec k)
             pw (fn [n] (let [{:keys [res init]} (out parent)] (if (zero? n) init (nth (:worlds res) (dec n)))))
             ;; a derived world (layer 2's fork-cell / fork-effect-cell / inst-cell, `derive-world`) starts with
             ;; `inherit`, z the instance's pending activation, the savepoint's resource (the arm's last field), 0 for
@@ -1586,7 +1635,7 @@
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state? :i15? i15?
                         :fail-fast? fail-fast? :logged-only? logged-only? :checked-step checked-step :close-events close-events
-                        :owned? owned? :finalizer-cuts finalizer-cuts :proj-format (or proj-format (log-proj-format log)))]
+                        :owned? owned? :finalizer-cuts finalizer-cuts)]
         (let [out (assoc out k {:res res :init init})]
           (if (and fail-fast? (or (seq (:divergences res)) (seq (:skipped res))))
             out

@@ -18,7 +18,7 @@
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld
   ([acc] (vworld acc {}))
   ([acc opts] (core/world (merge {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))} opts))))

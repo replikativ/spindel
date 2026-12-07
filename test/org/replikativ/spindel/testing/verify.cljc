@@ -3,6 +3,7 @@
    the §3.2 edges, compared after every commit with what the engine's
    retention counts kept."
   (:require #?(:clj [clojure.test :as ct])
+            #?(:clj [clojure.pprint :as pprint])
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.diagnostics :as diag]
@@ -866,27 +867,40 @@
   @(:handle-events (aget w rw/W-FAMILY)))
 
 (def ^:no-doc proj-format
-  "The projection's format version, carried by every log `log` returns (its
-   metadata) and by a recorded log's header (`:proj-format`). 2: a realized
-   link's `:state` is its payload ([:ok v] or [:err e]) apart from the next
-   link (`:next`); logs without it interned [v next] as one opaque value."
+  "The projection's format version, written in the data of every recorded
+   log (`recording`: a file's `:proj-format`; a recorded family's world spec
+   carries its own). 2: a realized link's `:state` is its payload ([:ok v] or
+   [:err e]) apart from the next link (`:next`), nil before its realization."
   2)
 
 (defn log
-  "The commit log (opaque payloads are interned Nats already), tagged with
-   its `proj-format` (metadata)."
+  "The commit log (opaque payloads are interned Nats already)."
   [w]
-  (with-meta
-    (mapv (fn [entry]
-            (let [item (:item entry)
-                  request-cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
-                  cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
-              (cond-> entry
-                (:adapter-starts entry) (update :adapter-starts deref)
-                request-cut (assoc :request-events (subvec (close-events w) 0 request-cut))
-                cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
-          (f w rw/W-LOG))
-    {:proj-format proj-format}))
+  (mapv (fn [entry]
+          (let [item (:item entry)
+                request-cut (when (= :finalizer-exit (first item)) (nth item 9 nil))
+                cut (when (= :await-finalization (first item)) (second (:owner-cuts (last item))))]
+            (cond-> entry
+              (:adapter-starts entry) (update :adapter-starts deref)
+              request-cut (assoc :request-events (subvec (close-events w) 0 request-cut))
+              cut (assoc :owner-events (subvec @(:owner-events (f w rw/W-FAMILY)) 0 cut)))))
+        (f w rw/W-LOG)))
+
+(defn recording
+  "A log `l` as a file records it: {:proj-format :log}, its projection
+   format in the data, where no printer can drop it."
+  [l]
+  {:proj-format proj-format :log (vec l)})
+
+#?(:clj
+   (defn recording-edn
+     "`recording` of `l` as EDN text: pretty-printed, or one entry per line
+      (compact?)."
+     ([l] (recording-edn l false))
+     ([l compact?]
+      (if compact?
+        (str "{:proj-format " proj-format "\n :log\n [" (apply str (map #(str (pr-str %) "\n  ") l)) "]}\n")
+        (with-out-str (pprint/pprint (recording l)))))))
 
 #?(:clj
    (defn gc-settle!

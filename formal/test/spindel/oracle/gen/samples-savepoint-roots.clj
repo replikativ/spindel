@@ -29,7 +29,7 @@
 
 (def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
-  (spit path (str "[" (apply str (map #(str (pr-str %) "\n") l)) "]\n"))
+  (spit path (verify/recording-edn l true))
   [path (count l) (frequencies (map (comp first :item) l))])
 (defn- world-name [k] (if (keyword? k) (name k) (str "w" k)))
 

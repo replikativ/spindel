@@ -14,7 +14,7 @@
         (core/host-call! w (constantly nil))
         (let [items (verify/log w)]
           (spit (str "formal/test/spindel/oracle/allocation-" name ".edn")
-                (str "[" (apply str (map #(str (pr-str %) "\n") items)) "]\n"))))
+                (verify/recording-edn items true))))
       (finally
         (core/release-world! w)
         (assert (= true (core/await-complete w 5000 ::timeout)))))))

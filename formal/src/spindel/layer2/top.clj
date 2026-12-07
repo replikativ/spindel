@@ -28,7 +28,8 @@
 ;; not a scope. A fork effect takes no owner: its child is owned by the forking world `k` by construction
 ;; (`fork-effect-cell`), as the engine's `(fork)` effect calls `own-child!` in the forking world.
 ;; A host item's `step` goes through `sys-item`: a `release-world` of an unborn cell is its E4 release
-;; (`sys-release-unborn`), never T21 and its sweep, as the engine takes E4 while W-UNBORN.
+;; (`sys-release-unborn`), never T21 and its sweep, as the engine takes E4 while W-UNBORN; the fire of an unborn
+;; cell's pending savepoint is refused there (only `activate` fires it, with the birth).
 (a/inductive SysReach [] :in Prop :indices [cells (=> Nat Cell) pubs (=> Nat Pub)]
   (init [cells (=> Nat Cell)] [pubs (=> Nat Pub)]
         [h0 (forall [k :- Nat] (=> (= (:live (cells k)) true) (= (:world (cells k)) empty-world)))]

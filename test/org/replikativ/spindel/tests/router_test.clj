@@ -247,33 +247,40 @@
 
 (defn- pub-capturing
   "`pub` in `i` whose topic function captures a fresh 4 MB array, a reply
-   subscribed there (pending: the unborn instance serves nothing), and a
-   weak reference to the array: [wr p d]. The array is captured in this
-   frame only."
+   subscribed there (pending: the unborn instance serves nothing), and weak
+   references to the array, R's worker row and R's T row: [weak p d]
+   (weak: {:capture :worker :t}). Nothing else is held from this frame."
   [i]
   (let [b (byte-array (* 4 1024 1024))
-        p (sp/with-world i (ps/pub (sp/position (sp/with-world i (sp/stream))) (fn [_] (alength ^bytes b))))]
-    [(java.lang.ref.WeakReference. b) p (sp/with-world i (ps/sub p :a))]))
+        p (sp/with-world i (ps/pub (sp/position (sp/with-world i (sp/stream))) (fn [_] (alength ^bytes b))))
+        d (sp/with-world i (ps/sub p :a))
+        x (get (routers i) (rid p))
+        weak #(java.lang.ref.WeakReference. %)]
+    [{:capture (weak b) :worker (weak (rw/g x rw/RT-WORKER)) :t (weak (#'engine/router-t i x))} p d]))
 
 (deftest a-discarded-instance-reclaims-its-router-graph
   ;; E4, physical reclamation: `pub` in an unborn instance (its worker
   ;; queued, its run registered) and a `sub` there, then the discard. The
   ;; host still holds the instance, the reply and the Router across the
-  ;; collections: what the worker's topic function captured is collected
-  ;; (the root scope's S-TASKS, the worker's body and the Router's pin on T
-  ;; no longer reach it), the reply reads as a deferred of a released world,
-  ;; and a `sub` on the Router is refused
+  ;; collections. Each reclaimed edge is checked on its own: the worker row
+  ;; (the root scope's S-TASKS), R's T (the Router cell's pin, T's owner) and
+  ;; what the worker's topic function captured (its body) are collected; the
+  ;; reply reads as a deferred of a released world, and a `sub` on the Router
+  ;; is refused
   (let [pubs (atom [])
         w (sp/world)
         _ (sp/install-handlers! w {:s (fn [p] (swap! pubs conj p))})
         _ (sp/with-world w (task (sp/savepoint :s nil)))
         _ (is (wait-until #(seq @pubs)))
         i (sp/instantiate (first @pubs))
-        [wr p d] (pub-capturing i)]
+        [weak p d] (pub-capturing i)]
     (is (= :published (state p)))
+    (is (every? #(some? (.get ^java.lang.ref.WeakReference %)) (vals weak)) "all reachable before the discard")
     (sp/release-world! i)
     (is (true? (sp/await-complete i 3000 ::timeout)))
-    (is (collected? wr) "the topic function's capture is collected")
+    (is (collected? (:worker weak)) "the worker row is collected")
+    (is (collected? (:t weak)) "R's T is collected")
+    (is (collected? (:capture weak)) "the topic function's capture is collected")
     (is (some? i))
     (is (= ::sp/released (second (outcome #(v d)))) "the pending reply reads ::released")
     (is (= [:threw ::sp/released nil] (outcome #(ps/sub p :a))) "refused, the Router held")

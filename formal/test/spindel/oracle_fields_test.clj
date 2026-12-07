@@ -6,6 +6,7 @@
   test/spindel/oracle/legacy-absent.edn (`oracle/*legacy-absent*`, bound per sample by `replay`).
   The live engine (the generated oracle) is held to the full set."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.edn]
             [clojure.java.io :as io]
             [clojure.set :as set]
             [spindel.oracle :as o]
@@ -36,11 +37,23 @@
         (map? log) (or (:log log) [])
         :else []))
 
-(defn- sample-files []
-  (->> (file-seq (io/file "test/spindel/oracle"))
+(defn- sample-files
+  "The recorded logs: the fixtures in test/spindel/oracle itself, not its observation sidecars, a family's world
+  table (`-family`), close events (`-events`) or the tables of legacy fixtures."
+  []
+  (->> (.listFiles (io/file "test/spindel/oracle"))
        (filter #(re-find #"\.edn$" (.getName ^java.io.File %)))
-       (remove #(re-find #"observations|^legacy-absent\.edn$" (.getName ^java.io.File %)))
+       (remove #(re-find #"observations|-family\.edn$|-events\.edn$|^legacy-(absent|format)\.edn$" (.getName ^java.io.File %)))
        (sort-by str)))
+
+(deftest legacy-format-names-exactly-the-unformatted-fixtures
+  (testing "a recorded log states its projection format in its data; test/spindel/oracle/legacy-format.edn names
+            exactly the fixtures that do not, so no format-less file reads unnamed and no name outlives its file"
+    (let [unformatted (set (for [f (sample-files)
+                                 :let [x (clojure.edn/read-string (slurp f))]
+                                 :when (vector? x)]
+                             (.getName ^java.io.File f)))]
+      (is (= unformatted @o/legacy-format-fixtures)))))
 
 (deftest recorded-engine-fields
   (testing "every row of every recorded engine projection carries the projected fields in the

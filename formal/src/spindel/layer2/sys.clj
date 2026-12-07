@@ -331,8 +331,8 @@
 (a/defn sys-release-unborn [cells :- (=> Nat Cell), k :- Nat] (=> Nat Cell)
   (if (Bool.and (:unborn (cells k)) (Bool.not (:released (:world (cells k)))))
       (fupd cells k (release-unborn-cell (cells k))) cells))
-;; a host `release-world` of an unborn cell is its E4 release, never T21 (the engine's `release-world*` takes
-;; the E4 branch while W-UNBORN; a released one refuses): `SysReach.step` routes it (`sys-item`)
+;; generic ingress (`SysReach.step`, `sys-item`): a host `release-world` of an unborn cell is its E4 release, never
+;; T21 (the engine's `release-world*` takes the E4 branch while W-UNBORN; a released one refuses)
 (a/defn release-item [it :- Item] Bool
   (match it
     (create-source st kind v fresh) false
@@ -395,8 +395,74 @@
     (router-stage x tag v) false
     (router-ev x as) false))
 (a/defn unborn-release [c :- Cell, it :- Item] Bool (Bool.and (:unborn c) (release-item it)))
+;; the fire of an unborn cell's pending savepoint is `sys-activate`'s alone (the owed obligations, the unborn
+;; flag, the fire and the birth together, as the engine's `activate!` under its gate): generic ingress refuses it
+(a/defn fired-res [it :- Item] Nat
+  (match it
+    (create-source st kind v fresh) 0
+    (create-source-top scope kind v fresh) 0
+    (write x v) 0
+    (track st x k fresh) 0
+    (observe d cb fresh) 0
+    (unobserve e) 0
+    (fire e tag val) 0
+    (resource-ack z) 0
+    (arm st kind k fresh) 0
+    (resource-fire z tag val) z
+    (handle-drop x) 0
+    (pin x) 0
+    (unpin x) 0
+    (create-comp st c i b) 0
+    (create-comp-top sc c i b) 0
+    (spawn st b fresh ins loc) 0
+    (spawn-top sc b fresh ins loc) 0
+    (start c fresh) 0
+    (await st ds m k fresh mine) 0
+    (dispatch-comp c fresh) 0
+    (complete st tag val chg) 0
+    (schedule r) 0
+    (host-await d fresh) 0
+    (host-unawait e) 0
+    (handle-new x) 0
+    (deliver x v) 0
+    (post x v) 0
+    (take st x k fresh) 0
+    (release x) 0
+    (finalize r) 0
+    (cancel r) 0
+    (release-world) 0
+    (open-scope st s) 0
+    (close-scope s) 0
+    (detach k s) 0
+    (finally-enter st) 0
+    (finally-exit st) 0
+    (slice-exit r) 0
+    (create-link st l) 0
+    (create-link-top sc l) 0
+    (link-demand l k) 0
+    (link-realize l tag v n) 0
+    (append x v t) 0
+    (close x tag v) 0
+    (finally-leave st) 0
+    (own s m) 0
+    (owned-done s c) 0
+    (drain ids) 0
+    (retire-local v) 0
+    (reject st x) 0
+    (rerun c) 0
+    (inherit z) 0
+    (router-create st x) 0
+    (router-create-top sc x) 0
+    (router-sealed sc x v) 0
+    (router-sub st x d dec v a) 0
+    (router-serve x d s v) 0
+    (router-stage x tag v) 0
+    (router-ev x as) 0))
+(a/defn pending-fire [c :- Cell, it :- Item] Bool
+  (Bool.and (:unborn c) (Bool.and (Bool.not (Nat.beq (:pending c) 0)) (Nat.beq (fired-res it) (:pending c)))))
 (a/defn sys-item [cells :- (=> Nat Cell), k :- Nat, it :- Item] (=> Nat Cell)
-  (if (unborn-release (cells k) it) (sys-release-unborn cells k) (sys-step cells k it)))
+  (if (unborn-release (cells k) it) (sys-release-unborn cells k)
+      (if (pending-fire (cells k) it) cells (sys-step cells k it))))
 
 ;; ---------------------------------------------------------------------------
 ;; C1c stage A (spec Z#70): host joins. `on-joined(K, cb)` / `await-joined` in world k: no row, edge,

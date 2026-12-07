@@ -3,7 +3,7 @@
 (require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
 (in-ns 'org.replikativ.spindel.tests.group-test)
 (def dir (or (System/getenv "SAMPLE_DIR") "formal/test/spindel/oracle/"))
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 
 ;; 17: a mergeable host fork. The child writes signals s (twice) and t; the parent writes u; the
 ;; merge adopts s and t as two host writes in the parent, whose observed computation reruns; the

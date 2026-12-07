@@ -596,7 +596,10 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
   them strictly.
 - Layer 2 follows E4 and a refused activation. `SysReach.step` goes through `sys-item`: a
   `release-world` of an unborn cell is its E4 release (`sys-release-unborn`), never T21 and its sweep, as
-  the engine's `release-world*` takes E4 while `W-UNBORN`. `act-ok` requires the engine's guard
+  the engine's `release-world*` takes E4 while `W-UNBORN`. The fire of an unborn cell's pending savepoint
+  is refused there (`pending-fire`): only `sys-activate` fires it, with the owed obligations, the cleared
+  unborn flag and the birth together, as the engine's `activate!` does under its gate, so a release after
+  the activation is T21 (`sys_test` `c1-the-pending-savepoint-fires-only-by-activation`). `act-ok` requires the engine's guard
   (`activate!`: unborn and the pending savepoint armed, `sp-res`, else `:missing`) through `act-due`; then
   T18 accepts the fire. A refused activation leaves the cell unborn and the world's `unborn` and `owed`
   intact (`sys_test` `c1-unborn-release-world-is-e4`, `c1-activation-needs-an-armed-pending-savepoint`;
