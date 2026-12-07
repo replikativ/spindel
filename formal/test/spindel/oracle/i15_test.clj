@@ -6,7 +6,7 @@
             [spindel.oracle.i15 :as i15]))
 
 (defn- sample [suffix]
-  (let [f (str "i15-" suffix ".edn")] (o/recorded-log f (edn/read-string (slurp (io/resource (str "spindel/oracle/" f)))))))
+  (let [r (io/resource (str "spindel/oracle/i15-" suffix ".edn"))] (o/recorded-log (io/file r) (edn/read-string (slurp r)))))
 
 (deftest check-fixed-logs
   (let [parent (sample "parent")

@@ -52,7 +52,7 @@
     (let [unformatted (set (for [f (sample-files)
                                  :let [x (clojure.edn/read-string (slurp f))]
                                  :when (vector? x)]
-                             (.getName ^java.io.File f)))]
+                             (.getCanonicalPath ^java.io.File f)))]
       (is (= unformatted @o/legacy-format-fixtures)))))
 
 (deftest recorded-engine-fields

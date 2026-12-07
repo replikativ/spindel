@@ -2001,3 +2001,14 @@
     (is (refused? {:proj-format 1 :log (:log ws)}) "an older format is refused")
     (is (refused? {:spec {:root (dissoc ws :proj-format)}}) "a family world without a format is refused")
     (is (refused? {:samples {:eof {:spec {:root (dissoc ws :proj-format)}}}}) "a family sample world without one")))
+
+;; The legacy exception holds for the shipped fixture's canonical path only: the same format-less journal under a
+;; listed name at another path is refused.
+(deftest a-legacy-fixture-is-matched-by-its-canonical-path
+  (let [raw (edn/read-string (slurp (str dir "log-sample-19-child.edn")))
+        read? #(try (o/recorded-log % raw) true (catch clojure.lang.ExceptionInfo _ false))]
+    (is (vector? raw) "the shipped fixture has no format")
+    (is (read? (str dir "log-sample-19-child.edn")) "at its path: read, normalized")
+    (is (read? (str dir "../oracle/log-sample-19-child.edn")) "the same file by another spelling")
+    (is (not (read? (str dir "new/log-sample-19-child.edn"))) "elsewhere under the listed name: refused")
+    (is (not (read? "log-sample-19-child.edn")) "a bare name: refused")))

@@ -1079,12 +1079,16 @@
   realization."
   2)
 
+(def fixture-dir "The shipped fixtures' directory." "test/spindel/oracle")
+
 (def legacy-format-fixtures
-  "Recorded files without a projection format, kept as recorded, by name (test/spindel/oracle/legacy-format.edn,
-  grouped by why they are not re-recorded; spindel.oracle-fields-test checks it is exactly the format-less
-  fixtures). Only these read without a format, their links normalized (`legacy-links`); any other file without a
-  format is refused."
-  (delay (into #{} cat (vals (edn/read-string (slurp "test/spindel/oracle/legacy-format.edn"))))))
+  "Recorded files without a projection format, kept as recorded: the canonical paths of the shipped fixtures named
+  in test/spindel/oracle/legacy-format.edn (grouped by why they are not re-recorded; spindel.oracle-fields-test
+  checks it names exactly the format-less fixtures). Only these files read without a format, their links
+  normalized (`legacy-links`); any other file without a format is refused, a copy elsewhere under a listed name
+  too."
+  (delay (into #{} (comp cat (map #(.getCanonicalPath (io/file fixture-dir %))))
+               (vals (edn/read-string (slurp (io/file fixture-dir "legacy-format.edn")))))))
 
 (defn- legacy-links
   "A legacy fixture's link rows in the current encoding. Before format 2 the engine projected an unrealized
@@ -1128,14 +1132,16 @@
                     {:file name :world where :proj-format f}))))
 
 (defn recorded-log
-  "The log in a recorded file's data `x` (`read-log`), the file named `name`: `{:proj-format :log}` gives its
+  "The log in a recorded file's data `x` (`read-log`), from `file` (a path or File): `{:proj-format :log}` gives its
   log; a family recording (`{:spec {world {:log :proj-format ...}}}`, or `{:samples {name {:spec ...}}}`) is
   returned whole, each world's spec stating the format. A log with another format, or none, is refused, apart
-  from a `legacy-format-fixtures` journal without one (`legacy-links`); a named file that states the format is
-  read as any other. A log carries `name` as `:sample` metadata, which
+  from a journal without one at the canonical path of a `legacy-format-fixtures` fixture (`legacy-links`); a
+  named file that states the format is read as any other. A log carries its file name as `:sample` metadata, which
   selects the fields `replay` tolerates missing (`legacy-absent-by-sample`)."
-  [name x]
-  (let [tag #(vary-meta % assoc :sample name)]
+  [file x]
+  (let [f (io/file file)
+        name (.getName f)
+        tag #(vary-meta % assoc :sample name)]
     (cond
       (and (map? x) (contains? x :log))
       (do (check-format! name nil (:proj-format x)) (tag (vec (:log x))))
@@ -1144,14 +1150,14 @@
                   [w {f :proj-format}] spec]
             (check-format! name (if fam [fam w] w) f))
           x)
-      (and (vector? x) (contains? @legacy-format-fixtures name))
+      (and (vector? x) (contains? @legacy-format-fixtures (.getCanonicalPath f)))
       (tag (legacy-links x))
       :else (check-format! name nil nil))))
 
 (defn read-log
   "A recorded log file (`recorded-log`)."
   [path]
-  (let [f (io/file path)] (recorded-log (.getName f) (edn/read-string (slurp f)))))
+  (recorded-log path (edn/read-string (slurp (io/file path)))))
 
 (defn- cells [ds] (set (map (juxt :table :id :field) ds)))
 
