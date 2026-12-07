@@ -12,6 +12,7 @@
 ;;     probe stamp below the flip's
 ;;   deliver! on a handle whose creation is still queued, run by the gate holder: refused-local :unbound :pending
 ;;   swap! whose updater throws after the probe accepted: no commit, no refusal, `[:h-abort hid s]`
+;;   compare-and-set! that misses: no change, the diagnostic `[:cas-stale s v]` with its probe (§2.5)
 ;;   a task parks at a savepoint; a signal `late` is created after; the instance resumes the task, which
 ;;     writes `late` (created after the instance's cut)
 ;; In :right: a body writes `sl` (left's row, never inherited): refused-local :lineage.
@@ -90,6 +91,7 @@
         (#'impl/process! r))
       (swap! out assoc :lineage (core/value (core/with-world right (task (core/write! sl 1))) 2000 ::timeout))
       (swap! out assoc :abort (try (swap! keep2-s (fn [_] (throw (ex-info "updater" {})))) (catch Exception e (ex-message e))))
+      (swap! out assoc :cas-stale (compare-and-set! keep2-s :wrong 1))
       (let [pubs (atom [])
             late (atom nil)
             _ (core/install-handlers! r {:sp (fn [p] (swap! pubs conj p))})

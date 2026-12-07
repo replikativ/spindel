@@ -337,6 +337,141 @@
        (is (= :lineage (try (core/resolve-ref a late) nil (catch Exception e (:reason (ex-data e)))))
            "a parent row created after the fork does not resolve in the child")))))
 
+(deftest every-handle-derived-from-a-pending-creation-is-bound
+  ;; refs and aliases taken while a creation is queued (S5) register with
+  ;; the creation itself, at any depth: its commit binds each into its
+  ;; generation, whatever became of the handles they were derived from.
+  ;; The generation is installed before the row is published: whoever
+  ;; finds the row joins it.
+  (let [cell #(.-cell ^org.replikativ.spindel.impl.engine.Handle %)
+        ref-row #(aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref %) 0)
+        gen #(let [slot (aget ^objects (cell %) 3)]
+               (when-not (or (identical? slot @#'engine/unbound-slot) (identical? slot @#'engine/released-slot))
+                 (#'engine/carrier-gen slot)))
+        publish @#'engine/publish-pending!
+        ;; (world-ref a) from another thread, while the drainer publishes
+        ref-during (fn [order c pump!]
+                     (let [d (core/with-world c (core/deferred))
+                           a (core/resolve-ref c (core/world-ref d))
+                           r (atom nil)
+                           take! #(reset! r (deref (future (core/world-ref a)) 2000 ::timeout))]
+                       (with-redefs-fn {#'engine/publish-pending!
+                                        (fn [reg cell' row fam]
+                                          (when (= order :before) (take!))
+                                          (let [as (publish reg cell' row fam)]
+                                            (when (= order :after)
+                                              (assert (nil? (aget ^objects (cell a) 0)) "a is not bound yet")
+                                              (take!))
+                                            as))}
+                         pump!)
+                       [d [a (core/resolve-ref c @r)] [@r]]))
+        rows [["refs and aliases of the creation and of its aliases"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       a (core/resolve-ref c (core/world-ref s))
+                       hs [a (core/in-world c s) (core/in-world c a) (core/resolve-ref c (core/world-ref a))
+                           (core/in-world c (core/in-world c a))]
+                       r (core/world-ref a)]
+                   (pump!)
+                   [s (conj hs (core/resolve-ref c r)) [r]]))]
+              ["a leaf whose intermediate alias was collected before the commit"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       [leaf ^java.lang.ref.WeakReference mid]
+                       (let [mid (core/in-world c s)] [(core/in-world c mid) (java.lang.ref.WeakReference. mid)])]
+                   (is (loop [n 0] (cond (nil? (.get mid)) true (> n 50) false
+                                         :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))
+                   (pump!)
+                   [s [leaf] []]))]
+              ["a chain of 100000 in-world aliases"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       hs (loop [i 0 acc (transient []) h s]
+                            (if (= i 100000) (persistent! acc) (let [h (core/in-world c h)] (recur (inc i) (conj! acc h) h))))]
+                   (pump!)
+                   [s hs []]))]
+              ["a ref of a pending alias taken just before the publication" (partial ref-during :before)]
+              ["a ref of a pending alias taken after the publication, before the alias is bound"
+               (partial ref-during :after)]
+              ;; the resolver read the ref's empty row and pauses; the drainer
+              ;; pauses before the generation, and the creation's handle was
+              ;; released: the alias must still be counted, or T19 removes
+              ;; the signal under it
+              ["an alias resolved while the item binds a released creation"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       r (core/world-ref s)
+                       _ (core/release! s)
+                       read (promise) go (promise) resolver (promise) alias (promise)
+                       pending-alias @#'engine/pending-alias
+                       new-gen @#'engine/new-gen!]
+                   (with-redefs-fn {#'engine/pending-alias (fn [& args] (deliver read true) (deref go 2000 nil)
+                                                             (apply pending-alias args))
+                                    #'engine/new-gen! (fn [& args]
+                                                        (when-not (realized? go)
+                                                          (deliver go true)
+                                                          (deliver alias (deref @resolver 2000 ::timeout)))
+                                                        (apply new-gen args))}
+                     #(do (deliver resolver (future (core/resolve-ref c r)))
+                          (deref read 2000 nil)
+                          (pump!)))
+                   [s [@alias] []]))]]]
+    (doseq [[what setup] rows]
+      (let [q (atom clojure.lang.PersistentQueue/EMPTY)
+            ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))
+            pump! #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
+            c (core/world {:inline? false :executor ex})
+            [creation hs refs] (setup c pump!)
+            ;; a released creation's handle no longer names its generation
+            lead (if (#'engine/released-handle? creation) (first hs) creation)
+            kind (engine/handle-kind lead)]
+        (testing what
+          (is (some? (gen lead)))
+          (is (every? #(and (= kind (engine/handle-kind %)) (identical? (gen lead) (gen %))) hs)
+              "bound, in the creation's generation")
+          (is (every? some? (map ref-row refs)) "refs receive the row")
+          (when (and (= :signal kind) (< (count hs) 10))
+            (doseq [h hs :let [seen (atom nil)]]
+              (core/observe! h (fn [v _] (reset! seen v)))
+              (pump!)
+              (is (= 0 @seen) "delivers"))))
+        (core/release-world! c)
+        (pump!)))))
+
+(deftest a-refused-creation-refuses-every-later-derivative
+  ;; T21 refuses a creation admitted before it in its item: the creation's
+  ;; registry is refused for good and drops what was registered. Refs and
+  ;; aliases taken later fail as the creation did (::released), and none is
+  ;; registered, however often a kept ref is resolved again.
+  (let [released #(try (%) :returned (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))
+        registry #(aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref %) 1)
+        entries (fn [^objects reg] (reduce + (map #(if (vector? %) (count %) 0) reg)))]
+    (doseq [[what create] [["a signal" #(core/signal 0)]
+                           ["a computation" #(spin 1)]
+                           ["a task" #(task 1)]
+                           ["a pull sequence's head link" #(org.replikativ.spindel.seq/from-coll [1 2])]
+                           ["an ended sequence's link" #(org.replikativ.spindel.seq/from-coll nil)]]]
+      (let [q (atom clojure.lang.PersistentQueue/EMPTY)
+            ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))
+            pump! #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
+            c (core/world {:inline? false :executor ex})
+            _ (core/release-world! c)
+            h (core/with-world c (create))
+            r (core/world-ref h)
+            a (core/resolve-ref c r)
+            reg (registry r)]
+        (pump!)
+        (testing what
+          (is (= [:refused 0] [(aget ^objects reg 0) (entries reg)]) "refused, its entries dropped")
+          (is (every? #{:org.replikativ.spindel.core/released}
+                      (repeatedly 50 #(released (fn [] (core/world-ref (core/resolve-ref c r)))))))
+          (is (= 0 (entries reg)) "nothing registered")
+          (is (= [:org.replikativ.spindel.core/released :org.replikativ.spindel.core/released]
+                 (map released [#(core/world-ref h) #(core/world-ref a)])))
+          (is (= [:org.replikativ.spindel.core/released :org.replikativ.spindel.core/released]
+                 (map released [#(core/in-world c h) #(core/in-world c a)])))
+          (is (= 0 (entries reg))))))))
+
 (deftest atoms-reject-colliding-ids-in-unrelated-families
   (checked
    (let [w (vworld) other (vworld)

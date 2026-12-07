@@ -8,7 +8,6 @@
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]
             #?@(:clj [[org.replikativ.spindel.impl.engine :as engine]
-                      [org.replikativ.spindel.impl.lifetime :as lt]
                       [org.replikativ.spindel.impl.rows :as rw]])))
 
 (defn- in-fresh-world [f]
@@ -139,17 +138,18 @@
 
 #?(:clj
    (deftest a-ref-filled-by-the-race-recheck-stays-pending
-     ;; the row is bound between the ref's first read and its recheck under
-     ;; the monitor: the recheck fills the cell, the ref stays identity-only
+     ;; the row is published between the ref's first read and its
+     ;; registration with the creation: the registration returns the row,
+     ;; which fills the cell, and the ref stays identity-only
      (let [[w drain!] (queued-world)]
        (try
          (let [h (engine/no-inline (core/with-world w (core/signal :value)))
-               locked lt/locked
+               register @#'engine/register-pending!
                raced (atom false)
-               r (with-redefs [lt/locked (fn [f]
-                                           (when (compare-and-set! raced false true) (drain!))
-                                           (locked f))]
-                   (core/world-ref h))]
+               r (with-redefs-fn {#'engine/register-pending! (fn [& args]
+                                                               (when (compare-and-set! raced false true) (drain!))
+                                                               (apply register args))}
+                   #(core/world-ref h))]
            (is @raced)
            (is (some? (engine/row-of h)))
            (is (identical? (engine/row-of h) (engine/row-of (core/resolve-ref w r))) "the recheck filled it")
