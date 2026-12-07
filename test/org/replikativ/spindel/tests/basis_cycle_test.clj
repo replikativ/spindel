@@ -197,7 +197,8 @@
         (try
           (is (= (if back? {:child [:k 1] :parent [:k 0]} {:child [:k :none] :parent [:k :none]}) out)
               "the fork re-runs its own copies; the parent's are untouched")
-          (let [left (core/release-world! child)]
+          (let [_ (core/release-world! child)
+                left #(verify/rows-left child)]
             (verify/gc-settle! w)
             (is (zero? (left)) "the released fork keeps no row"))
           (is (= baseline (settled-census w)) "the parent is back to the root-scope census")

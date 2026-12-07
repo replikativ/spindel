@@ -185,8 +185,8 @@
                             {:pool @hs/default-executor})))]
      (try
        (is (true? (deref entered 5000 false)) "the offload entered before release")
-       (is (fn? (deref (off-thread #(core/release-world! w)) 5000 ::timeout))
-           "release returns its rows-left fn before it commits")
+       (is (nil? (deref (off-thread #(core/release-world! w)) 5000 ::timeout))
+           "release returns (nil) before it commits")
        (is (not (core/complete? w)))
        (is (nil? (deref (off-thread #(core/write! s 1)) 5000 ::timeout))
            "the write is admitted until release commits")

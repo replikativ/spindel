@@ -44,6 +44,7 @@ This JVM example forks a savepoint, continues the child with a different value, 
 - `savepoint/copy!` takes a pending publication and makes a fixed number of instances. Its original computation does no further work.
 - `savepoint/resume!` continues the selected publication or instance once. `savepoint/abandon!` cancels the suspended computation or discards an instance that has yet to run.
 - `savepoint/dispose!` drops an anchor and abandons it first if still pending.
+- `savepoint/next-seed!` (`[s w key]`) returns `(derive-seed (seed w) key n)` with `n` counting 0, 1, 2, … per world and key, or nil without consuming an index while `w` has no seed. `w` must belong to the session's family. `key` is plain data: keywords, symbols, strings, booleans, nil and immutable numbers (not NaN) in Clojure's vectors, lists, maps and sets. It is stored without metadata, so it never keeps a world alive; anything else is refused with `:reason :seed-key`. The counts are separate from the seeds the session derives for `fork!` and `copy!`, and go when `w` is collected. The session itself is opaque.
 - `savepoint/close-op` returns a partial-cps operation; making it has no effect. Invoking it closes admission and resolves after all session-owned child worlds complete, including children already being released. The caller still owns the root.
 
 Handlers can subscribe to `savepoint/result-site`, `savepoint/error-site`, and `savepoint/abandoned-site` for terminal events. The payload is the result, error, or cancellation, respectively.
@@ -52,7 +53,7 @@ Handlers can subscribe to `savepoint/result-site`, `savepoint/error-site`, and `
 
 `(savepoint/savepoint site payload {:id address})` supplies an explicit address. The default uses the engine's frame and occurrence key. `sp/with-path` prefixes the address with its path. Explicit addresses are useful when a trace must identify the same program point after code moves. Use unique addresses within each trace.
 
-`org.replikativ.spindel.trace/run` executes a session under a policy and records its site decisions. Supply `:anchor?` to choose which sites to retain or `:until` to stop at a pending site. `trace/replay` starts an independent execution from a retained anchor and applies a policy from there. Both return partial-cps operations. `trace/release!` gives back retained worlds and anchors, with an optional retained trace for anchors shared with another result.
+`org.replikativ.spindel.trace/run` executes a session under a policy and records its site decisions. Supply `:anchor?` to choose which sites to retain or `:until` to stop at a pending site. `trace/replay` starts an independent execution from a retained anchor and applies a policy from there. Both return partial-cps operations. `trace/release!` gives back retained worlds and anchors, with an optional retained trace for anchors shared with another result. `trace/anchor-id` names an anchor by an opaque value compared with `=`; it holds neither the anchor's publication nor its world.
 
 ## Infer a latent value with Foerster
 
@@ -97,6 +98,6 @@ With this seed the run returns 32 particles and resamples at the observation. Th
 
 ## Engine publications and limits
 
-For direct management, `sp/install-handlers!` installs handlers for `(sp/savepoint site payload)`. A handler receives a publication. Use `sp/resume!` or `sp/abandon!` on the original, `sp/instantiate` (options `:owner`, `:init-state`) or `sp/consume!` (options `:owner`, `:init-of`) and `sp/activate!` on a branch, and `sp/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
+For direct management, `sp/install-handlers!` installs handlers for `(sp/savepoint site payload)`. A handler receives a publication, an opaque value whose lookup answers `:site`, `:payload`, `:address` and `:world` only. Use `sp/resume!` or `sp/abandon!` on the original, `sp/instantiate` (options `:owner`, `:init-state`) or `sp/consume!` (options `:owner`, `:init-of`) and `sp/activate!` on a branch, and `sp/dispose!` when finished. The session wrapper adds addresses, terminal events, and ownership of its child worlds.
 
 Handled savepoints suspend task bodies. The engine refuses publishing from a reactive computation, a nested slice, or a finalizer. An anchor retains an in-process world basis and continuation. For storage-backed subsystem history and its separate capture boundary, see [Historical worlds](historical-workspaces.md). For the runtime contract, see [Engine specification](engine-spec.md).

@@ -138,7 +138,7 @@
   [sp]
   (if (instance-sp? sp)
     (= :unborn @(::instance sp))
-    (= :pending @(:state (::pub sp)))))
+    (= :pending (engine/publication-phase (::pub sp)))))
 
 (defn- ended?
   "Whether `sp` is a publication its run's cancellation ended (`:abandoned`:
@@ -148,7 +148,7 @@
    it was spent, and spending it again throws ::not-pending."
   [sp]
   (and (not (instance-sp? sp))
-       (= :abandoned @(:state (::pub sp)))))
+       (= :abandoned (engine/publication-phase (::pub sp)))))
 
 (defn- live-pub
   "The publication of a pending `sp`, else throws."
@@ -178,25 +178,38 @@
 ;; One atom orders admissions, child release claims and close waiters. In
 ;; :worlds, true means the session has requested (or is about to request)
 ;; release, and the entry stays until the world physically completes.
-(defrecord ^:no-doc Session [root task lifecycle fork-indices waiting])
-#?(:clj (doseq [v [#'->Session #'map->Session]] (alter-meta! v assoc :no-doc true)))
+;; fork-indices counts the managed instances per [world-id address seq];
+;; seed-counts, separate, the `next-seed!` indices per world-id and key.
+;; Opaque (§3): a deftype without lookup.
+(deftype ^:no-doc Session [root task lifecycle fork-indices seed-counts waiting])
+#?(:clj (doseq [v [#'->Session]] (alter-meta! v assoc :no-doc true)))
+
+(defn ^:no-doc root
+  "The session's root world (`trace`)."
+  [^Session s]
+  (.-root s))
 
 (declare finish-close! notify-close!)
 
-(defn- with-admission [s op f]
-  (engine/require-body!)
-  (let [state (:lifecycle s)
-        [before _] (swap-vals! state #(if (= :open (:phase %)) (update % :admitted inc) %))]
+(defn- admit!
+  "Admits one operation `op` of open session `s`, else ::session-closing."
+  [s op]
+  (let [[before _] (swap-vals! (.-lifecycle ^Session s) #(if (= :open (:phase %)) (update % :admitted inc) %))]
     (when-not (= :open (:phase before))
       (throw (ex-info (str "Cannot " (name op) " in a closing session")
-                      {:type ::session-closing :operation op})))
-    (try (f)
-         (finally
-           (when (= :closing (:phase (swap! state update :admitted dec)))
-             (finish-close! s))))))
+                      {:type ::session-closing :operation op})))))
+
+(defn- leave! [s]
+  (when (= :closing (:phase (swap! (.-lifecycle ^Session s) update :admitted dec)))
+    (finish-close! s)))
+
+(defn- with-admission [s op f]
+  (engine/require-body!)
+  (admit! s op)
+  (try (f) (finally (leave! s))))
 
 (defn- request-release! [s w]
-  (let [state (:lifecycle s)]
+  (let [state (.-lifecycle ^Session s)]
     (try
       (engine/on-complete w #(when (= :closing (:phase (swap! state update :worlds dissoc w)))
                                (finish-close! s)))
@@ -215,7 +228,7 @@
             [e]))))))
 
 (defn- register-worlds! [s ws]
-  (let [[before _] (swap-vals! (:lifecycle s)
+  (let [[before _] (swap-vals! (.-lifecycle ^Session s)
                                (fn [{:keys [phase] :as state}]
                                  (update state :worlds into (map (fn [w] [w (not= :open phase)]) ws))))]
     (when-not (= :open (:phase before))
@@ -258,9 +271,9 @@
   "Whether the session gave `w` back itself (`release-world!`, `abandon!`,
    `close-op`): its end is nobody's business any more."
   [s w]
-  (let [{:keys [phase worlds]} @(:lifecycle s)]
+  (let [{:keys [phase worlds]} @(.-lifecycle ^Session s)]
     (or (not= :open phase)
-        (and (not (identical? w (:root s))) (not (false? (get worlds w)))))))
+        (and (not (identical? w (.-root ^Session s))) (not (false? (get worlds w)))))))
 
 (defn- released-refusal
   "The ::released refusal `e` carries, itself or as one of its causes (a
@@ -326,10 +339,10 @@
    as host code (`off-world`). `hs0` is `w`'s handler table while it was
    alive. A world released before it ends, or before its end is watched,
    ends abandoned with ::released (an instance released while unborn too:
-   the engine refuses its observe with ::released, T21)."
-  [s w hs0]
-  (let [t (engine/in-world w (:task s))
-        done (atom false)
+   the engine refuses its observe, or the task's handle in `w`, with
+   ::released, T21 and §3.1)."
+  [s task w hs0]
+  (let [done (atom false)
         f (off-world (fn [[v err?]]
                        (when (compare-and-set! done false true)
                          (dispatch-terminal! s w hs0
@@ -337,7 +350,7 @@
                                                    (or (hs/condition? v :cancelled) (hs/condition? v :released)) abandoned-site
                                                    :else error-site)
                                              v))))]
-    (try (engine/observe! t (fn [v err?] (f [v err?])))
+    (try (engine/observe! (engine/in-world w task) (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
            (if (hs/condition? e :released) (complete-now #(f [e true])) (throw e))))))
 
@@ -391,7 +404,7 @@
           (throw (ex-info "World already belongs to a savepoint session" {:type ::session-exists :operation :open!})))
         (let [s (->Session w (atom nil)
                            (atom {:phase :open :admitted 0 :worlds {} :waiters []})
-                           (atom {}) (atom []))]
+                           (atom {}) (atom {}) (atom []))]
           (engine/assoc-in-world! w [:savepoint/session] s)
           (engine/assoc-in-world! w [:savepoint/seed] (or seed (random-uuid)))
           (install-handlers! w (or handlers {}))
@@ -407,21 +420,21 @@
   (with-admission
     s :start
     (fn []
-      (when-not (engine/claim-body-state! (:task s) nil ::starting)
+      (when-not (engine/claim-body-state! (.-task ^Session s) nil ::starting)
         (throw (ex-info "A savepoint session runs one computation" {:type ::already-started :operation :start!})))
-      (let [root (:root s)
+      (let [root (.-root ^Session s)
             hs (handlers-now root nil)
             t (engine/with-world root (f))]
-        (reset! (:task s) t)
+        (reset! (.-task ^Session s) t)
         ;; With the root released meanwhile, this delivers its end at once and
         ;; the driver's continuation runs here (`complete-now`), before the
         ;; waiting worlds below are drained. Harmless: the task is known from
         ;; the line above, so a fork the continuation resumes watches its own
         ;; end directly (`watch-world-end!`), and a fork resumed while the task
         ;; was being created is in `:waiting` and is watched below.
-        (watch-end! (assoc s :task t) root hs)
+        (watch-end! s t root hs)
         ;; worlds that started continuing it while it was being created
-        (doseq [[w hs] (first (reset-vals! (:waiting s) nil))] (watch-end! (assoc s :task t) w hs))
+        (doseq [[w hs] (first (reset-vals! (.-waiting ^Session s) nil))] (watch-end! s t w hs))
         t))))
 
 (defn- watch-world-end!
@@ -429,11 +442,11 @@
    known, else once `start!` knows it (a handler may resume a fork while the
    task is still being created)."
   [s w hs]
-  (let [t @(:task s)]
+  (let [t @(.-task ^Session s)]
     (if (engine/handle? t)
-      (watch-end! (assoc s :task t) w hs)
-      (let [[old _] (swap-vals! (:waiting s) #(when % (conj % [w hs])))]
-        (when (nil? old) (watch-end! (assoc s :task @(:task s)) w hs))))))
+      (watch-end! s t w hs)
+      (let [[old _] (swap-vals! (.-waiting ^Session s) #(when % (conj % [w hs])))]
+        (when (nil? old) (watch-end! s @(.-task ^Session s) w hs))))))
 
 (defn- instance-state
   "The initial state of an instance: its `seed` and `handlers` merged over
@@ -450,7 +463,7 @@
       (vreset! made (:savepoint/handlers state))
       state)))
 
-(defn- next-seed!
+(defn- next-instance-seed!
   "The seed of the next instance of `sp`: derived from `sp`'s seed, its
    address and how many instances of it the session made before. Keyed by
    the world's id (unique in the session's family), not the world: the
@@ -464,12 +477,132 @@
   [s sp]
   (engine/require-body!)
   (let [w (:savepoint/world sp)
-        fi (:fork-indices s)
+        fi (.-fork-indices ^Session s)
         k [(engine/world-id w) (:savepoint/address sp) (:savepoint/seq sp)]
         [before after] (swap-vals! fi update k (fnil inc 0))]
     ;; the action holds the counts and the key, never the world
     (when-not (contains? before k) (hs/on-collect! w #(swap! fi dissoc k)))
     (derive-seed (::seed sp) (:savepoint/address sp) (dec (get after k)))))
+
+;; ---------------------------------------------------------------------------
+;; Keyed seeds (`next-seed!`)
+
+(defn- seed-key-ex []
+  (engine/invalid-ex :seed-key (str "next-seed!: a key is keywords, symbols, strings, booleans, nil and "
+                                    "immutable numbers in Clojure's vectors, lists, maps and sets")))
+
+#?(:clj
+   (defn- exact-biginteger? [x]
+     (identical? java.math.BigInteger (class x))))
+
+#?(:clj
+   (defn- inert-number
+     "A known immutable number by its exact class, rebuilt canonical, else
+      refused: a subclass, also one inside a BigInt, Ratio or BigDecimal,
+      could capture a world; NaN has no stable identity as a count's key."
+     [x]
+     (let [c (class x)]
+       (cond
+         (identical? Long c) x
+         ;; NaN equals nothing, not even itself: no stable count
+         (or (identical? Double c) (identical? Float c))
+         (if (Double/isNaN (double x)) (throw (seed-key-ex)) (double x))
+         (or (identical? Integer c) (identical? Short c) (identical? Byte c)) (long x)
+         ;; a BigInt within the long range has no backing integer
+         (identical? clojure.lang.BigInt c)
+         (let [b (.-bipart ^clojure.lang.BigInt x)]
+           (if (or (nil? b) (exact-biginteger? b)) x (throw (seed-key-ex))))
+         (identical? java.math.BigInteger c) (bigint x)
+         (identical? java.math.BigDecimal c)
+         (if (exact-biginteger? (.unscaledValue ^java.math.BigDecimal x)) x (throw (seed-key-ex)))
+         (identical? clojure.lang.Ratio c)
+         (if (and (exact-biginteger? (.-numerator ^clojure.lang.Ratio x))
+                  (exact-biginteger? (.-denominator ^clojure.lang.Ratio x)))
+           x
+           (throw (seed-key-ex)))
+         :else (throw (seed-key-ex))))))
+
+(defn- inert-named
+  "Keyword or symbol `k` rebuilt by `f` from its namespace and name, which
+   must be primitive strings (nil namespace allowed): on CLJS `(symbol nil
+   w)` keeps any object as its name."
+  [k f]
+  (let [ns (namespace k) n (name k)]
+    (if (and (string? n) (or (nil? ns) (string? ns)))
+      (f ns n)
+      (throw (seed-key-ex)))))
+
+(defn- inert-key
+  "`k` rebuilt as inert data: fresh collections and symbols, no metadata at
+   any level, numbers canonical by exact class; else ::invalid :seed-key.
+   Only Clojure's own collection types: a record, a sorted or custom
+   collection could hold or reach a world."
+  [k]
+  ;; the class, not `type`: a key's :type metadata must not decide
+  (let [c #?(:clj (class k) :cljs (type k))]
+    (cond
+      (nil? k) nil
+      ;; exact types: on CLJS a subclass of Keyword or Symbol passes
+      ;; keyword?/symbol? and could carry a world; strings and booleans
+      ;; are primitives there (typeof)
+      (identical? c #?(:clj clojure.lang.Keyword :cljs Keyword)) (inert-named k keyword)
+      (identical? c #?(:clj clojure.lang.Symbol :cljs Symbol)) (inert-named k symbol)
+      (or (string? k) (boolean? k)) k
+      #?@(:clj [(instance? Number k) (inert-number k)]
+          :cljs [(number? k) (if (js/isNaN k) (throw (seed-key-ex)) k)])
+      (or (identical? c #?(:clj clojure.lang.PersistentVector :cljs PersistentVector))
+          (identical? c #?(:clj clojure.lang.MapEntry :cljs MapEntry)))
+      (into [] (map inert-key) k)
+      (or (identical? c #?(:clj clojure.lang.PersistentList :cljs List))
+          (identical? c #?(:clj clojure.lang.PersistentList$EmptyList :cljs EmptyList)))
+      (apply list (map inert-key k))
+      (or (identical? c #?(:clj clojure.lang.PersistentArrayMap :cljs PersistentArrayMap))
+          (identical? c #?(:clj clojure.lang.PersistentHashMap :cljs PersistentHashMap)))
+      (into {} (map (fn [[a b]] [(inert-key a) (inert-key b)])) k)
+      (identical? c #?(:clj clojure.lang.PersistentHashSet :cljs PersistentHashSet))
+      (into #{} (map inert-key) k)
+      :else (throw (seed-key-ex)))))
+
+(defn- seed-counts-collector
+  "The collection action of world `id`'s seed counts: it holds the counts
+   and the id only (a closure nested in a call would share its context, on
+   V8 with the world)."
+  [counts id]
+  (fn [] (swap! counts dissoc id)))
+
+(defn next-seed!
+  "A seed for the next use of `key` in world `w` of session `s`:
+   `(derive-seed (seed w) key n)`, `n` = 0, 1, 2, ... counted per world and
+   key, or nil, consuming no index, while `w` has no seed. `w` must belong
+   to the session's family (::invalid :lineage, checked first); the session
+   must not be closing (::session-closing). The seed is a synchronous read
+   of `w` (`get-in-world`): not under another world's gate, not from a
+   finalizer.
+
+   `key` is keywords, symbols, strings, booleans, nil and immutable numbers
+   (by exact class, NaN excluded) nested in Clojure's vectors, lists, maps
+   and sets, else ::invalid :seed-key. Refusals come in that order:
+   lineage, the session's phase, the read's admission, the key. It is rebuilt without metadata before it is
+   hashed or stored, and integers of other widths count as the long (and a
+   float as the double) of their value. The counts are kept apart from the
+   session's own instance seeds and dropped when `w` is collected; they
+   retain neither `w` nor anything the key carried."
+  [s w key]
+  ;; §3 order: lineage, the session's phase, the synchronous read's
+  ;; admission (finalizer and body, then B7 in `seed`), the key
+  (engine/require-lineage! :next-seed (.-root ^Session s) w)
+  (admit! s :next-seed)
+  (try
+    (engine/require-body!)
+    (let [base (seed w)
+          k (inert-key key)]
+      (when base
+        (let [id (engine/world-id w)
+              counts (.-seed-counts ^Session s)
+              [before after] (swap-vals! counts update-in [id k] (fnil inc 0))]
+          (when-not (contains? before id) (hs/on-collect! w (seed-counts-collector counts id)))
+          (derive-seed base k (dec (get-in after [id k]))))))
+    (finally (leave! s))))
 
 (defn- instance-sp
   "`sp` as its instance `w` sees it: forking it again derives from `w`'s
@@ -484,7 +617,7 @@
   "Whether `sp` can still be forked: its publication keeps its basis (it was
    not disposed), whether or not it was resumed."
   [sp]
-  (some? (:basis (::pub sp))))
+  (some? (engine/publication-basis (::pub sp))))
 
 (defn fork-world!
   "Forks a world's current state, with the session's root as the new
@@ -494,7 +627,7 @@
   (with-admission
     s :fork-world
     (fn []
-      (let [child (engine/fork! w {:owner (:root s)})]
+      (let [child (engine/fork! w {:owner (.-root ^Session s)})]
         (register-worlds! s [child])
         child))))
 
@@ -502,7 +635,7 @@
   "The number of worlds the session has made and has yet to give back.
    The root and children being released are excluded."
   [s]
-  (count (remove val (:worlds @(:lifecycle s)))))
+  (count (remove val (:worlds @(.-lifecycle ^Session s)))))
 
 (defn fork!
   "`sp` in a new world that starts as `sp`'s world was at the site: an
@@ -521,9 +654,9 @@
                      (::pub sp)
                      (throw (ex-info "Cannot fork a disposed savepoint"
                                      {:type ::not-pending :operation :fork :savepoint/address (:savepoint/address sp)})))
-               seed (or child-seed (next-seed! s sp))
+               seed (or child-seed (next-instance-seed! s sp))
                made (volatile! nil)
-               w (engine/instantiate pub {:owner (:root s) :init-state (instance-state seed handlers made)})]
+               w (engine/instantiate pub {:owner (.-root ^Session s) :init-state (instance-state seed handlers made)})]
            (register-worlds! s [w])
            (instance-sp sp w seed made)))))))
 
@@ -541,9 +674,9 @@
         (let [pub (if (ended? sp) (::pub sp) (live-pub sp :copy))
               _ (when (instance-sp? sp)
                   (throw (ex-info "Cannot copy an unactivated fork: fork it instead" {:type ::not-pending :operation :copy})))
-              seeds (vec (repeatedly k #(next-seed! s sp)))
+              seeds (vec (repeatedly k #(next-instance-seed! s sp)))
               made (vec (repeatedly k #(volatile! nil)))
-              ws (engine/consume! pub k {:owner (:root s) :init-of (fn [i] (instance-state (nth seeds i) nil (nth made i)))})]
+              ws (engine/consume! pub k {:owner (.-root ^Session s) :init-of (fn [i] (instance-state (nth seeds i) nil (nth made i)))})]
           (register-worlds! s ws)
           (mapv #(instance-sp sp %1 %2 %3) ws seeds made))))))
 
@@ -615,7 +748,7 @@
    root among them, is its owner's: releasing the root would release every
    instance it owns (F2), the session's other runs."
   [s w]
-  (let [[before _] (swap-vals! (:lifecycle s)
+  (let [[before _] (swap-vals! (.-lifecycle ^Session s)
                                (fn [state]
                                  (if (false? (get-in state [:worlds w]))
                                    (assoc-in state [:worlds w] true)
@@ -639,14 +772,14 @@
    nil))
 
 (defn- finish-close! [s]
-  (let [state (:lifecycle s)
+  (let [state (.-lifecycle ^Session s)
         [before after] (swap-vals! state
                                    (fn [{:keys [phase admitted worlds] :as current}]
                                      (if (and (= :closing phase) (zero? admitted) (empty? worlds))
                                        (assoc current :phase :detaching)
                                        current)))]
     (when (and (= :closing (:phase before)) (= :detaching (:phase after)))
-      (let [root (:root s)
+      (let [root (.-root ^Session s)
             finish (off-world
                     (fn [outcome]
                       (let [[before _] (swap-vals! state #(if (= :detaching (:phase %))
@@ -683,7 +816,7 @@
   [s]
   (fn [resolve reject]
     (let [waiter [resolve reject]
-          [before _] (swap-vals! (:lifecycle s)
+          [before _] (swap-vals! (.-lifecycle ^Session s)
                                  (fn [{:keys [phase] :as state}]
                                    (if (#{:open :closing} phase)
                                      (-> state

@@ -235,8 +235,8 @@
               id (v/world-id target)]
           (case path
             :close (v/with-world w (v/close-world! target))
-            :release (is (fn? (v/release-world! target)))
-            :discard (is (fn? (v/release-world! target)))
+            :release (is (nil? (v/release-world! target)))
+            :discard (is (nil? (v/release-world! target)))
             :owner (v/release-world! w)
             :merge (do (v/seal! target) (is (v/merge! w target))))
           (v/release-world! target)
@@ -468,7 +468,7 @@
             publisher (v/with-world w (task (v/savepoint :p nil)))
             refusal #(try (%) nil (catch #?(:clj Exception :cljs :default) e (:reason (ex-data e))))]
         (flush! pub some?)
-        (let [b (:basis @pub)]
+        (let [b (engine/publication-basis @pub)]
           (is (= :frozen (refusal #(v/release-world! b))))
           (is (= :frozen (refusal #(v/release-world! b))))
           (is (not (v/released? b)) "the basis stays an anchor"))

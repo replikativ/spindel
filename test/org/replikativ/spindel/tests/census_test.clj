@@ -81,7 +81,8 @@
             u (core/observe! c (fn [v err?] (when err? (swap! released conj v))))
             d (core/deferred)
             t (task (try (await d) (finally nil)))
-            left (core/release-world! w)]
+            _ (core/release-world! w)
+            left #(verify/rows-left w)]
         (is (= 1 (count @released)) "the observer was told")
         (is (= ::core/released (:type (ex-data (first @released)))))
         (is (thrown? Exception (core/write! x 1)) "host operations fail after release")
@@ -141,3 +142,11 @@
     (verify/gc-settle! w)
     (is (nil? (.get ^java.lang.ref.WeakReference ref)))
     (is (= :first (core/value d)))))
+
+(deftest release-world-returns-nil
+  ;; §3: rows left are a census, not a release-world! return
+  (let [w (core/world {:verify-rows? true})]
+    (core/with-world w (core/signal 1))
+    (is (nil? (core/release-world! w)))
+    (is (true? (core/await-complete w 5000 ::timeout)))
+    (is (zero? (verify/rows-left w)))))

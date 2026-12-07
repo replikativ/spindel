@@ -5,7 +5,8 @@
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
-            [org.replikativ.spindel.impl.rows :as rw]))
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (defn- until [label ready next]
   (letfn [(step [n]
@@ -94,10 +95,10 @@
 
 (defn- expect-value [handle expected next]
   (core/value-async handle
-                  (fn [value failed?]
-                    (assert (not failed?))
-                    (assert (= expected value))
-                    (js/setTimeout next 0))))
+                    (fn [value failed?]
+                      (assert (not failed?))
+                      (assert (= expected value))
+                      (js/setTimeout next 0))))
 
 (defn- parent-isolation [next]
   (let [p (core/world) {:keys [child alias parent-source]} (isolated-child p)]
@@ -155,10 +156,10 @@
            #(do (assert (not (core/complete? child)))
                 (withdraw)
                 (core/observe-close! op (fn [report]
-                                        (assert (= [] report))
-                                        (hs/fence! held)
-                                        (core/release-world! owner)
-                                        (next)))
+                                          (assert (= [] report))
+                                          (hs/fence! held)
+                                          (core/release-world! owner)
+                                          (next)))
                 (@ack nil)))))
 
 (defn- terminal-observation [parent]
@@ -193,9 +194,23 @@
            #(do (assert (= {:scope 1 :source 1} (:rows-by-kind snapshot)))
                 (next)))))
 
+(defn- seeded-child [r s]
+  (let [c (sp/fork-world! s r)]
+    (sp/next-seed! s c ::k)
+    (sp/release-world! s c)
+    (hs/weak c)))
+
+(defn- seed-counts-lifetime [next]
+  ;; the counts' collection action holds only the counts and the world id:
+  ;; nested in next-seed!'s call it shared a V8 context with the world
+  (let [r (core/world) s (sp/open! r {:seed 1}) wc (seeded-child r s) counts (.-seed-counts s)]
+    (until "next-seed! counts release their world"
+           #(and (nil? (hs/deref-weak wc)) (empty? @counts))
+           #(do ((sp/close-op s) identity identity) (core/release-world! r) (next)))))
+
 (defn -main []
   (when-not (exists? js/gc) (throw (js/Error. "Run node with --expose-gc")))
-  (let [done (fn [] (detached-census #(println "LIFETIME GC OK")))
+  (let [done (fn [] (detached-census (fn [] (seed-counts-lifetime #(println "LIFETIME GC OK")))))
         constant (fn [] (constant-placement (fn [] (detached-close (fn [] (pending-withdrawal done))))))
         neutral (fn [] (neutral-reference false #(neutral-reference true constant)))
         isolated (fn [] (parent-isolation neutral))

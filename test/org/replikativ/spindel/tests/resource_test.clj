@@ -228,7 +228,7 @@
        (let [d (core/deferred) d2 (core/deferred) ran (atom nil)
              _ (task (try (await d) (finally (core/deliver! d2 :from-finally) (reset! ran :done))))]
          (core/value (core/signal 0) 100 nil)
-         (let [left (core/release-world! w)]
+         (let [_ (core/release-world! w) left #(verify/rows-left w)]
            (is (wait-until #(= :done @ran)) "the finalizer ran to its end")
            (is (wait-until #(zero? (left))))))))))
 
@@ -244,7 +244,7 @@
                                    (.join (.orTimeout release 15 TimeUnit/SECONDS)))))]
          (let [left (try
                       (is (true? (deref started 5000 false)) "the worker entered before release")
-                      (let [left (core/release-world! w)]
+                      (let [_ (core/release-world! w) left #(verify/rows-left w)]
                         (is (pos? (left)) "the offload is outstanding")
                         left)
                       (finally (.complete release :done)))]

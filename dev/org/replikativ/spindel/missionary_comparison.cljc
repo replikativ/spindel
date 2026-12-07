@@ -19,7 +19,8 @@
             [missionary.core :as m]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.core :as core #?@(:cljs [:include-macros true])]
-            [org.replikativ.spindel.diagnostics :as diag])
+            [org.replikativ.spindel.diagnostics :as diag]
+            [org.replikativ.spindel.impl.engine :as engine])
   #?(:clj (:import [com.sun.management ThreadMXBean]
                    [java.lang.management ManagementFactory])))
 
@@ -201,7 +202,8 @@
 (defn- spindel-release!
   "Release `w`; in the verification pass report rows left after release."
   [w]
-  (let [left (core/release-world! w)]
+  (let [_ (core/release-world! w)
+        left #(when-let [m (:rows-by-kind (diag/census w))] (dec (reduce + 0 (vals m))))]
     (when (verify-rows?)
       #?(:clj (do (dotimes [_ 3] (System/gc) (Thread/sleep 20)))
          ;; JS: release work continues in later macrotasks (H2 budget and
@@ -449,7 +451,7 @@
             census (volatile! nil)
             measurement (measure-updates step! warmup n
                                          (when (verify-rows?) #(vreset! census (settle-census w))))
-            parent-pending (= :pending @(:state p))
+            parent-pending (= :pending (engine/publication-phase p))
             parent-result (volatile! ::none)
             unawait (core/value-async t (fn [v _] (vreset! parent-result v)))]
         (unawait)

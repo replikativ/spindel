@@ -81,7 +81,7 @@
          (core/cancel-task! t)
          (core/resume! (first @pubs) 7)
          (core/value (core/signal 0) 100 nil)
-         (is (= :abandoned @(:state (first @pubs))) "the cancelled run ended its publication; the resume does nothing")
+         (is (= :abandoned (engine/publication-phase (first @pubs))) "the cancelled run ended its publication; the resume does nothing")
          (is (false? @ran) "a cancelled run does not continue from its savepoint")
          (is (= ::core/cancelled (:type (second (outcome w t))))))))))
 
@@ -98,9 +98,9 @@
         (core/cancel-task! t)
         (is (= ::core/cancelled (:type (second (outcome w t)))))
         (is (nil? (core/abandon! pub)))
-        (is (= :abandoned @(:state pub)))
+        (is (= :abandoned (engine/publication-phase pub)))
         (is (nil? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication pub) 0)))
-        (is (some? (:basis pub)) "still an anchor")))
+        (is (some? (engine/publication-basis pub)) "still an anchor")))
     (core/release-world! w)))
 
 (deftest activate-after-cancel-leaves-the-instance-unborn
@@ -138,7 +138,7 @@
               pub (deref published 1000 ::timeout)
               snapshot (fn []
                          (let [r (aget ^objects (engine/row-of t) rw/K-RUN)]
-                           [(#'engine/peek-id w) @(:state pub) (aget ^objects r rw/R-FINS)
+                           [(#'engine/peek-id w) (engine/publication-phase pub) (aget ^objects r rw/R-FINS)
                             (count (filter :accepted (verify/log w)))]))]
           (core/host-call! w
                            (fn []
@@ -258,7 +258,7 @@
     (core/release-world! w)
     (is (wait-until-true #(some #{:finally} @log)) "the parked run is cancelled and unwinds")
     (is (not-any? #(and (vector? %) (= :resumed (first %))) @log))
-    (is (= :abandoned @(:state p)) "the publication is no longer pending")
+    (is (= :abandoned (engine/publication-phase p)) "the publication is no longer pending")
     (is (true? (core/await-complete w 2000 ::timeout)) "no run outlives T21")
     [w p log]))
 
@@ -274,9 +274,9 @@
       (is (nil? (core/abandon! p)))
       (Thread/sleep 50)
       (is (= before @log) "nothing runs")
-      (is (some? (:basis p)) "an anchor until disposed")
+      (is (some? (engine/publication-basis p)) "an anchor until disposed")
       (is (nil? (core/dispose! p)))
-      (is (nil? (:basis p)))
+      (is (nil? (engine/publication-basis p)))
       (is (true? (core/complete? w)))))
   (testing "instantiate (S3) on the surviving basis, with a live owner of the family"
     (let [owner (core/world {:verify? true})
@@ -288,7 +288,7 @@
       (let [t (core/with-world w (task (let [v (core/savepoint :s 1)] (swap! ran conj v) (* 2 v))))
             p (deref pub 2000 nil)]
         (core/release-world! w)
-        (is (wait-until-true #(= :abandoned @(:state p))))
+        (is (wait-until-true #(= :abandoned (engine/publication-phase p))))
         (let [i (doto (core/instantiate p {:owner owner}) (core/activate! 21))]
           (is (= [:ok 42] (outcome i t)) "the instance continues from the basis")
           (core/release-world! i))
@@ -302,7 +302,7 @@
       (let [t (core/with-world w (task (inc (core/savepoint :s 1))))
             p (deref pub 2000 nil)]
         (core/release-world! w)
-        (is (wait-until-true #(= :abandoned @(:state p))))
+        (is (wait-until-true #(= :abandoned (engine/publication-phase p))))
         (let [insts (core/consume! p 2 {:owner owner})]
           (is (= 2 (count insts)))
           (doseq [[i v] (map vector insts [10 20])]
@@ -464,7 +464,7 @@
           f (core/fork! w)]
       (core/release-world! f)
       (is (true? (core/await-complete f 2000 ::timeout)))
-      (is (= :pending @(:state p)) "the parent's publication is untouched")
+      (is (= :pending (engine/publication-phase p)) "the parent's publication is untouched")
       (core/resume! p 41)
       (is (= [:ok 42] (outcome w t)))
       (core/release-world! w))))
@@ -493,23 +493,23 @@
             basis (atom nil)
             held (atom nil)]
         (core/install-handlers! w {:s (fn [p]
-                                        (reset! basis (java.lang.ref.WeakReference. (:basis p)))
+                                        (reset! basis (java.lang.ref.WeakReference. (engine/publication-basis p)))
                                         (if (= :resumed end) (core/resume! p 41) (reset! held p)))})
         (core/with-world w
           (let [t (task (inc (core/savepoint :s 0)))]
             (is (wait-until-true #(some? @basis)))
             (case end
               :resumed (is (= [:ok 42] (outcome w t)))
-              :dropped-pending (do (is (= :pending @(:state @held)))
+              :dropped-pending (do (is (= :pending (engine/publication-phase @held)))
                                    (reset! held nil)
                                    ;; S7 on collection: the run unwinds
                                    (is (collected? @basis))
                                    (is (= ::core/cancelled (:type (second (outcome w t))))))
-              :cancelled (let [state (:state @held)]
+              :cancelled (do
                            (core/cancel-task! t)
-                           (is (wait-until-true #(= :abandoned @state)))
+                           (is (wait-until-true #(= :abandoned (engine/publication-phase @held))))
                            ;; a boolean: the report must not hold the basis
-                           (let [anchor? (some? (:basis @held))]
+                           (let [anchor? (some? (engine/publication-basis @held))]
                              (is anchor? "an anchor while the handle is held"))
                            (reset! held nil)))
             (is (collected? @basis) "the basis is freed")
@@ -532,7 +532,7 @@
       (core/observe! t (fn [_ _] (some? w))))
     (let [p (deref published 2000 nil)]
       (core/release-world! w)
-      (is (wait-until-true #(= :abandoned @(:state p))))
+      (is (wait-until-true #(= :abandoned (engine/publication-phase p))))
       (is (true? (core/await-complete w 2000 ::timeout)))
       [p (java.lang.ref.WeakReference. w)])))
 
@@ -544,11 +544,11 @@
   (let [[p ww] (park-and-release!)
         cell ^objects (.-cell ^org.replikativ.spindel.impl.engine.Publication p)
         let-go? (nil? (aget cell 0))
-        ended? (= :abandoned @(:state p))]
+        ended? (= :abandoned (engine/publication-phase p))]
     (is let-go? "the cancellation dropped the strong world reference")
     (is ended?)
     (is (collected? ww) "the released world is freed, its publication and basis held")
-    (let [anchor? (some? (:basis p))]
+    (let [anchor? (some? (engine/publication-basis p))]
       (is anchor? "the publication keeps its basis"))
     (core/dispose! p)))
 
@@ -582,7 +582,7 @@
   ;; anchor, which T21 clears
   (let [[p ww] (park-with-captured-handles!)]
     (is (collected? ww) "the released world is freed, the basis held")
-    (let [anchor? (some? (:basis p))]
+    (let [anchor? (some? (engine/publication-basis p))]
       (is anchor?))
     (core/dispose! p)))
 

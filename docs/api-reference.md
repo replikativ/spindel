@@ -8,15 +8,17 @@ The public API is one namespace, `org.replikativ.spindel.core`, used under the a
 
 It covers worlds, reactive computation and suspension, sequences, combinators and pub/sub. Several of its names (`map`, `filter`, `take`, `reduce`, `into`, `merge`, `comp`, `atom`, `await`, …) shadow `clojure.core`, so use it through the alias rather than `:refer :all`. Its functions are the implementation's own and its macros forward to the implementation's, so `sp/spin` compiles exactly as the engine's `spin` does. The docstrings give complete arities. Other namespaces below are relative to `org.replikativ.spindel`.
 
+Values returned by `sp` and library functions are opaque unless this reference lists their keys. Do not store engine internals reached by reflection or interop; their identity can keep storage alive.
+
 ## Worlds and host access
 
 | API in `sp` | Use |
 |---|---|
 | `world`, `with-world`, `current-world` | Create a world, select it for host-side creation (`(sp/with-world w body…)`), or get the effective current world. The world var itself is not part of the API. |
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
-| `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. |
+| `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. A ref taken while its object exists compares `=` to every such ref of it, also through a fork's alias; one taken before the object's creation committed equals only itself and resolves only in the creating world. A failed resolution (`resolve-ref`, `in-world`) reports, in this order, another family or lineage (`:lineage`), then a released world or a refused creation (`::released`). |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
-| `release-world!`, `on-complete` | Request release of a world or fork, or observe completion after its cleanup and dependent world shutdown. An `on-complete` callback runs after the gate on the unlocking thread; it must not wait for a host thread to make progress, but may wait for engine progress (engine spec §5.0, callback threads). |
+| `release-world!`, `on-complete` | Request release of a world or fork (returns nil), or observe completion after its cleanup and dependent world shutdown. Rows left are reported by `diagnostics/census`. An `on-complete` callback runs after the gate on the unlocking thread; it must not wait for a host thread to make progress, but may wait for engine progress (engine spec §5.0, callback threads). |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
@@ -133,7 +135,7 @@ Every error spindel makes is an `ex-info` whose `ex-data` has a `:type`; the mes
 
 `savepoint` session refusals have `:type` `::savepoint/not-pending`, `::savepoint/session-closing`, `::savepoint/session-exists` or `::savepoint/already-started` and an `:operation`; `trace` has `::trace/duplicate-address` and `::trace/no-anchor` with an `:address`.
 
-The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :unbound :removed :kind :invariant :stream-id :partition-size :window`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
+The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :pool :init-state :host-call :not-synchronous :world-state :validator :aseq :sequence :delta :effect :finalizer :on-cancel :owner :consume :disposed :task-with :fork-local :unknown-option :cycle :missing-state :outside-body :too-many-creations :unbound :removed :kind :invariant :stream-id :partition-size :window :seed-key`, or the operation's keyword when an argument is not one the operation accepts: the wrong kind (`:expected`, `:actual`), an empty `(await-any [])` (`:expected :non-empty`), or an `await-finalization` target that is not a declared cleanup operation or lies outside the owned subtree. `:finalizer` with `:op :await-finalization` refuses a cleanup wait outside a running finally clause, or a second one in it. `:invariant` is an engine-internal check that failed.
 
 ## Library namespaces
 
@@ -145,7 +147,7 @@ The `:reason` of `::sp/invalid` is one of `:lineage :busy :frozen :executor :poo
 | [`incremental.deltaable`](../src/org/replikativ/spindel/incremental/deltaable.cljc) | `deltaable-map`, `deltaable-vector`, `deltaable-set`, `insert-at`, `remove-at`, `move-to`, `get-deltas`, `deltaable?`, `wrap-deltaable`, `unwrap-deltaable`, `apply-delta` (the shallow vocabulary, [incremental.md](incremental.md)) |
 | [`dom.elements`](../src/org/replikativ/spindel/dom/elements.cljc), [`dom.foreach`](../src/org/replikativ/spindel/dom/foreach.cljc) | Element macros and `ifor-each` for keyed reactive lists |
 | [`dom.render`](../src/org/replikativ/spindel/dom/render.cljc), [`dom.ssr`](../src/org/replikativ/spindel/dom/ssr.cljc) | `render!`, which returns an opaque mount, with `stop!`, `unmount!`, `phase`, `error`, `revision` and `on-revision` on the mount; server-side `render-to-string`. `stop!` and `unmount!` run outside any gate. A caller that is not in engine dispatch, also one with only `with-world` bound, returns once its request has run: the JVM caller waits; on CLJS a world that cannot run it at once refuses with `:not-synchronous`. A caller in engine dispatch (inside a world, a callback, a cleanup, an op start) returns at once and the request runs later. A finalizer of another world's run is refused with `:finalizer`. |
-| [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork!`, `copy!`, `resume!`, `abandon!`, `dispose!`, `close-op` for managed savepoint sessions |
+| [`savepoint`](../src/org/replikativ/spindel/savepoint.cljc) | `open!`, `start!`, `fork!`, `copy!`, `resume!`, `abandon!`, `dispose!`, `close-op` for managed savepoint sessions; `next-seed!` for keyed seeds |
 | [`diagnostics`](../src/org/replikativ/spindel/diagnostics.cljc) | `census` for lifetime diagnostics |
 
 The sequence, combinator and pub/sub implementations live in [`seq`](../src/org/replikativ/spindel/seq.cljc), [`combinators`](../src/org/replikativ/spindel/combinators.cljc) and [`pubsub`](../src/org/replikativ/spindel/pubsub.cljc); use them through `sp`.
