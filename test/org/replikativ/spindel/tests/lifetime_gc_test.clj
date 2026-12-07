@@ -2,6 +2,7 @@
   "Real host reachability supplements the deterministic lifetime fixtures."
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]))
 
@@ -199,3 +200,22 @@
         (finally
           (hs/fence! [h sh])
           (doseq [w [c sibling p]] (core/release-world! w)))))))
+
+(defn- merged-and-released []
+  (let [p (core/world) s (core/signal p 0) c (core/fork! p {:mergeable? true})]
+    (core/write! (core/in-world c s) 1)
+    (core/seal! c)
+    (core/merge! p c)
+    (core/release-world! p)
+    (core/await-complete p 5000 nil)
+    (hs/weak p)))
+
+(deftest a-merge-batch-does-not-retain-its-parent
+  ;; §3.1: the thread's merge batches and installations (context slots 8
+  ;; and 9) end as they began
+  (let [slots #(let [^objects c (#'engine/ctx)] [(aget c 8) (aget c 9)])
+        before (slots)
+        wp (merged-and-released)]
+    (let [w (core/world)] (engine/install-handlers! w {:k identity}) (core/release-world! w))
+    (is (every? true? (map identical? before (slots))))
+    (is (eventually #(nil? (hs/deref-weak wp))))))

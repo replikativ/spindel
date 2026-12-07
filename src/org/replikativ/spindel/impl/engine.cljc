@@ -10164,10 +10164,13 @@
             ;; the outermost batch of this parent on this thread owns the
             ;; deferral; a nested merge into the parent (a hook, a watch)
             ;; reuses it, so T21 is dispatched once, as the outermost unwinds
+            ;; the slot's previous value is restored exactly (no lazy seq
+            ;; there: it would keep the parent reachable)
             (let [c (ctx)
                   outer (batch-of parent)
-                  batch (or outer [parent (volatile! false)])]
-              (when-not outer (aset c 8 (cons batch (aget c 8))))
+                  batch (or outer [parent (volatile! false)])
+                  prev (aget c 8)]
+              (when-not outer (aset c 8 (cons batch prev)))
               (try
                 (do
                   (if-let [es (merge-entries parent child resolve)]
@@ -10186,7 +10189,7 @@
                   (try (release-second-gate! child)
                        (finally
                          (when-not outer
-                           (aset c 8 (remove #(identical? % batch) (aget c 8)))
+                           (aset c 8 prev)
                            (when @(nth batch 1) (dispatch-after! parent #(release-world* parent))))))))))))))))
 
 (defn ^:no-doc seal!
