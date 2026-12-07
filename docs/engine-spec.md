@@ -894,7 +894,8 @@ on its entry. The records belong to the handle's family, not its world,
 so one written by another thread after the world completed is kept. The
 oracle checks these in a separate pass: no commit after its handle's
 flip, a `:released-handle` refusal above a flip, an `:unbound` refusal
-before the binding, a `:lineage` refusal of a row the
+before the probed handle's own binding (an alias is bound after its
+creation's handle), a `:lineage` refusal of a row the
 fork cuts do not inherit. The other reasons are ordinary refused items
 checked by the model.
 

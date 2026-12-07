@@ -790,6 +790,7 @@
     (is (= [[:refused-local :lineage]] (refused :right)))
     (is (= [[:refused-local :lineage]] (refused :inst)) "a resumed write of a row made after the instance's cut")
     (is (= [[:create-source-top nil] [:refused-local :unbound]] (refused :third)))
+    (is (= [[:refused-local :unbound]] (refused :child)))
     (is (= :refused (get-in (last (filter #(= :refused-local (first (:item %))) (:log (:third spec)))) [:item 5 1]))
         "the finalizer's write after the refused creation")
     (is (some #(= :h-abort (first %)) handle-events) "a swap whose updater threw answers its probe by an abort")
@@ -797,6 +798,21 @@
         "the instance's cuts are recorded")
     (is (some :probe (:log (:root spec))) "accepted commands carry their probe fields")
     (is (nil? (o/check-handle-evidence spec handle-events)))))
+
+(deftest an-alias-probed-before-its-own-binding-is-pending
+  ;; :child writes through an alias of a pending ref while root's drainer has bound the creation's handle but
+  ;; not yet the alias: the probe saw an unbound cell, judged by the alias's own binding
+  (let [{:keys [spec handle-events]} commands-sample
+        i (first (keep-indexed (fn [i e] (when (= :refused-local (first (:item e))) i)) (:log (:child spec))))
+        [_ _ reason hid s [creation state]] (:item (get-in spec [:child :log i]))
+        bind? #(and (= :h-bind (first %)) (= hid (second %)))
+        bound (fn [h] (some #(when (= [:h-bind h] (take 2 %)) (nth % 2)) handle-events))]
+    (is (= [:unbound :pending] [reason state]))
+    (is (not= hid creation) "probed through an alias")
+    (is (< (bound creation) s (bound hid)) "between its creation's binding and its own")
+    (is (nil? (o/check-handle-evidence spec handle-events)))
+    (is (= :unbound-pending (:event (o/check-handle-evidence spec (map #(if (bind? %) (assoc % 2 (dec s)) %) handle-events))))
+        "the alias bound before the probe")))
 
 (deftest command-handle-evidence-is-checked
   (let [{:keys [spec handle-events]} commands-sample

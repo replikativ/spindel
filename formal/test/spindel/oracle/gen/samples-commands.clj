@@ -19,6 +19,9 @@
 ;;   being the basis's.
 ;; In :third = (fork! root): T21 queued before a signal creation (refused, its handle unbound for good); a
 ;;   sleeping task's finalizer (cancelled by T21) then writes that handle: refused-local :unbound :refused.
+;; In :child = (fork! root): root resolves an alias of a queued signal's pending ref; its drainer binds the
+;;   creation's handle, then pauses before binding the alias while a child task writes through the alias:
+;;   refused-local :unbound :pending, the creation bound before the probe, the alias after it.
 ;;
 ;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id}} :handle-events [...]}.
 ;; From the worktree root (one -Xmx1g JVM):
@@ -113,6 +116,22 @@
              (finally (hs/unlock! lk)))
         (#'impl/process! third)
         (assert (wait-until #(contains? @out :unbound-refused))))
+      (let [child (core/fork! r)
+            go (core/deferred child)
+            abox (atom nil)
+            done (promise)
+            _ (core/with-world child (task (do (await go) (deliver done (core/write! @abox 1)))))
+            orig @#'impl/bind-alias!
+            armed (atom true)]
+        (with-redefs-fn {#'impl/bind-alias! (fn [h row gen]
+                                              (when (and @armed (identical? h @abox))
+                                                (reset! armed false)
+                                                @(future (core/deliver! go true))
+                                                (deref done 2000 nil))
+                                              (orig h row gen))}
+          #(held r 1 (fn [] (reset! abox (core/resolve-ref r (core/world-ref (deref (future (core/signal r 0))))))
+                       [])))
+        (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout)))
       (core/value (core/signal 0) 200 nil)
       (Thread/sleep 100)
       (let [rl (verify/log r)
@@ -122,11 +141,12 @@
                   :inst {:log (verify/log (first (:inst @out))) :kind :instance :from :root
                          :at (first (keep-indexed (fn [i e] (when (= [:arm :savepoint] [(first (:item e)) (nth (:item e) 2 nil)]) i)) rl))
                          :engine-id (core/world-id (first (:inst @out)))}
-                  :third {:log (verify/log (:third @out)) :kind :fork-host :from :root :at (fork-at rl 2) :engine-id (core/world-id (:third @out))}}]
+                  :third {:log (verify/log (:third @out)) :kind :fork-host :from :root :at (fork-at rl 2) :engine-id (core/world-id (:third @out))}
+                  :child {:log (verify/log (:child @out)) :kind :fork-host :from :root :at (fork-at rl 3) :engine-id (core/world-id (:child @out))}}]
         (spit path (with-out-str (clojure.pprint/pprint {:spec spec :handle-events (verify/handle-events r)})))
-        (prn :outcomes (dissoc @out :third :rel))
+        (prn :outcomes (dissoc @out :third :rel :child))
         (prn :divergences @acc)
         (prn :refused (for [[k {:keys [log]}] spec, e log :when (false? (:accepted e))] [k (:item e) (:reason e)]))
-        (core/release-world! left) (core/release-world! right)))))
+        (core/release-world! left) (core/release-world! right) (core/release-world! (:child @out))))))
 (shutdown-agents)
 (System/exit 0)

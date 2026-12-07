@@ -1649,12 +1649,12 @@
 ;;                                   after its probe (binding nil for :kind and :removed)
 ;;   [:refused-local item reason hid s evidence]     a handle-local refusal (replay skips it without re-syncing):
 ;;     :released-handle  -                           a flip of hid came first
-;;     :unbound          [creation state]            at the probe's stamp: :pending, neither bound nor refused;
+;;     :unbound          [creation state]            at the probe's stamp: :pending, hid not bound, its creation not refused;
 ;;                                                   :refused, its creation's refusal stamped before it
 ;;     :lineage          [row-family world-family creator row cuts]   the row is outside the deciding world
 ;; Every probe is answered by exactly one entry, and every entry names a probe. Each claim is compared with the
 ;; records at the probe's stamp: the row a refusal names with the handle's binding, an :unbound state with the
-;; creation's binding and refusal stamps, and every outcome but :released-handle with the absence of an earlier
+;; handle's own binding (an alias binds after its creation's handle) and its creation's refusal stamp, and every outcome but :released-handle with the absence of an earlier
 ;; flip. This pass never re-syncs a replayed model; nil when the evidence agrees.
 
 (defn- inherited-by?
@@ -1720,9 +1720,10 @@
                           (not (creates creation)) (fail {:event :unbound-creation :creation creation})
                           (not (or (= hid creation) (= creation (aliases hid))))
                           (fail {:event :unbound-handle :hid hid :creation creation})
-                          (= state :pending) (when (or (bound-at creation s) (bound-at hid s)
-                                                       (some-> (refused creation) (< s)))
-                                               (fail {:event :unbound-pending :binds (binds creation)
+                          ;; the probed handle's own binding: an alias is bound after
+                          ;; its creation's handle, by the same commit
+                          (= state :pending) (when (or (bound-at hid s) (some-> (refused creation) (< s)))
+                                               (fail {:event :unbound-pending :binds (binds hid)
                                                       :refused (refused creation) :stamp s}))
                           (= state :refused) (when-not (some-> (refused creation) (< s))
                                                (fail {:event :unbound-refused :creation creation
