@@ -31,14 +31,21 @@
   (let [rel (subs (str f) (inc (count (str (io/file root)))))]
     (-> rel (str/replace #"\.cljc?$" "") (str/replace "/" ".") (str/replace "_" "-") symbol)))
 
+(defn- libspec?
+  "As clojure.core: a lib is a symbol, or a vector `[lib]` or `[lib :option ...]`. Any other
+  vector or list is a prefix group `(prefix libspec ...)` or `[prefix libspec ...]`."
+  [x]
+  (or (symbol? x)
+      (and (vector? x) (or (nil? (second x)) (keyword? (second x))))))
+
 (defn- libspec-names
-  "The namespaces one libspec of a `:require` or `:use` clause loads: a symbol, a vector
-  `[lib & options]`, or a prefix list `(prefix libspec ...)`."
+  "The namespaces one argument of a `:require` or `:use` clause loads: a libspec, or a prefix
+  group (a list or vector whose second element is a libspec)."
   [prefix spec]
   (let [full (fn [s] (if prefix (symbol (str prefix "." s)) s))]
-    (cond (symbol? spec) [(full spec)]
-          (vector? spec) (if (symbol? (first spec)) [(full (first spec))] [])
-          (seq? spec) (mapcat #(libspec-names (full (first spec)) %) (rest spec))
+    (cond (libspec? spec) [(full (if (vector? spec) (first spec) spec))]
+          (and (sequential? spec) (symbol? (first spec)))
+          (mapcat #(libspec-names (full (first spec)) %) (rest spec))
           :else [])))
 
 (defn ns-requires
