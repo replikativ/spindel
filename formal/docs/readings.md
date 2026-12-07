@@ -485,6 +485,143 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 
 ---
 
+### §4.3 router readings (PR 10(b))
+
+**R-RT-1. A router is retained through roots, not through `retain-succ` edges.**
+- Design (pr10b §8): "router edges in `retain-succ`".
+- Model: a router row R has no node in the id space (`all-ids`), so nothing can point at it. A kept R
+  (running, or `held` through `handles`) contributes its control stream, topic streams, pending replies
+  and T as roots (`router-roots`, `formal/src/spindel/retain.clj:219-228`), and the Rule R filter keeps
+  exactly the kept routers (`tbl-filter (router-kept ...)`, :347).
+- Engine: R is held by its `Router` handles and by its registered obligation (`ref-inc!` on the
+  obligation's edge, `src/org/replikativ/spindel/impl/engine.cljc:8282`). No row stores R's id as a
+  successor.
+- Assessment: **sound**. The reachable set is the same as with R as a node whose only predecessors are
+  those two roots. Edges into R would need a model node that no row can name.
+
+**R-RT-2. In T12 and in the cancelled debtor side, the obligation follows the worker's completion.**
+- Engine: the worker's end calls `router-transition!` before `finish-task!` and `retire-check!`
+  (`engine.cljc:2580-2586`); cancellation calls it before `finish-task!` (:2368-2370).
+- Model: `t12-complete` is `oblig-done (complete-raw ...)` (`formal/src/spindel/engine.clj:984-987`),
+  and the `debtor-side` of a task is `oblig-worker (clear-rtasks (fire-task-cancelled ...))`
+  (`formal/src/spindel/rule.clj:417-419`).
+- The two orders touch disjoint rows. The worker has no handle and no await edge (B2), so its
+  completion settles nothing that the obligation reads. The obligation reads only R's row, its
+  streams, T and its pending replies, none of which the completion changes.
+- Assessment: **sound** (the strict replay of `log-sample-router.edn` and the router pool agree).
+
+**R-RT-3. A sealed creation inserts R before T.**
+- `t-router-sealed` (`formal/src/spindel/engine.clj:1986-1990`) inserts R's row (id x, `:failed`), then
+  T (x + 1) by `terminal-link`, then ends T with `::sealed`. This is the engine's id order: R's id is
+  allocated before T's.
+- Assessment: **sound**. The ids and the journal are unchanged. In the reordered form, the proofs can
+  use T's freshness after R's bump.
+
+**R-RT-4. T28's fork-local obligations run after the retired runs.**
+- Model: `t28-retire-local` retires the runs, then raises the obligation of each router whose worker is
+  fork-local (`oblig-locals` through `oblig-raise`, `formal/src/spindel/engine.clj`), `:cancelled` in
+  phase `:live`. In a fork it runs; in an unborn instance it is owed (R-RT-8).
+- Engine: T16's backstop runs as the fork-local scopes close inside `[:retire-local]`
+  (`router-backstop!`). The supply sits on that `[:retire-local]` item (`router-test`
+  `retire-local-carries-the-supply-of-a-fork-local-router`).
+- Assessment: **sound** for the outermost-item supply rule (pr10b §8). Within the item, the model runs the
+  obligations after all runs retired, the engine as each scope closes. The obligation's rows are disjoint
+  from the retired runs' rows (R-RT-2), and it counts no handle on an inherited row (`alias-count`).
+
+**R-RT-5. I1's closed half allows a running router's streams.**
+- A source with owner 0 is closed, or it is a stream of a router that holds it (`src0-ok`,
+  `formal/src/spindel/inv/i1_owners.clj:53-55`). The router's close obligation closes it.
+- I1's rest part also carries `routers-ok`: router ids are below the allocator and distinct (:58-62).
+  Without that, the obligation's `router-upd` would not name exactly one router.
+- Assessment: **sound**. The spec states I1 for sources owned by a scope. §4.3 gives a router's streams
+  owner 0 and makes R responsible for them. `docs/engine-spec.md` I1 has the router clause.
+
+**R-RT-6. A released world counts no alias allowance, in the model and in the engine.**
+- Model: `alias-count` adds T's +1 handle only on a world that is not released
+  (`formal/src/spindel/rule.clj`, `alias-count`). The engine's `fresh-alias!` has the same test: on a
+  released world an own row's alias starts no generation and adds no handle (`engine.cljc`,
+  `fresh-alias!`).
+- Neither path is reached. A late or sealed `sub` is refused once the world is released (transition's
+  `world-released`). In phase `:release`, an obligation delivers no aliases. After T21 no router runs:
+  the sweep at the end of the wind-down (R-RT-7) runs every obligation left.
+- Removing the guard from the model was tried and not kept. GK (`host-roots-revoked`: every count is 0
+  once released) is proved per primitive edit. At `alias-count` it then needs "not released" from the
+  path. That holds there only because a running router's obligation runs before T21 or inside its
+  wind-down. The obligation takes R's row, not a lookup in the world, so that fact would have to be
+  threaded from all five obligation callers (T12, the cancelled debtor side, T28, the sweep) through
+  `oblig-run`. GK's router clause (`routers-revoked`, R-RT-7) does not reach a row passed in that way.
+  The guard stays, and the engine has the same guard, so the two take the same step.
+- Assessment: **sound**. The guard changes no reachable state: the oracle's replays agree.
+
+**R-RT-7. T21 ends with a sweep of the routers still running.**
+- Model: `release-world-raw` runs `oblig-sweep` after the cancel cascade, inside `winding` (phase
+  `:release`): every router still running runs its obligation, `:cancelled`, in ascending ID
+  (`formal/src/spindel/engine.clj`, `oblig-running`, `oblig-sweep`). Engine: `router-sweep!` at the end
+  of `wind-down!`, after the runs are cancelled, under the same `W-PHASE :release` (`engine.cljc`).
+- On reachable worlds both are no-ops: the wind-down cancels every worker, and a worker's cancel runs
+  its obligation. If the engine ever left a router running past T21, its sweep would supply an
+  obligation the model's cascade did not, and the oracle replay would diverge. In verify mode the
+  engine's sweep also records a Rule R reference-check failure (`verify-checks` `:sweep`), so a
+  regression is reported, not repaired silently.
+- The model's sweep takes the first running row of each ID (`router-running-of`). Router IDs are
+  distinct on reachable worlds (R-RT-5), as the engine's `W-ROUTERS` keys are. The lookup keeps the
+  sweep's postcondition, "no router is running", provable without that fact.
+- With the sweep, GK gets its router clause (`routers-revoked`, `formal/src/spindel/completion/quiet.clj`
+  Part D): once released, no router is running and none holds a `Router` allowance, so
+  `router-roots` is empty in a quiet world. The stronger invariant "a running router has a live worker
+  run" stays with the follow-up PR (pr10b §8).
+- `router-ev` is refused once released (`t-router-ev`), and the oracle reports a refused one as a
+  supply divergence: after T21 no obligation is live, so there is no alias evidence to deliver.
+- Assessment: **sound**. The model and the engine take the same steps. The strict replays agree.
+
+**R-RT-8. An unborn world executes no router obligation.**
+- Rule (pr10b decision on the B3 review item, `docs/engine-spec.md` §4.3, §5.1 T28, §8.1 F6): T28 and
+  the inherited collection run at the first gate entry, also in an unborn instance. An obligation raised
+  while the world is unborn is owed: R stays `:running`. At the activation (S4) the owed obligations run
+  before the pending savepoint fires, `:cancelled` in phase `:live`, their supply on the activation's
+  `[:resource-fire]` entry. At the discard (E4) they are dropped unexecuted: no settle, no alias, no
+  supply, and T21's sweep does not run (E4 runs no wind-down).
+- Engine: `router-transition!` records an obligation raised under `W-UNBORN` in `W-OWED` (router id →
+  router) instead of running it; `activate!` clears `W-UNBORN` and runs them (`run-owed!`, ascending
+  ID) before `sp-fire!`; the E4 branch of `release-world*` clears `W-OWED`.
+- Model: the same steps. The world carries `unborn` (set by layer 2's `inst-world`) and the owed set
+  `owed` (ascending router IDs). Every trigger raises through `oblig-raise`: T12's worker completion
+  (`oblig-done`), T14's cancelled debtor (`oblig-worker`, also a host `cancel-task!` of a non-fork-local
+  owner rebound into the instance) and T28 (`oblig-locals`). While `unborn` it inserts the router's ID
+  into `owed`, else it runs the obligation. `t-resource-fire` on the armed pending activation of an unborn
+  world (`act-due`) first runs `act-owed`: it clears `unborn`, empties `owed` and runs each owed
+  obligation in ascending ID (`oblig-running`), then fires as T18 (refused with the world unchanged).
+  `release-unborn` sets the flag and empties `owed`. T21's sweep is not gated: an unborn world never
+  runs T21 (E4 runs no wind-down). The oracle projects `:unborn` and `:owed` on both sides and compares
+  them strictly.
+- Layer 2 follows E4 and a refused activation. `SysReach.step` goes through `sys-item`: a
+  `release-world` of an unborn cell is its E4 release (`sys-release-unborn`), never T21 and its sweep, as
+  the engine's `release-world*` takes E4 while `W-UNBORN`. The fire of an unborn cell's pending savepoint
+  is refused there (`pending-fire`): only `sys-activate` fires it, with the owed obligations, the cleared
+  unborn flag and the birth together, as the engine's `activate!` does under its gate, so a release after
+  the activation is T21 (`sys_test` `c1-the-pending-savepoint-fires-only-by-activation`). `act-ok` requires the engine's guard
+  (`activate!`: unborn and the pending savepoint armed, `sp-res`, else `:missing`) through `act-due`; then
+  T18 accepts the fire. A refused activation leaves the cell unborn and the world's `unborn` and `owed`
+  intact (`sys_test` `c1-unborn-release-world-is-e4`, `c1-activation-needs-an-armed-pending-savepoint`;
+  the router sample `:cancel-refused`: the router in the savepoint-taking task, its rebound handle
+  cancelled before activation).
+- The routers of a discarded instance stay as they are in the model: its release of an unborn instance
+  sets the flag and empties `owed`, and GK does not cover an E4-released instance (layer 2: a live cell
+  is an E4-released unborn instance or holds `quiet-world-inv`). The engine reclaims them physically
+  (F3, no semantics): after the E4 commit, `reclaim-discarded-routers!` drops the run rows, each router
+  scope's `S-OBLIG` and the router index; each own worker leaves its owner scope's `S-TASKS` and drops
+  its `K-BODY`; each own Router row drops its `T`, worker, scope and cell slots, `T` its owner, and the
+  `Router` cell (reached through the row's weak `RT-CELL`) its pin on `T`. Nothing is settled (no
+  supply, no alias). A held instance, reply and Router together reach none of the worker's captures; the
+  reply reads `::released`, and a `sub` on the Router is refused with `::released` (`router-test`
+  `a-discarded-instance-reclaims-its-router-graph`).
+- A T19 queued behind the discard is refused inside its item (`gen-drop!` rechecks `W-RELEASED`), the
+  model's refusal of a host item in a released world (`host-item-refused`); E4 keeps the counts, so the
+  count check alone would accept it (`router-test` `a-t19-queued-behind-an-e4-discard-is-refused`).
+- Assessment: **sound** on the oracle's replays (the B3 trace, seed 20261129 program 12, and the router
+  samples `:cancel-unborn`, `:cancel-activate` and `:cancel-refused`: T14 before the discard, before the
+  activation, and before a refused activation).
+
 ## §6 Invariants and temporal laws
 
 This section covers the readings where the model's predicate differs from the §6 wording. The full

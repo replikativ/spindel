@@ -9,6 +9,19 @@
    :world-close :close-reservation :rerun :vanished-key :reshaped-reads :interrupted
    :redispatch-chain :stale-adoption :stale-result :fork-effect])
 
+;; §4.3 routers (PR 10(b)), in the default pool and in the :router pool:
+;;   :router       a host `pub` with two subscribers served before the source's elements (one for an
+;;                 unsubscribed topic), the source closed or failed, then a late `sub` (T's alias)
+;;   :router-task  `pub` in a task body; a `sub` served or still queued when the task is cancelled
+;;                 (T14) or completes (its run scope's close cancels the worker): ::cancelled
+;;   :router-comp  `pub` in a computation body: the re-run's cut cancels the first run's worker (T11),
+;;                 the second run's router serves
+;;   :router-fork  a host fork of a world with a router: made on the host (the child's copy serves its
+;;                 own `sub`), or by a fork-local task (the child's first entry retires it, T28: its
+;;                 `sub` is late, ::cancelled); the parent's router serves on
+;; Every world is released at the end (T21: the workers still running are cancelled, phase :release).
+(def router-fragments [:router :router-task :router-comp :router-fork])
+
 ;; Retention-cycle fragments (spec §3.2-3.3, §10.10). Rule R reclaims a
 ;; cycle of references once nothing reaches it, and keeps one a root still
 ;; reaches by a path the counts do not see:
@@ -69,7 +82,7 @@
                           :wind-down])
 
 ;; The default pool includes the cycle and savepoint fragments.
-(def fragments (into (into base-fragments cycle-fragments) savepoint-fragments))
+(def fragments (into (into (into base-fragments cycle-fragments) savepoint-fragments) router-fragments))
 
 (defn- emit! [instructions world op args needs]
   (let [id (count @instructions)]
@@ -280,6 +293,80 @@
             in-child (emit! instructions child :read [t #{[:ok :child]}] [t child])
             delivered (add :deliver [d x] [d in-child])]
         (read! t x delivered))
+
+      :router
+      (let [s (add :stream [] [])
+            p (add :pub [s] [s])
+            published (add :fence [] [p])
+            a (add :sub [p :a] [p published])
+            b (add :sub [p :b] [p published])
+            served (add :fence [] [a b])
+            ea (add :append [s [:a x]] [s served])
+            eb (add :append [s [:b y]] [s ea])
+            ec (add :append [s [:c x]] [s eb])
+            err (when (.nextBoolean rng) y)
+            closed (add :close-stream [s err] [s ec])
+            late (add :sub [p :late] [p closed])
+            failed #{[:error {:message "generated close" :data {:value err}}]}
+            topic! (fn [h value]
+                     (let [t (add :topic [h] [h closed])]
+                       (add :read [t (if err failed #{[:ok value]})] [t])))]
+        (topic! a [{:t :a :x x}])
+        (topic! b [{:t :b :x y}])
+        (topic! late []))
+
+      :router-task
+      (let [s (add :stream [] [])
+            d (add :deferred [] [])
+            t (add :router-task [s d false] [s d])
+            published (add :fence [] [t])
+            a (add :sub [t :a] [t published])
+            ;; served, or still queued at the worker's cancel
+            after (if (.nextBoolean rng) (add :fence [] [a]) a)
+            end (if (.nextBoolean rng) (add :cancel [t] [t after]) (add :deliver [d x] [d after]))
+            topic (add :topic [a] [a end])]
+        (add :read [topic #{[:error :cancelled]}] [topic]))
+
+      :router-comp
+      (let [sig (add :signal [x] [])
+            s (add :stream [] [])
+            park (add :deferred [] [])
+            c (add :router-comp [sig s park] [sig s park])
+            o (add :observe [c] [c])
+            first-run (add :fence [] [o])
+            a (add :comp-sub [c 0 :a] [c first-run])
+            served (add :fence [] [a])
+            changed (add :write [sig y] [sig served])
+            second-run (add :fence [] [changed])
+            b (add :comp-sub [c 1 :a] [c second-run])
+            served2 (add :fence [] [b])
+            e (add :append [s [:a x]] [s served2])
+            closed (add :close-stream [s nil] [s e])
+            ta (add :topic [a] [a closed])
+            tb (add :topic [b] [b closed])
+            ra (add :read [ta #{[:error :cancelled]}] [ta])
+            rb (read! tb [{:t :a :x x}])]
+        (add :unobserve [o] [o ra rb]))
+
+      :router-fork
+      (let [s (add :stream [] [])
+            d (add :deferred [] [])
+            local? (.nextBoolean rng)
+            p (if local? (add :router-task [s d true] [s d]) (add :pub [s] [s]))
+            published (add :fence [] [p])
+            a (add :sub [p :a] [p published])
+            served (add :fence [] [a])
+            child (emit! instructions root :fork [] [served])
+            cb (emit! instructions child :sub [p :b] [p child])
+            ce (emit! instructions child :append [s [:b y]] [s cb])
+            cc (emit! instructions child :close-stream [s nil] [s ce])
+            ct (emit! instructions child :topic [cb] [cb cc])
+            cr (emit! instructions child :read [ct (if local? #{[:error :cancelled]} #{[:ok [{:t :b :x y}]]})] [ct])
+            pe (add :append [s [:a x]] [s served cr])
+            pc (add :close-stream [s nil] [s pe])
+            pt (add :topic [a] [a pc])]
+        (when (.nextBoolean rng) (emit! instructions child :release-world [] [cr]))
+        (read! pt [{:t :a :x x}]))
 
       :savepoint
       (let [t (add :publish [x] [])
@@ -813,7 +900,7 @@
   (let [{:keys [seed offset size samples? pool] n :count :as opts}
         (merge {:seed 20261129 :offset 0 :size 4 :count 32} (edn/read-string arg))
         pool (or (:fragments opts)
-                 (case pool nil fragments :cycle cycle-fragments :savepoint savepoint-fragments))]
+                 (case pool nil fragments :cycle cycle-fragments :savepoint savepoint-fragments :router router-fragments))]
     (prn (vec (if samples?
                 (for [program (cons (z66b-sample)
                                     (for [kind [:cycle :world-close :close-reservation :vanished-key :reshaped-reads

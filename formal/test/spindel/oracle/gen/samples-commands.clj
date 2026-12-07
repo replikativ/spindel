@@ -28,7 +28,7 @@
 ;;   unreachable by design (bodies refuse at the call, gate holders append, free callers queue); :third is
 ;;   the one legal probe-time :unbound witness.
 ;;
-;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id}} :handle-events [...]}.
+;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id :proj-format}} :handle-events [...]}.
 ;; From the worktree root (one -Xmx1g JVM):
 ;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-commands.clj
 (ns samples-commands
@@ -146,14 +146,14 @@
       (core/value (core/signal 0) 200 nil)
       (Thread/sleep 100)
       (let [rl (verify/log r)
-            spec {:root {:log rl :kind :root :engine-id (core/world-id r)}
-                  :left {:log (verify/log left) :kind :fork-host :from :root :at (fork-at rl 0) :engine-id (core/world-id left)}
-                  :right {:log (verify/log right) :kind :fork-host :from :root :at (fork-at rl 1) :engine-id (core/world-id right)}
+            spec {:root {:log rl :kind :root :engine-id (core/world-id r) :proj-format verify/proj-format}
+                  :left {:log (verify/log left) :kind :fork-host :from :root :at (fork-at rl 0) :engine-id (core/world-id left) :proj-format verify/proj-format}
+                  :right {:log (verify/log right) :kind :fork-host :from :root :at (fork-at rl 1) :engine-id (core/world-id right) :proj-format verify/proj-format}
                   :inst {:log (verify/log (first (:inst @out))) :kind :instance :from :root
                          :at (first (keep-indexed (fn [i e] (when (= [:arm :savepoint] [(first (:item e)) (nth (:item e) 2 nil)]) i)) rl))
-                         :engine-id (core/world-id (first (:inst @out)))}
-                  :third {:log (verify/log (:third @out)) :kind :fork-host :from :root :at (fork-at rl 2) :engine-id (core/world-id (:third @out))}
-                  :child {:log (verify/log (:child @out)) :kind :fork-host :from :root :at (fork-at rl 3) :engine-id (core/world-id (:child @out))}}]
+                         :engine-id (core/world-id (first (:inst @out))) :proj-format verify/proj-format}
+                  :third {:log (verify/log (:third @out)) :kind :fork-host :from :root :at (fork-at rl 2) :engine-id (core/world-id (:third @out)) :proj-format verify/proj-format}
+                  :child {:log (verify/log (:child @out)) :kind :fork-host :from :root :at (fork-at rl 3) :engine-id (core/world-id (:child @out)) :proj-format verify/proj-format}}]
         (spit path (with-out-str (clojure.pprint/pprint {:spec spec :handle-events (verify/handle-events r)})))
         (prn :outcomes (dissoc @out :third :rel :child))
         (prn :divergences @acc)

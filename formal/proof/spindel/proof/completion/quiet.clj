@@ -386,6 +386,48 @@
 (a/theorem cc-root [w :- World, st :- Nat] (=> (= (create-refused w st) false) (= (world-released w) false))
   (intro h) (cases hr (world-released w)) (case [false] (rfl)) (case [true] (simp [create-refused hr Bool.or_true] at h)))
 
+;; the guard cast to a world made from w by edits that keep `released` (by rfl)
+(a/theorem released-at [w :- World, w2 :- World]
+  (=> (= (:released w2) (:released w)) (= (world-released w) false) (= (world-released w2) false))
+  (intros e h) (simp only [world-released] at h) (simp only [world-released e]) (exact h))
+(a/theorem bool-or-false-right [a :- Bool, b :- Bool] (=> (= (Bool.or a b) false) (= b false))
+  (intro h) (cases b) (case [false] (rfl)) (case [true] (simp only [Bool.or_true] at h) (cases h)))
+;; ---- §4.3: "not released" through the edits a router's rows are made after (a sealed sub's reply row follows
+;; its link's end): the bundle copy of their well-formed lemmas
+(a/theorem unreleased-well-formed [w :- World] (=> (= (unreleased w) true) (= (well-formed w) true))
+  (intro h) (simp only [unreleased Bool.and_eq_true] at h) (exact (And.left h)))
+(a/theorem unreleased-rest-of [w :- World] (=> (= (unreleased w) true) (= (unreleased-rest w) true))
+  (intro h) (simp only [unreleased Bool.and_eq_true] at h) (exact (And.right h)))
+(a/theorem unreleased-intro [w :- World] (=> (= (well-formed w) true) (= (unreleased-rest w) true) (= (unreleased w) true))
+  (intros h1 h2) (simp only [unreleased h1 h2 Bool.and_self]))
+(a/theorem unreleased-parts [w :- World]
+  (=> (= (unreleased w) true) (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
+  (intro h) (exact (well-formed-parts w (unreleased-well-formed w h))))
+(def GU (mk-bundle 'unreleased [] "unreleased-" {}))
+(swap! (:renames GU) assoc 'well-formed-parts 'unreleased-parts)
+(defpart GU :reads '[released])
+(frames/frame-theorem! 'unreleased-rest-mark-edge 'unreleased-rest 'well-formed-mark-edge)
+(frames/frame-theorem! 'unreleased-rest-unmark-edge 'unreleased-rest 'well-formed-unmark-edge)
+(frames/frame-theorem! 'unreleased-rest-remove-edge 'unreleased-rest 'well-formed-remove-edge)
+(tree/part! GU)
+(tree/restate! GU '[well-formed-end-link])
+(a/theorem end-link-unreleased [w :- World, x :- Nat, fl :- Bool, v :- Nat]
+  (=> (= (well-formed w) true) (= (world-released w) false) (= (world-released (end-link w x fl v)) false))
+  (intros h hr)
+  (have hr2 (= (:released w) false)) (exact hr)
+  (have u (= (unreleased w) true)) (simp only [unreleased unreleased-rest h hr2 Bool.not_false Bool.and_self])
+  (have u2 := (unreleased-rest-of _ (unreleased-end-link w x fl v u)))
+  (simp only [world-released])
+  (cases q (:released (end-link w x fl v)))
+  (case [false] (rfl))
+  (case [true] (simp only [unreleased-rest q Bool.not_true] at u2) (cases u2)))
+
+;; a sealed sub's link: made and ended in a world not released
+(a/theorem sealed-link-unreleased [w :- World, v :- Nat]
+  (=> (= (well-formed w) true) (= (world-released w) false) (= (world-released (end-link (terminal-link w) (:next-id w) true v)) false))
+  (intros h hr)
+  (exact (end-link-unreleased _ (:next-id w) true v (well-formed-terminal-link w h) (released-at w (terminal-link w) (rfl) hr))))
+
 ;; ---- host-roots-revoked on the generic tree (spindel.proof.pres.tree)
 (def GK (mk-bundle 'host-roots-revoked [] "host-roots-revoked-"
           ;; a row edit's cell takes "a zero count stays zero"; by default the count is copied
@@ -476,7 +518,8 @@
                             comp-no-handles (Eq.refl 0) task-no-handles (Eq.refl 0) source-no-handles (Eq.refl 0)
                             task-cancel-result (Eq.trans (task-cancel-result-hk c) z)
                             source-consume (Eq.trans (source-consume-hk c) z)
-                            comp-first-handle :open task-first-handle :open source-first-handle :open}
+                            comp-first-handle :open task-first-handle :open source-first-handle :open
+                            source-handle-inc :open}
                    :let [[p cell row hs] (upd (symbol (first (str/split (name F) #"-"))))]]
                [[p F] (if (= pf :open)
                         (concat [(symbol (str cell "-open")) 'w 'x F] hs '[h0 h1])
@@ -503,6 +546,7 @@
          [well-formed-comp-upd comp-first-handle]         [(= (world-released w) false)]
          [well-formed-task-upd task-first-handle]         [(= (world-released w) false)]
          [well-formed-source-upd source-first-handle]     [(= (world-released w) false)]
+         [well-formed-source-upd source-handle-inc]       [(= (world-released w) false)]   ; §4.3: an alias's allowance
          well-formed-t20-pin                    [(= (world-released w) false)]
          well-formed-insert-edge-fresh   [(= (host-free w e) true)]
          well-formed-insert-edge-checked        [(= (host-free w e) true)]}
@@ -510,7 +554,13 @@
          well-formed-t8-observe-any-kind        [hr0 (= (world-released w) false)]
          well-formed-host-await-raw [hr0 (= (world-released w) false)]
          well-formed-stream-rows    [hr0 (= (world-released w) false)]     ; the second row is inserted after the first:
-         well-formed-append-raw     [hr0 (= (world-released w) false)]}    ; the guard is of the world before both
+         well-formed-append-raw     [hr0 (= (world-released w) false)]     ; the guard is of the world before both
+         ;; §4.3: a router's rows are made in a world after R's row (or a link's end): the guard of the item's world
+         well-formed-router-rows    [hr0 (= (world-released w) false)]
+         well-formed-t-router-sealed [hr0 (= (world-released w) false)]
+         well-formed-sub-enqueue    [hr0 (= (world-released w) false)]
+         well-formed-sub-sealed     [hr0 (= (world-released w) false)]
+         well-formed-t-router-serve [hr0 (= (world-released w) false)]}
   :pass '{;; edges that are no host root: track, reactivation (dep edges), await (a dep edge, or a wait
           ;; edge whose creditor is the fresh activation), take (a wait edge, creditor the fresh activation)
           well-formed-track-raw  {[well-formed-insert-edge-fresh (track-edge r x s k)] [(host-free-nh w (track-edge r x s k) (Eq.refl true))]}
@@ -522,6 +572,15 @@
           well-formed-host-await-raw {[well-formed-insert-edge-checked (host-wait-edge d)] [(host-free-open w _ hr0)]}
           well-formed-stream-rows    {well-formed-source-ins-fresh [hr0]}
           well-formed-append-raw     {well-formed-source-ins-fresh [hr0]}
+          ;; §4.3 routers; an alias is counted only on a world not released (alias-count's guard)
+          well-formed-alias-count    {[well-formed-source-upd source-handle-inc] [(bool-or-false-right _ _ hi)]}
+          well-formed-router-rows    {well-formed-router-stream-rows [(released-at w (router-ins (bump w) (router-new-row (:next-id w) scope)) (rfl) hr0)]
+                                      well-formed-terminal-link [(released-at w (router-stream-rows (router-ins (bump w) (router-new-row (:next-id w) scope))) (rfl) hr0)]
+                                      well-formed-spawn-rows [(released-at w (terminal-link (router-stream-rows (router-ins (bump w) (router-new-row (:next-id w) scope)))) (rfl) hr0)]}
+          well-formed-t-router-sealed {well-formed-terminal-link [(released-at w (router-ins (bump w) (RouterRow.mk x rs-failed 0 (List.nil Nat) (List.nil Nat) (+ x 1) 0 0 0 0 1)) (rfl) hr0)]}
+          well-formed-sub-enqueue    {well-formed-append-raw [(released-at w (reply-rows w) (rfl) hr0)]}
+          well-formed-t-router-serve {well-formed-router-stream-rows [(released-at w (router-upd w x (router-served-row s true)) (rfl) hr0)]}
+          well-formed-sub-sealed     {well-formed-reply-rows [(sealed-link-unreleased w v (base-of w h) hr0)]}
           ;; transition: the guards give the facts
           well-formed-transition-create-source     {well-formed-t1-create-source [(body-root w st hc)]}
           well-formed-transition-create-source-top {well-formed-t1-create-source-top [hc]}
@@ -537,7 +596,12 @@
           well-formed-transition-create-link-top   {well-formed-t-create-link-top [hc]}
           well-formed-transition-link-demand       {well-formed-t-link-demand [hc]}
           well-formed-transition-link-realize      {well-formed-t-link-realize [hc]}
-          well-formed-transition-append            {well-formed-t-append [hc]}})
+          well-formed-transition-append            {well-formed-t-append [hc]}
+          well-formed-transition-router-create     {well-formed-t-router-create [(body-root w st hc)]}
+          well-formed-transition-router-create-top {well-formed-t-router-create-top [hc]}
+          well-formed-transition-router-sealed     {well-formed-t-router-sealed [hc]}
+          well-formed-transition-router-sub        {well-formed-t-router-sub [hc]}
+          well-formed-transition-router-serve      {well-formed-t-router-serve [hc]}})
 
 ;; await: the member edges' creditor is the fresh activation, whose id is not 0
 (tree/restate! GK '[well-formed-await-step well-formed-await-pre well-formed-await-post])
@@ -592,9 +656,10 @@
 ;; Item.inherit: only while not released, which the facts do not constrain (its handle zeroing keeps released)
 (a/theorem inherit-zero-rel [w :- World] (= (:released (inherit-zero w)) (:released w))
   (simp only [inherit-zero])
-  (exact (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) source-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
+  (exact (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) router-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
+         (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) source-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
            (Eq.trans (nat-fold-frame Bool (fn [v :- World] (:released v)) task-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)
-             (nat-fold-frame Bool (fn [v :- World] (:released v)) comp-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _)))))
+             (nat-fold-frame Bool (fn [v :- World] (:released v)) comp-zero-handles (fn [v :- World, y :- Nat] (Eq.refl (:released v))) _ _))))))
 (a/theorem host-roots-revoked-t-inherit [w :- World, z :- Nat]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t-inherit w z))) true))
   (intro h)
@@ -667,9 +732,9 @@
     (exact (tbl-all-upd SourceRow source-id y source-no-handles _ _ hin hout (:sources w) h))))
 
 ;; the folds are frames for the other tables (`ff-<field>-<fold>`)
-(doseq [[fld ty] '[[comps (List CompRow)] [tasks (List TaskRow)] [sources (List SourceRow)] [released Bool] [base Nat]]
-        fo '[comp-zero-handles task-zero-handles source-zero-handles pub-zero-handles]
-        :when (not (#{'[comps comp-zero-handles] '[tasks task-zero-handles] '[sources source-zero-handles]} [fld fo]))]
+(doseq [[fld ty] '[[comps (List CompRow)] [tasks (List TaskRow)] [sources (List SourceRow)] [released Bool] [base Nat] [routers (List RouterRow)]]
+        fo '[comp-zero-handles task-zero-handles source-zero-handles pub-zero-handles router-zero-handles]
+        :when (not (#{'[comps comp-zero-handles] '[tasks task-zero-handles] '[sources source-zero-handles] '[routers router-zero-handles]} [fld fo]))]
   (let [k (keyword (name fld))]
     (eval `(a/theorem ~(symbol (str "ff-" fld "-" fo)) [~'w :- ~'World, ~'ys :- (~'List ~'Nat)]
              (~'= (~k (~'nat-fold ~fo ~'w ~'ys)) (~k ~'w))
@@ -690,12 +755,13 @@
   (have s1 (= (tbl-all (h0-or-s (tbl-ids source-id (:sources w))) (:sources (nat-fold task-zero-handles (nat-fold comp-zero-handles w (tbl-ids comp-id (:comps w))) (tbl-ids task-id (:tasks w))))) true))
   (rw [ff-sources-task-zero-handles ff-sources-comp-zero-handles]) (exact s0)
   (have s2 := (fold-h0-s (tbl-ids source-id (:sources w)) _ s1))
-  (simp only [zero-handles hz-all ff-comps-pub-zero-handles ff-comps-source-zero-handles ff-comps-task-zero-handles
+  (simp only [zero-handles hz-all ff-comps-router-zero-handles ff-tasks-router-zero-handles ff-sources-router-zero-handles ff-base-router-zero-handles
+              ff-comps-pub-zero-handles ff-comps-source-zero-handles ff-comps-task-zero-handles
               ff-tasks-pub-zero-handles ff-tasks-source-zero-handles ff-sources-pub-zero-handles c1 t2 s2
               ff-base-pub-zero-handles ff-base-source-zero-handles ff-base-task-zero-handles ff-base-comp-zero-handles hb Nat.beq_refl Bool.and_self]))
 
 (a/theorem zero-handles-rel [w :- World] (= (:released (zero-handles w)) (:released w))
-  (simp only [zero-handles ff-released-pub-zero-handles ff-released-source-zero-handles ff-released-task-zero-handles ff-released-comp-zero-handles]))
+  (simp only [zero-handles ff-released-router-zero-handles ff-released-pub-zero-handles ff-released-source-zero-handles ff-released-task-zero-handles ff-released-comp-zero-handles]))
 
 (a/theorem gk0-zero-handles [w :- World] (=> (= (host-roots-revoked-pending-rest w) true) (= (host-roots-revoked-pending-rest (zero-handles w)) true))
   (intro h)
@@ -707,9 +773,12 @@
   (intros v y q) (exact (Eq.trans (rfl) q))
   (have hc (forall [v :- World, y :- Nat] (=> (= (host-roots-revoked-pending-rest v) true) (= (host-roots-revoked-pending-rest (comp-zero-handles v y)) true))))
   (intros v y q) (exact (Eq.trans (rfl) q))
+  (have hx (forall [v :- World, y :- Nat] (=> (= (host-roots-revoked-pending-rest v) true) (= (host-roots-revoked-pending-rest (router-zero-handles v y)) true))))
+  (intros v y q) (exact (Eq.trans (rfl) q))
   (simp only [zero-handles])
-  (exact (nat-fold-pres host-roots-revoked-pending-rest pub-zero-handles hp _ _ (nat-fold-pres host-roots-revoked-pending-rest source-zero-handles hs _ _
-           (nat-fold-pres host-roots-revoked-pending-rest task-zero-handles ht _ _ (nat-fold-pres host-roots-revoked-pending-rest comp-zero-handles hc _ _ h))))))
+  (exact (nat-fold-pres host-roots-revoked-pending-rest router-zero-handles hx _ _
+          (nat-fold-pres host-roots-revoked-pending-rest pub-zero-handles hp _ _ (nat-fold-pres host-roots-revoked-pending-rest source-zero-handles hs _ _
+           (nat-fold-pres host-roots-revoked-pending-rest task-zero-handles ht _ _ (nat-fold-pres host-roots-revoked-pending-rest comp-zero-handles hc _ _ h)))))))
 
 (a/theorem host-roots-revoked-zero-revoke [w :- World] (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (zero-handles (revoke-roots w))) true))
   (intro h)
@@ -721,14 +790,15 @@
 
 ;; T21 (`t21-release-world`): revoke, zero the handles, then the wind-down (`wind-start`'s resource cancels,
 ;; `wind-close`'s closes, the cancel cascade)
-(tree/restate! GK '[well-formed-run-cascade well-formed-wind-close well-formed-done-res-cancel well-formed-nat-fold])
+(tree/restate! GK '[well-formed-run-cascade well-formed-wind-close well-formed-done-res-cancel well-formed-nat-fold well-formed-set-winding well-formed-oblig-sweep])
 (a/theorem host-roots-revoked-t21-release-world [w :- World]
   (=> (= (host-roots-revoked w) true) (= (host-roots-revoked (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
-  (exact (host-roots-revoked-run-cascade _ _ (host-roots-revoked-wind-close w _
-           (host-roots-revoked-nat-fold done-res-cancel host-roots-revoked-done-res-cancel (tbl-ids run-id (:runs w)) _ (host-roots-revoked-zero-revoke w h)))))
+  (exact (host-roots-revoked-set-winding _ false (host-roots-revoked-oblig-sweep _ (host-roots-revoked-run-cascade _ _ (host-roots-revoked-wind-close w _
+           (host-roots-revoked-nat-fold done-res-cancel host-roots-revoked-done-res-cancel (tbl-ids run-id (:runs w)) _
+             (host-roots-revoked-zero-revoke _ (host-roots-revoked-set-winding w true h))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; serve-or's `keep` row edit keeps a zero count (its callers: enqueue, permit)
@@ -876,18 +946,6 @@
   (simp only [arm-park])
   (exact (savepoints-revoked-take-park _ (run-arm (:next-id w) r) (:next-id w) k (savepoints-revoked-arm-raw w r kind hg h))))
 
-;; ---- T21: the wind-down leaves no armed savepoint (spindel.completion.savepoint-owner `t21-no-held-savepoint`)
-(a/theorem savepoints-revoked-t21-release-world [w :- World]
-  (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true) (= (savepoints-revoked w) true)
-      (= (savepoints-revoked (:world (t21-release-world w))) true))
-  (intros hga hi hq h)
-  (have wf := (well-formed-t21-release-world w (savepoints-revoked-well-formed w h)))
-  (cases hr (:released w))
-  (case [true] (simp only [t21-release-world hr refuse]) (exact h))
-  (case [false]
-    (apply (savepoints-revoked-intro _ wf))
-    (simp only [savepoints-revoked-rest (t21-no-held-savepoint w hga hi hq hr) Bool.or_true])))
-
 (tree/part! GKS
   :sites '{[well-formed-resource-upd res-cancel-row]          (savepoints-revoked-resource-upd-unheld w x res-cancel-row hf cancel-row-unheld h0)
            [well-formed-resource-upd (res-set-phase rp-fired)] (savepoints-revoked-resource-upd-unheld w x (res-set-phase rp-fired) hf fired-row-unheld h0)}
@@ -900,6 +958,23 @@
          well-formed-transition              [hga (= (acts-parked w) true) hi1 (= (i1-runs w) true) hsv (= (savepoint-owner-alive w) true)]}
   :pass '{well-formed-t17-arm {well-formed-arm-park [(gks-arm-guard w r kind fresh hg)]}})
 
+;; ---- T21: the wind-down leaves no armed savepoint (spindel.completion.savepoint-owner `t21-no-held-savepoint`);
+;; its sweep arms none
+(tree/restate! GKS '[well-formed-oblig-sweep well-formed-set-winding])
+(a/theorem savepoints-revoked-t21-release-world [w :- World]
+  (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true) (= (savepoints-revoked w) true)
+      (= (savepoints-revoked (:world (t21-release-world w))) true))
+  (intros hga hi hq h)
+  (cases hr (:released w))
+  (case [true] (simp only [t21-release-world hr refuse]) (exact h))
+  (case [false]
+    (simp only [t21-release-world hr accept release-world-raw])
+    (have c (= (savepoints-revoked (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w))))) true))
+    (apply (savepoints-revoked-intro _ (well-formed-run-cascade _ _ (well-formed-wind-close w _ (well-formed-wind-start _
+             (well-formed-set-winding w true (savepoints-revoked-well-formed w h)))))))
+    (simp only [savepoints-revoked-rest (t21-no-held-savepoint w hga hi hq) Bool.or_true])
+    (exact (savepoints-revoked-set-winding _ false (savepoints-revoked-oblig-sweep _ c)))))
+
 (tree/restate! GKS '[well-formed-raw well-formed-rule-r])
 (a/theorem step-savepoints-revoked [w :- World, it :- Item]
   (=> (= (acts-parked w) true) (= (i1-runs w) true) (= (savepoint-owner-alive w) true) (= (savepoints-revoked w) true)
@@ -910,3 +985,368 @@
   (case [true] (have e2 := (step-accepted w it ha)) (rw [e2])
     (exact (savepoints-revoked-rule-r (:world (raw w it)) (savepoints-revoked-raw w it hga hi hq h) hs))))
 (a/theorem savepoints-revoked-empty [] (= (savepoints-revoked-rest empty-world) true) (rfl))
+
+;; ===========================================================================
+;; Part D. GK's router clause (`routers-revoked`): once released, no router is running and none holds an
+;; allowance. Its own T21 proof goes through `routers-winding` (every count 0, every router stopped or its ID one
+;; the sweep has yet to visit) from the zeroing to the sweep's end.
+;; ===========================================================================
+
+(a/theorem routers-revoked-well-formed [w :- World] (=> (= (routers-revoked w) true) (= (well-formed w) true))
+  (intro h) (simp only [routers-revoked Bool.and_eq_true] at h) (exact (And.left h)))
+(a/theorem routers-revoked-rest-of [w :- World] (=> (= (routers-revoked w) true) (= (routers-revoked-rest w) true))
+  (intro h) (simp only [routers-revoked Bool.and_eq_true] at h) (exact (And.right h)))
+(a/theorem routers-revoked-intro [w :- World] (=> (= (well-formed w) true) (= (routers-revoked-rest w) true) (= (routers-revoked w) true))
+  (intros h1 h2) (simp only [routers-revoked h1 h2 Bool.and_self]))
+(a/theorem routers-revoked-parts [w :- World]
+  (=> (= (routers-revoked w) true) (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
+  (intro h) (exact (well-formed-parts w (routers-revoked-well-formed w h))))
+(a/theorem routers-revoked-rest-mono [w :- World, w2 :- World]
+  (=> (= (:released w2) (:released w)) (=> (= (tbl-all router-revoked (:routers w)) true) (= (tbl-all router-revoked (:routers w2)) true))
+      (= (routers-revoked-rest w) true) (= (routers-revoked-rest w2) true))
+  (intros e hu h)
+  (cases hr (:released w))
+  (case [false] (simp only [routers-revoked-rest e hr Bool.not_false Bool.true_or]))
+  (case [true]
+    (simp only [routers-revoked-rest hr Bool.not_true Bool.false_or] at h)
+    (simp only [routers-revoked-rest e hr (hu h) Bool.not_true Bool.false_or])))
+(a/theorem routers-revoked-rest-open [w :- World] (=> (= (world-released w) false) (= (routers-revoked-rest w) true))
+  (intro h) (simp only [world-released] at h) (simp only [routers-revoked-rest h Bool.not_false Bool.true_or]))
+
+;; ---- cells: a row edit that keeps a revoked row revoked; a creation only while not released; Rule R's filter
+(a/theorem routers-revoked-router-upd [w :- World, x :- Nat, f :- (=> RouterRow RouterRow),
+                                       hk :- (forall [y :- RouterRow] (=> (= (router-revoked y) true) (= (router-revoked (f y)) true)))]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (router-upd w x f)) true))
+  (intro h)
+  (exact (routers-revoked-intro _ (well-formed-router-upd w x f (routers-revoked-well-formed w h))
+           (routers-revoked-rest-mono w (router-upd w x f) (rfl)
+             (fn [q :- (= (tbl-all router-revoked (:routers w)) true)] (all-upd-keep RouterRow router-id x f router-revoked hk (:routers w) q))
+             (routers-revoked-rest-of w h)))))
+(a/theorem routers-revoked-router-ins [w :- World, r :- RouterRow]
+  (=> (= (world-released w) false) (= (routers-revoked w) true) (= (routers-revoked (router-ins w r)) true))
+  (intros hr h)
+  (exact (routers-revoked-intro _ (well-formed-router-ins w r (routers-revoked-well-formed w h))
+           (routers-revoked-rest-open (router-ins w r) (released-at w (router-ins w r) (rfl) hr)))))
+(a/theorem routers-revoked-rest-filter [w :- World, K :- (=> Nat Bool)]
+  (=> (= (routers-revoked-rest w) true) (= (routers-revoked-rest (filter-world K w)) true))
+  (intro h)
+  (exact (routers-revoked-rest-mono w (filter-world K w) (rfl)
+           (fn [q :- (= (tbl-all router-revoked (:routers w)) true)] (tbl-all-filter RouterRow router-revoked (router-kept (:base w)) (:routers w) q)) h)))
+
+;; the row functions that set the state or the count
+(a/theorem done-tag-stops [x :- RouterRow, res :- RunResult] (= (Nat.beq (done-tag x res) rs-running) false)
+  (cases hs (Nat.beq (:staged x) 0))
+  (case [false] (simp only [done-tag hs]) (exact hs))
+  (case [true] (cases he (Nat.beq (:tag res) res-err)) (all_goals (simp only [done-tag hs he])) (all_goals (rfl))))
+(a/theorem done-row-revoked [tag :- Nat, y :- RouterRow]
+  (=> (= (Nat.beq tag rs-running) false) (= (router-revoked y) true) (= (router-revoked (router-done-row tag y)) true))
+  (intros ht q)
+  (simp only [router-revoked Bool.and_eq_true] at q)
+  (simp only [router-revoked router-done-row ht (And.right q) Bool.not_false Bool.and_self]))
+(a/theorem dec-row-revoked [y :- RouterRow] (=> (= (router-revoked y) true) (= (router-revoked (router-dec-handles y)) true))
+  (intro q)
+  (simp only [router-revoked Bool.and_eq_true] at q)
+  (have e := (sub1-zero _ (beq0-eq _ (And.right q))))
+  (simp only [router-revoked router-dec-handles e (And.left q) Nat.beq_refl Bool.and_self]))
+
+(def GKR (mk-bundle 'routers-revoked [] "routers-revoked-"
+           ;; a row edit's cell takes "a revoked row stays revoked"; by default the state and the count are copied
+           {'well-formed-router-upd ['(fn [y :- RouterRow, q :- (= (router-revoked y) true)] q) 3]}))
+(swap! (:renames GKR) assoc 'well-formed-parts 'routers-revoked-parts
+       'well-formed-router-upd 'routers-revoked-router-upd 'well-formed-router-ins 'routers-revoked-router-ins)
+(defpart GKR :reads '[released routers]
+  :cells {'well-formed-filter-world '(routers-revoked-rest-filter w K R)})
+
+;; ---- the obligation: the tails and replies keep the routers; R's row then takes the obligation's tag, which
+;; is never `running` (its callers: :cancelled, or T12's `done-tag`)
+(tree/restate! GKR '[well-formed-oblig-tails well-formed-oblig-replies])
+(a/theorem routers-revoked-oblig-run [w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (Nat.beq tag rs-running) false) (= (routers-revoked w) true) (= (routers-revoked (oblig-run w x tag v)) true))
+  (intros ht h)
+  (simp only [oblig-run])
+  (exact (routers-revoked-router-upd _ (:id x) (router-done-row tag)
+           (fn [y :- RouterRow, q :- (= (router-revoked y) true)] (done-row-revoked tag y ht q))
+           (routers-revoked-oblig-replies _ x (routers-revoked-oblig-tails _ v w x h)))))
+;; T19 on a router: a count 0 stays 0
+(a/theorem routers-revoked-drop-router-handle [w :- World, x :- Nat]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (:world (drop-router-handle w x))) true))
+  (intro h)
+  (cases hc (router-find w x)) (case' [some c]) (case' [none])
+  (simp only [drop-router-handle hc refuse]) (exact h)
+  (cases hn (Nat.blt 0 (:handles c)))
+  (simp only [drop-router-handle hc hn refuse]) (exact h)
+  (simp only [drop-router-handle hc hn accept])
+  (exact (routers-revoked-router-upd w x router-dec-handles dec-row-revoked h)))
+;; Item.inherit: only while not released
+(a/theorem routers-revoked-t-inherit [w :- World, z :- Nat]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (:world (t-inherit w z))) true))
+  (intro h)
+  (cases hr (:released w))
+  (case [false]
+    (simp only [t-inherit hr accept])
+    (have e (= (world-released (inherit-raw w z)) false)) (simp only [world-released]) (exact (Eq.trans (inherit-zero-rel w) hr))
+    (exact (routers-revoked-intro _ (well-formed-inherit-raw w z (routers-revoked-well-formed w h)) (routers-revoked-rest-open _ e))))
+  (case [true] (simp only [t-inherit hr refuse]) (exact h)))
+
+;; ---- T21: routers-winding from the zeroing to the sweep's end
+(a/theorem routers-winding-well-formed [ys :- (List Nat), w :- World] (=> (= (routers-winding ys w) true) (= (well-formed w) true))
+  (intro h) (simp only [routers-winding Bool.and_eq_true] at h) (exact (And.left h)))
+(a/theorem routers-winding-rest-of [ys :- (List Nat), w :- World] (=> (= (routers-winding ys w) true) (= (routers-winding-rest ys w) true))
+  (intro h) (simp only [routers-winding Bool.and_eq_true] at h) (exact (And.right h)))
+(a/theorem routers-winding-intro [ys :- (List Nat), w :- World]
+  (=> (= (well-formed w) true) (= (routers-winding-rest ys w) true) (= (routers-winding ys w) true))
+  (intros h1 h2) (simp only [routers-winding h1 h2 Bool.and_self]))
+(a/theorem routers-winding-parts [ys :- (List Nat), w :- World]
+  (=> (= (routers-winding ys w) true) (And (= (pending-exact w) true) (And (= (edges-ref-ok w) true) (= (ids-ok w) true))))
+  (intro h) (exact (well-formed-parts w (routers-winding-well-formed ys w h))))
+(a/theorem routers-winding-router-upd [ys :- (List Nat), w :- World, x :- Nat, f :- (=> RouterRow RouterRow),
+                                       hk :- (forall [y :- RouterRow] (=> (= (router-winding ys y) true) (= (router-winding ys (f y)) true)))]
+  (=> (= (routers-winding ys w) true) (= (routers-winding ys (router-upd w x f)) true))
+  (intro h)
+  (exact (routers-winding-intro ys _ (well-formed-router-upd w x f (routers-winding-well-formed ys w h))
+           (all-upd-keep RouterRow router-id x f (router-winding ys) hk (:routers w) (routers-winding-rest-of ys w h)))))
+(a/theorem done-row-winding [ys :- (List Nat), zs :- (List Nat), tag :- Nat, y :- RouterRow]
+  (=> (= (Nat.beq tag rs-running) false) (= (router-winding ys y) true) (= (router-winding zs (router-done-row tag y)) true))
+  (intros ht q)
+  (simp only [router-winding Bool.and_eq_true] at q)
+  (simp only [router-winding router-done-row ht (And.right q) Bool.not_false Bool.true_or Bool.and_self]))
+
+(def GRW (mk-bundle 'routers-winding '[ys :- (List Nat)] "routers-winding-"
+           {'well-formed-router-upd ['(fn [y :- RouterRow, q :- (= (router-winding ys y) true)] q) 3]}))
+(swap! (:renames GRW) assoc 'well-formed-parts 'routers-winding-parts 'well-formed-router-upd 'routers-winding-router-upd)
+(defpart GRW :reads '[routers])
+(tree/restate! GRW '[well-formed-oblig-tails well-formed-oblig-replies])
+(a/theorem routers-winding-oblig-run [ys :- (List Nat), w :- World, x :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (Nat.beq tag rs-running) false) (= (routers-winding ys w) true) (= (routers-winding ys (oblig-run w x tag v)) true))
+  (intros ht h)
+  (simp only [oblig-run])
+  (exact (routers-winding-router-upd ys _ (:id x) (router-done-row tag)
+           (fn [y :- RouterRow, q :- (= (router-winding ys y) true)] (done-row-winding ys ys tag y ht q))
+           (routers-winding-oblig-replies ys _ x (routers-winding-oblig-tails ys _ v w x h)))))
+
+;; the obligation callers' tags: never `running`
+(a/theorem cancelled-stops [] (= (Nat.beq rs-cancelled rs-running) false) (rfl))
+(def ^:private oblig-tag-ctx '{well-formed-oblig-run [(= (Nat.beq tag rs-running) false)]})
+(def ^:private oblig-tag-pass
+  '{well-formed-oblig-done    {well-formed-oblig-raise [(done-tag-stops x res)]}
+    well-formed-debtor-side   {well-formed-oblig-worker [cancelled-stops]}
+    well-formed-oblig-local   {well-formed-oblig-raise [cancelled-stops]}
+    well-formed-oblig-running {well-formed-oblig-run [cancelled-stops]}})
+(tree/part! GRW
+  :over '{well-formed-oblig-run routers-winding-oblig-run}
+  :ctx oblig-tag-ctx
+  :pass oblig-tag-pass)
+(tree/restate! GRW '[well-formed-run-cascade well-formed-wind-close well-formed-done-res-cancel well-formed-nat-fold])
+
+;; the zeroing: every count 0
+(a/theorem fold-h0-r [ys :- (List Nat)]
+  (forall [w :- World] (=> (= (tbl-all (h0-or-r ys) (:routers w)) true) (= (tbl-all h0-r (:routers (nat-fold router-zero-handles w ys))) true)))
+  (induction ys)
+  (case [nil]
+    (intros w h) (simp only [nat-fold])
+    (apply (tbl-all-mono RouterRow (h0-or-r (List.nil Nat)) h0-r _ (:routers w) h))
+    (intros r q) (simp only [h0-or-r nat-mem Bool.or_false] at q) (exact q))
+  (case [cons y t ih]
+    (intros w h) (simp only [nat-fold]) (apply (ih (router-zero-handles w y)))
+    (have hin (forall [r :- RouterRow] (=> (= (h0-or-r (List.cons Nat y t) r) true) (= (Nat.beq (router-id r) y) true) (= (h0-or-r t (router-no-handles r)) true))))
+    (intros r h1 h2) (simp only [h0-or-r h0-r router-no-handles Nat.beq_refl Bool.true_or])
+    (have hout (forall [r :- RouterRow] (=> (= (h0-or-r (List.cons Nat y t) r) true) (= (Nat.beq (router-id r) y) false) (= (h0-or-r t r) true))))
+    (intros r h1 h2) (simp only [h0-or-r nat-mem (beq-symm-false _ _ h2)] at h1) (simp only [h0-or-r]) (exact h1)
+    (exact (tbl-all-upd RouterRow router-id y router-no-handles _ _ hin hout (:routers w) h))))
+(a/theorem zero-handles-h0r [w :- World] (= (tbl-all h0-r (:routers (zero-handles w))) true)
+  (have r0 (= (tbl-all (h0-or-r (tbl-ids router-id (:routers w))) (:routers w)) true))
+  (apply all-of-mem) (intros c hm) (simp only [h0-or-r (mem-ids-has RouterRow router-id c (:routers w) hm) Bool.or_true])
+  (have r1 (= (tbl-all (h0-or-r (tbl-ids router-id (:routers w)))
+                 (:routers (nat-fold pub-zero-handles (nat-fold source-zero-handles (nat-fold task-zero-handles (nat-fold comp-zero-handles w (tbl-ids comp-id (:comps w))) (tbl-ids task-id (:tasks w))) (tbl-ids source-id (:sources w))) (tbl-ids pub-id (:pubs w))))) true))
+  (rw [ff-routers-pub-zero-handles ff-routers-source-zero-handles ff-routers-task-zero-handles ff-routers-comp-zero-handles]) (exact r0)
+  (simp only [zero-handles]) (exact (fold-h0-r _ _ r1)))
+;; every ID is one the sweep visits
+(a/theorem winding-of-h0 [rs :- (List RouterRow)]
+  (=> (= (tbl-all h0-r rs) true) (= (tbl-all (router-winding (tbl-ids router-id rs)) rs) true))
+  (intro h)
+  (apply all-of-mem) (intros r hm)
+  (have q := (tbl-all-mem RouterRow h0-r r rs h hm))
+  (have m := (mem-ids-has RouterRow router-id r rs hm))
+  (simp only [router-id] at m) (simp only [h0-r] at q)
+  (simp only [router-winding m q Bool.or_true Bool.and_self]))
+(a/theorem winding-h0 [ys :- (List Nat), rs :- (List RouterRow)]
+  (=> (= (tbl-all (router-winding ys) rs) true) (= (tbl-all h0-r rs) true))
+  (intro h)
+  (apply (tbl-all-mono RouterRow (router-winding ys) h0-r _ rs h))
+  (intros r q) (simp only [router-winding Bool.and_eq_true] at q) (simp only [h0-r]) (exact (And.right q)))
+
+;; the sweep: the first running row of y runs its obligation (:cancelled), after which no row of y is running
+(a/theorem running-of-some [y :- Nat, rx :- RouterRow, rs :- (List RouterRow)]
+  (=> (= (router-running-of y rs) (Option.some RouterRow rx)) (= (Nat.beq (:id rx) y) true))
+  (induction rs)
+  (case [nil] (intro hn) (simp [router-running-of] at hn))
+  (case [cons hd r ih]
+    (intro hn)
+    (cases hi (router-is-running y hd))
+    (case [false] (simp only [router-running-of hi] at hn) (exact (ih hn)))
+    (case [true]
+      (simp only [router-running-of hi] at hn) (have e := (Option.some.inj hn)) (rw [← e])
+      (simp only [router-is-running Bool.and_eq_true] at hi) (exact (And.right hi)))))
+(a/theorem winding-other [y :- Nat, t :- (List Nat), r :- RouterRow]
+  (=> (= (Nat.beq (:id r) y) false) (= (router-winding (List.cons Nat y t) r) true) (= (router-winding t r) true))
+  (intros he q)
+  (simp only [router-winding nat-mem (beq-symm-false _ _ he)] at q) (simp only [router-winding]) (exact q))
+(a/theorem winding-none [y :- Nat, t :- (List Nat), rs :- (List RouterRow)]
+  (=> (= (router-running-of y rs) (Option.none RouterRow)) (= (tbl-all (router-winding (List.cons Nat y t)) rs) true)
+      (= (tbl-all (router-winding t) rs) true))
+  (induction rs)
+  (case [nil] (intros hn h) (simp only [tbl-all]))
+  (case [cons hd r ih]
+    (intros hn h)
+    (simp only [tbl-all Bool.and_eq_true] at h)
+    (cases hi (router-is-running y hd))
+    (case [true] (simp [router-running-of hi] at hn))
+    (case [false]
+      (simp only [router-running-of hi] at hn)
+      (have g (= (router-winding t hd) true))
+      (cases he (Nat.beq (:id hd) y))
+      (case [false] (exact (winding-other y t hd he (And.left h))))
+      (case [true]
+        (have q := (And.left h))
+        (simp only [router-winding Bool.and_eq_true] at q)
+        (cases hs (Nat.beq (:state hd) rs-running))
+        (case [true] (simp [router-is-running hs he] at hi))
+        (case [false] (simp only [router-winding hs (And.right q) Bool.not_false Bool.true_or Bool.and_self])))
+      (simp only [tbl-all g (ih hn (And.right h)) Bool.and_self]))))
+(a/theorem winding-step [y :- Nat, t :- (List Nat), w :- World]
+  (=> (= (routers-winding (List.cons Nat y t) w) true) (= (routers-winding t (oblig-running w y)) true))
+  (intro h)
+  (cases hf (router-running-of y (:routers w))) (case' [some rx]) (case' [none])
+  (simp only [oblig-running hf])
+  (exact (routers-winding-intro t w (routers-winding-well-formed _ w h) (winding-none y t (:routers w) hf (routers-winding-rest-of _ w h))))
+  (simp only [oblig-running hf oblig-run])
+  (have ey := (Nat.eq_of_beq_eq_true (running-of-some y rx (:routers w) hf)))
+  (have g := (routers-winding-oblig-replies _ _ rx (routers-winding-oblig-tails _ (Bool.not (Nat.beq rs-cancelled rs-ended)) cancelled-code w rx h)))
+  (exact (routers-winding-intro t _ (well-formed-router-upd _ (:id rx) (router-done-row rs-cancelled) (routers-winding-well-formed _ _ g))
+           (tbl-all-upd RouterRow router-id (:id rx) (router-done-row rs-cancelled) (router-winding (List.cons Nat y t)) (router-winding t)
+             (fn [r :- RouterRow, h1 :- (= (router-winding (List.cons Nat y t) r) true), h2 :- (= (Nat.beq (router-id r) (:id rx)) true)]
+               (done-row-winding (List.cons Nat y t) t rs-cancelled r (Eq.refl false) h1))
+             (fn [r :- RouterRow, h1 :- (= (router-winding (List.cons Nat y t) r) true), h2 :- (= (Nat.beq (router-id r) (:id rx)) false)]
+               (winding-other y t r (Eq.trans (congrArg (Nat.beq (:id r)) (Eq.symm ey)) h2) h1))
+             _ (routers-winding-rest-of _ _ g)))))
+(a/theorem winding-sweep [ys :- (List Nat)]
+  (forall [w :- World] (=> (= (routers-winding ys w) true) (= (routers-winding (List.nil Nat) (nat-fold oblig-running w ys)) true)))
+  (induction ys)
+  (case [nil] (intros w h) (simp only [nat-fold]) (exact h))
+  (case [cons y t ih] (intros w h) (simp only [nat-fold]) (exact (ih _ (winding-step y t w h)))))
+(a/theorem sweep-revoked [ys :- (List Nat), w :- World]
+  (=> (= (routers-winding ys w) true) (= (tbl-all router-revoked (:routers (oblig-sweep w))) true))
+  (intro h)
+  (have h1 := (routers-winding-intro (tbl-ids router-id (:routers w)) w (routers-winding-well-formed ys w h)
+                (winding-of-h0 (:routers w) (winding-h0 ys (:routers w) (routers-winding-rest-of ys w h)))))
+  (have h2 := (routers-winding-rest-of _ _ (winding-sweep (tbl-ids router-id (:routers w)) w h1)))
+  (simp only [oblig-sweep])
+  (apply (tbl-all-mono RouterRow (router-winding (List.nil Nat)) router-revoked _ _ h2))
+  (intros r q) (simp only [router-winding nat-mem Bool.or_false] at q) (simp only [router-revoked]) (exact q))
+
+(a/theorem routers-revoked-t21-release-world [w :- World]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (:world (t21-release-world w))) true))
+  (intro h)
+  (have wf := (well-formed-t21-release-world w (routers-revoked-well-formed w h)))
+  (cases hr (:released w))
+  (case [true] (simp only [t21-release-world hr refuse]) (exact h))
+  (case [false]
+    (apply (routers-revoked-intro _ wf))
+    (simp only [t21-release-world hr accept release-world-raw])
+    (have g0 := (routers-winding-intro (tbl-ids router-id (:routers (zero-handles (revoke-roots (set-winding w true))))) _
+                  (well-formed-zero-handles _ (well-formed-revoke-roots _ (well-formed-set-winding w true (routers-revoked-well-formed w h))))
+                  (winding-of-h0 _ (zero-handles-h0r (revoke-roots (set-winding w true))))))
+    (have g1 := (routers-winding-run-cascade _ _ (cancel-jobs (tbl-ids run-id (:runs w))) (routers-winding-wind-close _ w _
+                  (routers-winding-nat-fold _ done-res-cancel (routers-winding-done-res-cancel _) (tbl-ids run-id (:runs (set-winding w true))) _ g0))))
+    (have g2 (= (tbl-all router-revoked (:routers (set-winding (oblig-sweep (run-cascade (wind-close w (wind-start (set-winding w true)))
+                                                                             (cancel-jobs (tbl-ids run-id (:runs w))))) false))) true))
+    (exact (sweep-revoked _ _ g1))
+    (simp only [routers-revoked-rest g2 Bool.or_true])))
+
+;; the other row edits of a router keep its state and count (the cell's default; by hand, as every caller of
+;; router-upd: a cell with an extra argument is not dispatched per row function)
+(tree/restate! GKR '[well-formed-append-raw well-formed-reply-rows well-formed-settle-reply well-formed-router-stream-rows])
+(a/theorem routers-revoked-sub-enqueue [w :- World, x :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (:world (sub-enqueue w x d e))) true))
+  (intro h)
+  (cases hf (source-find w (:ctl x))) (case' [some c]) (case' [none])
+  (simp only [sub-enqueue hf refuse]) (exact h)
+  (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+  (simp only [sub-enqueue hf hg refuse]) (exact h)
+  (simp only [sub-enqueue hf hg accept])
+  (exact (routers-revoked-router-upd _ (:id x) (router-enqueue-row d) (fn [y :- RouterRow, q :- (= (router-revoked y) true)] q)
+           (routers-revoked-append-raw _ (:ctl x) e (:tail c) (routers-revoked-reply-rows w h)))))
+(a/theorem routers-revoked-t-router-serve [w :- World, x :- Nat, d :- Nat, s :- Nat, v :- Nat]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (:world (t-router-serve w x d s v))) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-serve hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d))))
+  (simp only [t-router-serve hf hg refuse]) (exact h)
+  (cases hs (Nat.beq s (:next-id w)))
+  (case [true] (simp only [t-router-serve hf hg hs accept])
+    (exact (routers-revoked-settle-reply _ d v (routers-revoked-router-stream-rows _
+             (routers-revoked-router-upd w x (router-served-row s true) (fn [y :- RouterRow, q :- (= (router-revoked y) true)] q) h)))))
+  (case [false]
+    (cases hm (reach-mem s (:streams rx)))
+    (case [false] (simp only [t-router-serve hf hg hs hm refuse]) (exact h))
+    (case [true] (simp only [t-router-serve hf hg hs hm accept])
+      (exact (routers-revoked-router-upd _ x (router-served-row s false) (fn [y :- RouterRow, q :- (= (router-revoked y) true)] q)
+               (routers-revoked-settle-reply w d v h))))))
+(a/theorem routers-revoked-t-router-stage [w :- World, x :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (routers-revoked w) true) (= (routers-revoked (:world (t-router-stage w x tag v))) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-stage hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed))))
+  (simp only [t-router-stage hf hg refuse]) (exact h)
+  (simp only [t-router-stage hf hg accept])
+  (exact (routers-revoked-router-upd w x (router-stage-row tag v) (fn [y :- RouterRow, q :- (= (router-revoked y) true)] q) h)))
+
+(tree/part! GKR
+  :over '{well-formed-oblig-run           routers-revoked-oblig-run            ; the obligation's tag is never running
+          well-formed-sub-enqueue         routers-revoked-sub-enqueue
+          well-formed-t-router-serve      routers-revoked-t-router-serve
+          well-formed-t-router-stage      routers-revoked-t-router-stage
+          well-formed-drop-router-handle  routers-revoked-drop-router-handle   ; T19: a count 0 stays 0
+          well-formed-t-inherit           routers-revoked-t-inherit            ; only while not released
+          well-formed-t21-release-world   routers-revoked-t21-release-world}   ; T21: the zeroing and the sweep
+  :ctx (merge oblig-tag-ctx '{well-formed-router-ins [(= (world-released w) false)]})
+  ;; a router is created only while not released (transition's guards): the guard of the item's world
+  :own '{well-formed-router-rows      [hr0 (= (world-released w) false)]
+         well-formed-t-router-sealed  [hr0 (= (world-released w) false)]}
+  :pass (merge oblig-tag-pass
+               '{well-formed-router-rows                  {well-formed-router-ins [(released-at w (bump w) (rfl) hr0)]}
+                 well-formed-t-router-sealed              {well-formed-router-ins [(released-at w (bump w) (rfl) hr0)]}
+                 well-formed-transition-router-create     {well-formed-t-router-create [(body-root w st hc)]}
+                 well-formed-transition-router-create-top {well-formed-t-router-create-top [hc]}
+                 well-formed-transition-router-sealed     {well-formed-t-router-sealed [hc]}}))
+
+(tree/restate! GKR '[well-formed-raw well-formed-normalize])
+(a/theorem routers-revoked-rule-r-round [w :- World]
+  (=> (= (routers-revoked w) true) (= (filter-safe (normalize w)) true) (= (routers-revoked (rule-r-round w)) true))
+  (intros h hf)
+  (simp only [rule-r-round])
+  (rw [rule-r-filter-eq])
+  (exact (routers-revoked-filter-world _ (keep-fn (normalize w)) (routers-revoked-normalize w h) hf)))
+(a/theorem routers-revoked-rule-r-loop [fuel :- (List Nat)]
+  (forall [w0 :- World] (=> (= (routers-revoked w0) true) (= (rounds-safe-loop fuel w0) true) (= (routers-revoked (rule-r-loop fuel (rule-r-round w0))) true)))
+  (induction fuel)
+  (case [nil] (intros w0 h hs) (simp only [rounds-safe-loop] at hs) (simp only [rule-r-loop]) (exact (routers-revoked-rule-r-round w0 h hs)))
+  (case [cons x f ih]
+    (intros w0 h hs)
+    (simp only [rounds-safe-loop Bool.and_eq_true] at hs)
+    (have h1 := (routers-revoked-rule-r-round w0 h (And.left hs)))
+    (cases ho (no-orphans (rule-r-round w0)))
+    (case [false] (simp only [ho] at hs) (simp only [rule-r-loop ho]) (exact (ih (rule-r-round w0) h1 (And.right hs))))
+    (case [true] (simp only [rule-r-loop ho]) (exact h1))))
+(a/theorem routers-revoked-rule-r [w :- World]
+  (=> (= (routers-revoked w) true) (= (rule-r-safe w) true) (= (routers-revoked (rule-r w)) true))
+  (intros h hs) (simp only [rule-r-safe] at hs) (simp only [rule-r]) (exact (routers-revoked-rule-r-loop (rule-r-fuel w) w h hs)))
+(a/theorem step-routers-revoked [w :- World, it :- Item]
+  (=> (= (routers-revoked w) true) (= (rule-r-safe (:world (raw w it))) true) (= (routers-revoked (:world (world-step w it))) true))
+  (intros h hs)
+  (cases ha (:accepted (raw w it)))
+  (case [false] (have e1 := (step-refuse w it ha)) (simp only [e1 refuse]) (exact h))
+  (case [true] (have e2 := (step-accepted w it ha)) (rw [e2]) (exact (routers-revoked-rule-r (:world (raw w it)) (routers-revoked-raw w it h) hs))))
+(a/theorem routers-revoked-empty [] (= (routers-revoked-rest empty-world) true) (rfl))

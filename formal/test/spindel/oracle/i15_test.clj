@@ -2,10 +2,11 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
+            [spindel.oracle :as o]
             [spindel.oracle.i15 :as i15]))
 
 (defn- sample [suffix]
-  (edn/read-string (slurp (io/resource (str "spindel/oracle/i15-" suffix ".edn")))))
+  (let [r (io/resource (str "spindel/oracle/i15-" suffix ".edn"))] (o/recorded-log (io/file r) (edn/read-string (slurp r)))))
 
 (deftest check-fixed-logs
   (let [parent (sample "parent")

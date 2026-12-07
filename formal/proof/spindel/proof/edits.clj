@@ -1168,6 +1168,28 @@
   (=> (= (well-formed w) true) (= (well-formed (set-pubs w v)) true))
   (intro h) (exact h))
 
+;; §4.3 routers (keyed by their own ids, outside `all-ids`), T21's phase and the alias evidence: no
+;; component reads them
+(a/theorem well-formed-router-ins [w :- World, r :- RouterRow]
+  (=> (= (well-formed w) true) (= (well-formed (router-ins w r)) true))
+  (intro h) (exact h))
+(a/theorem well-formed-router-upd [w :- World, x :- Nat, f :- (=> RouterRow RouterRow)]
+  (=> (= (well-formed w) true) (= (well-formed (router-upd w x f)) true))
+  (intro h) (exact h))
+(a/theorem well-formed-set-winding [w :- World, v :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (set-winding w v)) true))
+  (intro h) (exact h))
+(a/theorem well-formed-set-ev [w :- World, v :- (List RouterEv)]
+  (=> (= (well-formed w) true) (= (well-formed (set-ev w v)) true))
+  (intro h) (exact h))
+;; E4/S4's unborn mark and owed obligations: no component reads them
+(a/theorem well-formed-set-unborn [w :- World, v :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (set-unborn w v)) true))
+  (intro h) (exact h))
+(a/theorem well-formed-set-owed [w :- World, v :- (List Nat)]
+  (=> (= (well-formed w) true) (= (well-formed (set-owed w v)) true))
+  (intro h) (exact h))
+
 (a/theorem well-formed-run-del [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (run-del w x)) true))
   (intro h)

@@ -224,7 +224,21 @@
      (~'= (~(keyword field) (~'filter-world ~'K ~'w)) (~(keyword field) ~'w))
      (~'rfl)))
 (deffw-same cleanup x) (deffw-same pins x) (deffw-same pending-act x) (deffw-same released x) (deffw-same next-id x)
-(deffw-same base x)
+(deffw-same base x) (deffw-same winding x) (deffw-same ev x)
+;; §4.3: the filter keeps exactly the kept routers, so their contributions (roots) are the same
+(a/theorem fw-routers [K :- (=> Nat Bool), w :- World]
+  (= (:routers (filter-world K w)) (tbl-filter (router-kept (:base w)) (:routers w))) (rfl))
+(a/theorem gather-filter-same [A :- Type, p :- (=> A Bool), f :- (=> A (List Nat)), xs :- (List A)]
+  (= (tbl-gather p f (tbl-filter p xs)) (tbl-gather p f xs))
+  (induction xs)
+  (case [nil] (simp only [tbl-filter tbl-gather]))
+  (case [cons h t ih]
+    (cases hp (p h))
+    (case [false] (simp only [tbl-filter tbl-gather hp]) (exact ih))
+    (case [true] (simp only [tbl-filter tbl-gather hp ih]))))
+(a/theorem router-roots-filter [w :- World, K :- (=> Nat Bool)]
+  (= (router-roots (filter-world K w)) (router-roots w))
+  (simp only [router-roots fw-routers fw-base]) (exact (gather-filter-same RouterRow _ router-contrib (:routers w))))
 
 ;; membership in a row's contribution is membership in retain-succ of its id
 (defmacro ^:private defsucc-of [table row field idf contrib]
@@ -444,7 +458,7 @@
   (intro r hm hp) (apply hr)
   (simp [roots reach-mem-append reach-mem-app (scan-mem ScopeRow scope-id is-root-scope r (:scopes w) hm hp)])
   (intro r hm hk) (rfl)
-  (simp [roots fw-pins fw-edges fw-scopes fw-pubs fw-pending-act h1 h2 h3 h4]))
+  (simp [roots fw-pins fw-edges fw-scopes fw-pubs fw-pending-act router-roots-filter h1 h2 h3 h4]))
 
 ;; ---------------------------------------------------------------------------
 ;; live
@@ -858,6 +872,14 @@
               (keep-all-ids PubRow K P pub-id (:pubs w) hk) (keep-all-ids ForkRow K P fork-id (:forks w) hk)
               Bool.and_self]))
 
+(a/theorem filter-twice [A :- Type, p :- (=> A Bool), xs :- (List A)]
+  (= (tbl-filter p (tbl-filter p xs)) (tbl-filter p xs))
+  (induction xs)
+  (case [nil] (simp only [tbl-filter]))
+  (case [cons h t ih]
+    (cases hp (p h))
+    (case [false] (simp only [tbl-filter hp]) (exact ih))
+    (case [true] (simp only [tbl-filter hp ih]))))
 (a/theorem filter-filter [w :- World, K :- (=> Nat Bool), K2 :- (=> Nat Bool)]
   (=> (forall [y :- Nat] (=> (= (K y) true) (= (K2 y) true)))
       (= (filter-world K2 (filter-world K w)) (filter-world K w)))
@@ -866,7 +888,8 @@
               (keep-keep TaskRow K K2 task-id (:tasks w) hk) (keep-keep RunRow K K2 run-id (:runs w) hk)
               (keep-keep SourceRow K K2 source-id (:sources w) hk) (keep-keep EdgeRow K K2 edge-id (:edges w) hk)
               (keep-keep ActRow K K2 act-id (:acts w) hk) (keep-keep ResRow K K2 resource-id (:res w) hk)
-              (keep-keep PubRow K K2 pub-id (:pubs w) hk) (keep-keep ForkRow K K2 fork-id (:forks w) hk)]))
+              (keep-keep PubRow K K2 pub-id (:pubs w) hk) (keep-keep ForkRow K K2 fork-id (:forks w) hk)
+              (filter-twice RouterRow (router-kept (:base w)) (:routers w))]))
 
 ;; I3 after the filter: every id of the filtered world is live there, in a cleanup entry,
 ;; admitted by §3.4, or a finalizer ref of a running live run.

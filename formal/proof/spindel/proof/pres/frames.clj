@@ -21,7 +21,7 @@
   hand-written `nil` cell or a hand-written frame lemma.
 
   Fields are named as in `World` (state.clj): scopes comps tasks runs sources edges acts res cleanup
-  pubs pins forks pending-act released next-id close-failures base."
+  pubs pins forks pending-act released next-id close-failures base routers winding ev unborn owed."
   (:require [ansatz.core :as a]
             [clojure.string :as str]
             [spindel.state :refer :all]
@@ -34,13 +34,15 @@
             [spindel.proof.engine :refer :all]))
 
 (def world-fields
-  '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id close-failures base])
+  '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks pending-act released next-id close-failures base
+    routers winding ev unborn owed])
 
 (def ^:private field-types
   '{scopes (List ScopeRow) comps (List CompRow) tasks (List TaskRow) runs (List RunRow)
     sources (List SourceRow) edges (List EdgeRow) acts (List ActRow) res (List ResRow)
     cleanup (List CleanupRow) pubs (List PubRow) pins (List Nat) forks (List ForkRow)
-    pending-act Nat released Bool next-id Nat close-failures (List CloseFailure) base Nat})
+    pending-act Nat released Bool next-id Nat close-failures (List CloseFailure) base Nat
+    routers (List RouterRow) winding Bool ev (List RouterEv) unborn Bool owed (List Nat)})
 
 (defn- setter [f] (symbol (str "set-" f)))
 (defn- proj [f x] (list (keyword f) x))
@@ -89,6 +91,8 @@
 (defwrites well-formed-cleanup-ins cleanup-ins [w :- World, r :- CleanupRow] (cleanup-ins w r) [cleanup])
 (defwrites well-formed-pub-upd pub-upd [w :- World, x :- Nat, f :- (=> PubRow PubRow)] (pub-upd w x f) [pubs])
 (defwrites well-formed-fork-del fork-del [w :- World, x :- Nat] (fork-del w x) [forks])
+(defwrites well-formed-router-upd router-upd [w :- World, x :- Nat, f :- (=> RouterRow RouterRow)] (router-upd w x f) [routers])
+(defwrites well-formed-router-ins router-ins [w :- World, r :- RouterRow] (router-ins w r) [routers])
 
 ;; inserts with a fresh id: the row and the allocator
 (defwrites well-formed-scope-ins-fresh scope-ins-fresh [w :- World, r :- ScopeRow] (bump (scope-ins w r)) [scopes next-id])
@@ -111,6 +115,10 @@
 (defwrites well-formed-set-pending-act set-pending-act [w :- World, v :- Nat] (set-pending-act w v) [pending-act])
 (defwrites well-formed-set-released set-released [w :- World, v :- Bool] (set-released w v) [released])
 (defwrites well-formed-set-base set-base [w :- World, v :- Nat] (set-base w v) [base])
+(defwrites well-formed-set-winding set-winding [w :- World, v :- Bool] (set-winding w v) [winding])
+(defwrites well-formed-set-ev set-ev [w :- World, v :- (List RouterEv)] (set-ev w v) [ev])
+(defwrites well-formed-set-unborn set-unborn [w :- World, v :- Bool] (set-unborn w v) [unborn])
+(defwrites well-formed-set-owed set-owed [w :- World, v :- (List Nat)] (set-owed w v) [owed])
 
 ;; edge edits that adjust the creditor's pending count: edges and computations
 (defwrites well-formed-mark-edge mark-edge [w :- World, x :- Nat] (mark-edge w x) [comps edges]
@@ -129,10 +137,10 @@
 (defwrites well-formed-drop-edges drop-edges [w :- World, p :- (=> EdgeRow Bool)] (drop-edges w p) [comps edges])
 (defwrites well-formed-drop-act drop-act [w :- World, a :- Nat] (drop-act w a) [acts comps edges])
 
-;; Rule R's filter: every row table except cleanup (a part that reads only the scalar fields or the
-;; cleanup table has it as a frame)
+;; Rule R's filter: every row table except cleanup, and the routers (a part that reads only the scalar
+;; fields or the cleanup table has it as a frame)
 (defwrites well-formed-filter-world filter-world [w :- World, K :- (=> Nat Bool)] (filter-world K w)
-  [scopes comps tasks runs sources edges acts res pubs forks])
+  [scopes comps tasks runs sources edges acts res pubs forks routers])
 
 ;; ===========================================================================
 ;; Views: what a part reads

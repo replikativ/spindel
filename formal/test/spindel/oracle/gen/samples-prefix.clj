@@ -17,7 +17,7 @@
     (assert (true? (core/await-complete w 2000 ::timeout)))
     (assert (empty? @issues) (pr-str @issues))
     (spit (str "formal/test/spindel/oracle/prefix-" scenario ".edn")
-          (str "[" (str/join "\n " (map pr-str (verify/log w))) "]\n"))))
+          (verify/recording-edn (verify/log w) true))))
 
 (record! "vanished-key"
          (fn []
@@ -62,7 +62,7 @@
       (assert (= [:saw :no-await] (core/value d 2000 ::timeout)))
       (stop)))
   (spit "formal/test/spindel/oracle/log-sample-13.edn"
-        (with-out-str (pp/pprint (verify/log w)))))
+        (verify/recording-edn (verify/log w))))
 
 (record! "interrupted"
          (fn []

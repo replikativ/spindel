@@ -428,9 +428,13 @@
           (cases b)
           (case [inl a] (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl a)))))))))
           (case [inr a]
-            (have a2 := (scan-prop PubRow pub-id (armed-pub w) (fn [y2 :- Nat] (= (reach-mem y2 (tbl-ids resource-id (:res w))) true)) (:pubs w)
-                          (fn [p :- PubRow, mp :- (List.Mem p (:pubs w)), q :- (= (armed-pub w p) true)] (armed-res w p q)) y a))
-            (exact (Or.inr (Or.inr (Or.inl a2))))))))))
+            (cases a)
+            (case [inl a]
+              (have a2 := (scan-prop PubRow pub-id (armed-pub w) (fn [y2 :- Nat] (= (reach-mem y2 (tbl-ids resource-id (:res w))) true)) (:pubs w)
+                            (fn [p :- PubRow, mp :- (List.Mem p (:pubs w)), q :- (= (armed-pub w p) true)] (armed-res w p q)) y a))
+              (exact (Or.inr (Or.inr (Or.inl a2)))))
+            ;; §4.3: a kept router's contribution is an obligation of its own
+            (case [inr a] (exact (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl a))))))))))))))))
 
 ;; ---- the root scope's successors are reached from the obligations
 

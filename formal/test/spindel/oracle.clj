@@ -61,6 +61,8 @@
 ;; SRC-LINK 5 / SRC-STREAM 6 are mapped through their keywords)
 (def source-kinds [:signal :cell :deferred :mailbox :semaphore :rerun :link :stream])
 (def res-kinds [:timer :external :offload :native :op :savepoint])
+;; §4.3 router states (state.clj rs-*)
+(def router-states [:running :ended :failed :cancelled])
 
 (defn- index-of [v x] (let [i (.indexOf ^java.util.List v x)] (when (neg? i) (throw (ex-info "unknown code" {:v v :x x}))) i))
 (defn- code-of
@@ -71,6 +73,7 @@
 (def item-codes
   "Keyword payloads of items: the enum sets are disjoint, so one map suffices."
   (merge (zipmap source-kinds (range)) (zipmap res-kinds (range)) (zipmap act-modes (range))
+         (zipmap router-states (range))
          {:none 0 :ok 1 :err 2}))
 
 (defn- opt0 [x] (when-not (or (nil? x) (zero? x)) x))
@@ -129,8 +132,12 @@
      :sources (tbl (:sources w)
                    (fn [x] (let [k (kw-of source-kinds (:kind x))]
                              (cond-> {:owner (opt0 (:owner x)) :kind k
-                                      ;; a stream's state is its tail (projected as :tail; engine nil)
-                                      :state (when-not (= k :stream) (:state x))
+                                      ;; a stream's state is its tail (projected as :tail; engine nil); a link's, once
+                                      ;; realized, its payload apart from the next link's identity (`:next`): [:ok v] (v 0
+                                      ;; the end) or [:err e]; nil while unrealized
+                                      :state (cond (= k :stream) nil
+                                                   (= k :link) (when (pos? (:version x)) [(if (:fail x) :err :ok) (:state x)])
+                                                   :else (:state x))
                                       :version (:version x) :open (:open x) :handles (:handles x)}
                                ;; C0 links: the realizer (T14/T21 clear it at the realizer's cancel, as the
                                ;; engine's link-cancelled!; link-realize clears it), pull = a pull link
@@ -138,7 +145,9 @@
                                ;; adoption), the next link
                                (= k :link)
                                (assoc :rtask (opt0 (:rtask x))
+                                      ;; §4.3: a router's T is a push link without a stream
                                       :pull (and (zero? (:tail x))
+                                                 (not-any? #(= (:id x) (:t %)) (:routers w))
                                                  (or (zero? (:version x))
                                                      (boolean (some (fn [c] (some #(= (:id x) (:id %)) (concat (:basis c) (:adopt-basis c))))
                                                                     (:comps w)))))
@@ -161,6 +170,11 @@
                          :slots (mapv result->edn (:slots x)) :remaining (:remaining x) :cont (:cont x)}))
      :res (tbl (:res w) (fn [z] {:owner (:owner z) :kind (kw-of res-kinds (:kind z)) :at (:at z)
                                  :phase (kw-of res-phases (:phase z))}))
+     :routers (tbl (:routers w) (fn [x] {:state (kw-of router-states (:state x)) :ctl (opt0 (:ctl x))
+                                         :streams (vec (:streams x)) :pending (vec (:pending x)) :t (opt0 (:t x))
+                                         :worker (opt0 (:worker x)) :scope (opt0 (:scope x))
+                                         :staged (when (pos? (:staged x)) [(kw-of router-states (:staged x)) (:staged-val x)])
+                                         :handles (:handles x)}))
      :cleanup (into (sorted-map) (map (fn [c] [(:run c) {:rows (vec (:rows c))}])) (:cleanup w))
      ;; §3.1 roots 6 and 5 by resource id (docs/readings.md R3.1-3), as verify.cljc projects W-ARMED and
      ;; W-PENDING-ACT: the own publications whose savepoint is armed, and the pending activation while it names
@@ -170,6 +184,9 @@
      :pins (into (sorted-map) (frequencies (:pins w)))
      :pending-activation (let [z (:pending-act w)]
                            (when (and (pos? z) (some-> (s/resource-find w z) rt/res-held)) z))
+     ;; E4/S4: an instance before its activation, and the router obligations it owes (W-UNBORN, W-OWED)
+     :unborn (boolean (:unborn w))
+     :owed (vec (:owed w))
      :released (:released w)
      :close-failures (mapv #(into {} %) (:close-failures w))
      :next-id (:next-id w)}
@@ -267,21 +284,23 @@
                                           :slice (boolean (:slice x)) :effect-index (:effect-index x)
                                           :finalizers (projected-regions x)
                                           :resources (vec (:resources x))})))
-            :sources (rows :sources (fn [id x] (with-new-fields s/map->SourceRow
+            :sources (rows :sources (fn [id x] (let [;; a realized link's payload [tag v] (`world->proj`)
+                                                     [tag v] (when (and (= :link (:kind x)) (vector? (:state x))) (:state x))
+                                                     st (if tag v (nil0 (:state x)))]
+                                                 (with-new-fields s/map->SourceRow
                                                 {:id id :owner (nil0 (:owner x)) :kind (code-of source-kinds (:kind x))
-                                                 :state (nil0 (:state x)) :version (:version x) :open (boolean (:open x))
+                                                 :state (nil0 st) :version (:version x) :open (boolean (:open x))
                                                  :handles (:handles x)}
                                                 {:queue (vec (:queue x))
                                                  ;; C0: a push link's `tail` is its stream (the stream whose tail it is,
-                                                 ;; when unrealized; 0 otherwise: nothing reads it then); `fail` is not
-                                                 ;; projected (the engine interns the failure box as the state)
+                                                 ;; when unrealized; 0 otherwise: nothing reads it then)
                                                  :rtask (nil0 (:rtask x)) :next (nil0 (:next x))
                                                  :tail (or (:tail x)
                                                            (when (= :link (:kind x))
                                                              (some (fn [[sid y]] (when (= id (:tail y)) sid)) (:sources p)))
                                                            0)
-                                                 :fail false
-                                                 :max (or (prev-max id) (nil0 (:state x)))})))
+                                                 :fail (= :err tag)
+                                                 :max (or (prev-max id) (if (number? st) st 0))}))))
             :edges (rows :edges
                          (fn [id e]
                            (let [[bv _] (:baseline e)
@@ -301,12 +320,23 @@
                             :slots (mapv edn->result (:slots x)) :remaining (:remaining x)
                             :cont (nil0 (:cont x)) :spawned []})))
             :res (rows :res (fn [id z] (s/map->ResRow {:id id :owner (:owner z) :kind (code-of res-kinds (:kind z)) :at (:at z) :phase (code-of res-phases (:phase z))})))
+            :routers (rows :routers (fn [id x] (let [[tag v] (:staged x)]
+                                                 (s/map->RouterRow {:id id :state (code-of router-states (:state x)) :ctl (nil0 (:ctl x))
+                                                                    :streams (vec (:streams x)) :pending (vec (:pending x))
+                                                                    :t (nil0 (:t x)) :worker (nil0 (:worker x)) :scope (nil0 (:scope x))
+                                                                    :staged (if tag (code-of router-states tag) 0) :staged-val (nil0 v)
+                                                                    :handles (:handles x)}))))
+            ;; the T21 phase is internal to an item; the alias evidence is the last item's (`router-ev`)
+            :winding false
+            :ev (vec (:ev prev))
             :cleanup []
             ;; root 6: an own publication per armed savepoint (its edge is the wait edge, `arm-pub-rows`)
             :pubs (mapv (fn [z] (s/->PubRow z (+ z 2) [] 0)) (:armed-pubs p))
             :pins (vec (mapcat (fn [[x n]] (repeat n x)) (sort (:pins p))))
             :forks (rows :forks (fn [id x] (s/map->ForkRow {:id id :child (:child x) :owner (:owner x)})))
             :pending-act (nil0 (:pending-activation p))
+            :unborn (boolean (:unborn p))
+            :owed (vec (:owed p))
             :released (boolean (:released p))
             :close-failures (mapv cleanup/map->CloseFailure (:close-failures p))
             :next-id (:next-id p)
@@ -379,14 +409,11 @@
                   in `SourceRow.queue` (not projected by the engine)
   :wait-at        `:edges :at` of non-dep edges: spec §2 gives `at` a meaning for dep edges
                   only (re-entry point); the engine leaves 0, the model stores the site index
-  :link-state     `:sources :state` of a realized link (C0): the engine interns its value
-                  [v next-handle] (or the failure box) as one opaque value; the model keeps v
-                  in `state` and next in `:next` (compared), the error in `state` with `fail`
   :link-pull      `:sources :pull` of a realized link (C0): the engine keeps the realizer of a link
                   that a computation body created for as long as a handle holds the link (a lazy
                   sequence is a value: readers can still pull it), the model has no realizer
                   field; compared while the link is unrealized (a realizer can still start)"
-  {:mailbox-state true :wait-at true :link-state true :link-pull true})
+  {:mailbox-state true :wait-at true :link-pull true})
 
 (def ^:dynamic *deviations* pending-deviations)
 
@@ -419,9 +446,6 @@
      :sources (rows :sources #(cond-> (update % :kind (partial kw-of source-kinds))
                                 (and (:mailbox-state *deviations*) (= :mailbox (kw-of source-kinds (:kind %))))
                                 (dissoc :state)
-                                (and (:link-state *deviations*) (= :link (kw-of source-kinds (:kind %)))
-                                     (pos? (:version %)))
-                                (dissoc :state)
                                 (and (:link-pull *deviations*) (= :link (kw-of source-kinds (:kind %)))
                                      (pos? (:version %)))
                                 (dissoc :pull)))
@@ -431,6 +455,7 @@
                             (and (= :observe (:kind %)) (some? (:seen %)) (contains? (:tasks p) (:debtor %))) (assoc :seen 0)))
      :acts (rows :acts #(-> % (update :mode (partial kw-of act-modes)) (update :members (comp vec (partial sort-by second)))))
      :res (rows :res #(-> % (update :kind (partial kw-of res-kinds)) (update :phase (partial kw-of res-phases))))
+     :routers (rows :routers #(-> % (update :state (partial kw-of router-states)) (update :streams vec) (update :pending vec)))
      :cleanup (into (sorted-set) (keys (:cleanup p)))
      :forks (rows :forks identity)
      :pins (into (sorted-map) (remove (comp zero? val)) (:pins p))
@@ -441,7 +466,7 @@
 ;; C1c stage B: the fork markers (the model's W-OWNED-N / W-NORMALIZE) are not compared row by row: the engine keeps
 ;; counts, not rows, and projects `:forks {}`. The sidecar's `:owned`/`:normalize` are compared instead
 ;; (check-observations).
-(def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res])
+(def row-tables [:scopes :comps :tasks :runs :sources :edges :acts :res :routers])
 
 (def projected-fields
   "The fields a row carries, per table, in both projections (`world->proj` and the engine's
@@ -461,7 +486,8 @@
      [:sources :stream] (into source #{:tail})
      :edges #{:kind :creditor :debtor :cont :at :phase :marked :seen :baseline}
      :acts #{:run :mode :members :slots :remaining :cont}
-     :res #{:owner :kind :at :phase}}))
+     :res #{:owner :kind :at :phase}
+     :routers #{:state :ctl :streams :pending :t :worker :scope :staged :handles}}))
 
 (defn row-fields-key
   "The `projected-fields` key of a row of table `t` (sources: by kind when it adds fields)."
@@ -529,7 +555,8 @@
         {:table t :id nil :field t :engine (get e t) :model (get m t)})
       ;; §3.1 roots 6 and 5 (`world->proj`): compared when the engine projects them (samples recorded before
       ;; 2026-12-01 do not)
-      (for [t [:armed-pubs :pending-activation]
+      ;; E4/S4 `:unborn` and `:owed` (W-UNBORN, W-OWED), likewise
+      (for [t [:armed-pubs :pending-activation :unborn :owed]
             :when (and (contains? ep t) (not= (get ep t) (get mp t)))]
         {:table t :id nil :field t :engine (get ep t) :model (get mp t)})))))
 
@@ -657,9 +684,33 @@
   [{:keys [post]} [rid x aid]]
   {:item (item :take rid x (nil0 (get-in post [:acts aid :cont])) aid)})
 
+(defn- router-create-item
+  "§4.3 `[:router-create r R ctl T K S dec]`: in a run (r /= 0) the model's `router-create r R`; on the host
+  `router-create-top S R`, refused with R = 0 (behind T21); `[:sealed o]`: `router-sealed S R o`."
+  [_ [rid x _ctl _t _k scope dec]]
+  {:item (cond (sequential? dec) (item :router-sealed scope x (payload (second dec)))
+               (pos? rid) (item :router-create rid x)
+               :else (item :router-create-top scope x))})
+
+(defn- router-sub-item
+  "§4.3 `[:router-sub st R d dec]`, the sub's own decision: `[:enqueue e]` (0, the control element), `[:late a]`
+  (1, T's alias), `[:sealed l o a]` (2, the error and the alias; l = next-id), `:refused` (3)."
+  [_ [st x d dec]]
+  {:item (if (= :refused dec)
+           (item :router-sub st x d 3 0 0)
+           (let [[k a b c] dec]
+             (case k
+               :enqueue (item :router-sub st x d 0 (payload a) 0)
+               :late (item :router-sub st x d 1 (payload a) 0)
+               :sealed (item :router-sub st x d 2 (payload b) (payload c)))))})
+
 (def table-adapters
   "Table-format items the model cannot take verbatim (delete when the engine catches up)."
-  {:spawn (add-inputs :spawn) :spawn-top (add-inputs :spawn-top)
+  {:router-create router-create-item
+   :router-sub router-sub-item
+   ;; `[:router-serve R d s p fresh?]`: the model reads fresh? off s (= next-id)
+   :router-serve (fn [_ [x d s v _fresh]] {:item (item :router-serve x d s (payload v))})
+   :spawn (add-inputs :spawn) :spawn-top (add-inputs :spawn-top)
    :retire-local retire-local-item
    :create-comp (inputs-list :create-comp) :create-comp-top (inputs-list :create-comp-top)
    :take take-item
@@ -951,19 +1002,62 @@
      ;; GK's savepoint clause and its companion (spindel.completion.savepoint-owner): an armed savepoint's owner run
      ;; is alive and no computation's run; once released, no savepoint is armed (root 6 empty after T21)
      :savepoint-owner-alive (svo/savepoint-owner-alive-rest w')
-     :savepoints-revoked (quiet/savepoints-revoked-rest w')}))
+     :savepoints-revoked (quiet/savepoints-revoked-rest w')
+     ;; GK's router clause: once released, no router is running and none holds an allowance (T21's sweep)
+     :routers-revoked (quiet/routers-revoked-rest w')}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)
     (vec (keep (fn [[flag ok]] (when-not (true? ok) flag)) (flags (:world raw) final)))))
 
 (defn step-checked
-  "world-step plus flags: {:world :accepted :failed-flags}."
+  "world-step plus flags: {:world :accepted :failed-flags :raw}, :raw the raw transition's world."
   [w it]
   (let [raw (en/raw w it)
         o (en/then-rule-r raw)]
-    {:world (:world o) :accepted (:accepted o)
+    {:world (:world o) :accepted (:accepted o) :raw (:world raw)
      :failed-flags (failed-flags raw (:world o))}))
+
+;; ===========================================================================
+;; §4.3 supply: the outermost journal item that runs a router's close obligation carries its terminal
+;; supply {R {:tag :outcome :aliases}} (engine `log-accept!`). The alias identities are the engine's (the
+;; model's values are opaque): `router-ev` items hand them to the model before the item. The due duties are
+;; the model's own: every router running before the item and terminal after its raw transition, its tag, its
+;; outcome (T's error; the cancelled signal; none for the end) and one alias per pending reply, none while T21 winds down.
+
+(defn supply-ev-items
+  "The `router-ev` items of an entry's supply, in router order."
+  [supply]
+  (mapv (fn [[x {:keys [aliases]}]] (item :router-ev x (vec aliases))) (sort-by key supply)))
+
+(defn- router-row [w x] (some #(when (= x (:id %)) %) (:routers w)))
+
+(defn model-supply
+  "{R {:tag :outcome :aliases n}}: the obligations the item from `w` to raw world `raw` ran."
+  [w raw release?]
+  (into (sorted-map)
+        (for [x (:routers w)
+              :when (zero? (:state x))
+              :let [y (router-row raw (:id x))]
+              :when (and y (pos? (:state y)))
+              :let [tag (kw-of router-states (:state y))
+                    t (s/source-find raw (:t x))]]
+          [(:id x) {:tag tag
+                    ;; :cancelled carries the model's cancelled signal (T14, T28); T may have ended before (T21's
+                    ;; close of the root scope's sources)
+                    :outcome (case tag :ended nil :cancelled r/cancelled-code (:state t))
+                    :aliases (if release? 0 (count (:pending x)))}])))
+
+(defn supply-diffs
+  "The engine's supply against the model's due supply: a missing or extra entry, a tag, outcome or alias
+  count that differs."
+  [engine-supply model]
+  (vec (for [x (sort (set/union (set (keys engine-supply)) (set (keys model))))
+             :let [e (get engine-supply x) m (get model x)
+                   e' (when e {:tag (:tag e) :outcome (when (not= :ended (:tag e)) (:outcome e))
+                               :aliases (count (:aliases e))})]
+             :when (not= e' m)]
+         {:table :supply :id x :field (cond (nil? e) :missing (nil? m) :extra :else :entry) :engine e :model m})))
 
 ;; ===========================================================================
 ;; Driver
@@ -978,13 +1072,92 @@
                          (let [d (diff proj (world->proj (proj->world proj)))] (when (seq d) {:commit i :diffs d}))))
                      log))))
 
+(def proj-format
+  "The projection format the oracle compares (verify's `proj-format`), which every recorded log states in its
+  data: a file `{:proj-format :log}`, or a family's world spec `{:log :proj-format ...}`. 2: a realized link's
+  `:sources :state` is its payload ([:ok v] or [:err e]) apart from the next link (`:next`), nil before its
+  realization."
+  2)
+
+(def fixture-dir "The shipped fixtures' directory." "test/spindel/oracle")
+
+(def legacy-format-fixtures
+  "Recorded files without a projection format, kept as recorded: the canonical paths of the shipped fixtures named
+  in test/spindel/oracle/legacy-format.edn (grouped by why they are not re-recorded; spindel.oracle-fields-test
+  checks it names exactly the format-less fixtures). Only these files read without a format, their links
+  normalized (`legacy-links`); any other file without a format is refused, a copy elsewhere under a listed name
+  too."
+  (delay (into #{} (comp cat (map #(.getCanonicalPath (io/file fixture-dir %))))
+               (vals (edn/read-string (slurp (io/file fixture-dir "legacy-format.edn")))))))
+
+(defn- legacy-links
+  "A legacy fixture's link rows in the current encoding. Before format 2 the engine projected an unrealized
+  link's `:state` as 0 (nil interned) and a realized one's as one opaque Nat (its value and next link interned
+  together). An unrealized link's 0 becomes nil. A realized link's payload is derived from the fixture's own
+  engine items: `[:link-realize L tag v next]` (tag 2 an error, else a value; the end's v is nil's 0),
+  `[:append s v next]` and `[:close s tag e]` on the tail the stream projected before. A realized link whose
+  payload the log does not show (realized in its parent before a fork) loses `:state`: unchecked, which
+  legacy-absent.edn lists for its file. `:next` compares as recorded."
+  [entries]
+  (let [link? #(= :link (kw-of source-kinds (:kind %)))]
+    (loop [es entries prev nil paid {} out []]
+      (if-let [{:keys [item accepted proj] :as e} (first es)]
+        (let [[tag & args] item
+              tail (fn [s] (get-in prev [:sources s :tail]))
+              by (fn [x t v] (if x (assoc paid x (if (= 2 t) [:err v] [:ok v])) paid))
+              paid (if-not accepted
+                     paid
+                     (case tag
+                       :link-realize (let [[l t v] args] (by l t v))
+                       :append (let [[s v] args] (by (tail s) 1 v))
+                       :close (let [[s t err] args] (by (tail s) t err))
+                       paid))
+              fix (fn [[id x]]
+                    [id (cond (not (link? x)) x
+                              (vector? (:state x)) x
+                              (zero? (long (:version x)))
+                              (if (= 0 (:state x))
+                                (assoc x :state nil)
+                                (throw (ex-info "an unrealized legacy link with a state" {:link id :row x})))
+                              (contains? paid id) (assoc x :state (paid id))
+                              :else (dissoc x :state))])]
+          (recur (rest es) (or proj prev) paid
+                 (conj out (cond-> e (map? (:sources proj)) (update-in [:proj :sources] #(into (empty %) (map fix) %))))))
+        out))))
+
+(defn- check-format! [name where f]
+  (when-not (= proj-format f)
+    (throw (ex-info (str name ": " (if (nil? f) "a recorded log without a projection format" "an unknown projection format")
+                         (when where (str " (" where ")")))
+                    {:file name :world where :proj-format f}))))
+
+(defn recorded-log
+  "The log in a recorded file's data `x` (`read-log`), from `file` (a path or File): `{:proj-format :log}` gives its
+  log; a family recording (`{:spec {world {:log :proj-format ...}}}`, or `{:samples {name {:spec ...}}}`) is
+  returned whole, each world's spec stating the format. A log with another format, or none, is refused, apart
+  from a journal without one at the canonical path of a `legacy-format-fixtures` fixture (`legacy-links`); a
+  named file that states the format is read as any other. A log carries its file name as `:sample` metadata, which
+  selects the fields `replay` tolerates missing (`legacy-absent-by-sample`)."
+  [file x]
+  (let [f (io/file file)
+        name (.getName f)
+        tag #(vary-meta % assoc :sample name)]
+    (cond
+      (and (map? x) (contains? x :log))
+      (do (check-format! name nil (:proj-format x)) (tag (vec (:log x))))
+      (and (map? x) (or (:spec x) (:samples x)))
+      (do (doseq [[fam spec] (if (:samples x) (map (fn [[k v]] [k (:spec v)]) (:samples x)) [[nil (:spec x)]])
+                  [w {f :proj-format}] spec]
+            (check-format! name (if fam [fam w] w) f))
+          x)
+      (and (vector? x) (contains? @legacy-format-fixtures (.getCanonicalPath f)))
+      (tag (legacy-links x))
+      :else (check-format! name nil nil))))
+
 (defn read-log
-  "A recorded log; a vector log (and a map log's `:log`) carries its file name as `:sample` metadata,
-  which selects the fields `replay` tolerates missing (`legacy-absent-by-sample`)."
+  "A recorded log file (`recorded-log`)."
   [path]
-  (let [x (edn/read-string (slurp path))
-        tag #(if (instance? clojure.lang.IObj %) (vary-meta % assoc :sample (.getName (io/file path))) %)]
-    (cond-> (tag x) (and (map? x) (vector? (:log x))) (update :log tag))))
+  (recorded-log path (edn/read-string (slurp (io/file path)))))
 
 (defn- cells [ds] (set (map (juxt :table :id :field) ds)))
 
@@ -1139,7 +1312,7 @@
 
 (defn replay
   "Replays `log` through the model. Options: :format (default `log-format`), :strict? (no
-  `pending-deviations`), :from (first commit index, default 0: start at
+  `pending-deviations`; with :deviations, only those), :from (first commit index, default 0: start at
   `empty-world`, else re-sync from the projection of commit from - 1), :resync-on-divergence?
   (default false: lockstep, re-sync only after skipped items), :max-diffs (per divergence, 8),
   :checked-step (the pure model step with flags, default `step-checked`), :fail-fast? (stop
@@ -1159,9 +1332,9 @@
   commit: a derived world's `[:inherit z]`, `first-commit-items`), :derived? (the log is of a derived world: with
   :first-items its first gate entry must be T28, without them it must not be; either mismatch is a divergence at
   commit 0, flagged `t28-flag`). Returns the summary map."
-  [log & {:keys [format from resync-on-divergence? max-diffs strict? init family? worlds? unborn? owned? sealed-from first-items derived?
+  [log & {:keys [format from resync-on-divergence? max-diffs strict? deviations init family? worlds? unborn? owned? sealed-from first-items derived?
                  i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
-  (binding [*deviations* (if strict? {} pending-deviations)
+  (binding [*deviations* (if strict? (or deviations {}) pending-deviations)
             *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
         t28-at-0 (t28-first? log)
@@ -1239,7 +1412,8 @@
           (and unborn? (= :release-world (first item))
                (not-any? #(and (:accepted %) (= :resource-fire (first (:item %)))) (take i log)))
           (let [w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
-                ds (if proj (diff proj (world->proj w1)) [])
+                ;; E4's discard runs no obligation (phase :discard): no supply
+                ds (into (if proj (diff proj (world->proj w1)) []) (supply-diffs (:supply entry) {}))
                 div? (or (not= accepted true) (seq ds))]
             (recur (inc i) w1 (or proj prev)
                    (cond-> (keep (update acc :checked inc) w1)
@@ -1260,6 +1434,8 @@
                 [operations issue] (check-operation (:operations acc) w0 world-id item accepted (:adapter-starts entry))
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
+                     ;; a lexical item runs no close obligation in the model
+                     (seq (:supply entry)) (into (supply-diffs (:supply entry) {}))
                      issue (conj {:table :runs :field :cleanup-operation :issue issue})
                      (and exit? (or close-events (:request-events entry) (> (count item) 9))
                           (not (and (vector? prefix)
@@ -1339,6 +1515,10 @@
                 w0 (if s0 (:world s0) w)
                 n0 (:next-id w0)
                 w0 (if (and family? main (nil? allocator-before)) (align w0 main proj) w0)
+                ;; §4.3: the alias identities of the obligations the item runs; refused once released (no live
+                ;; obligation after T21): a supply there is a divergence
+                [w0 ev-refused] (reduce (fn [[w rs] it] (let [o (en/raw w it)] [(:world o) (if (:accepted o) rs (conj rs it))]))
+                                        [w0 []] (when main (supply-ev-items (:supply entry))))
                 s1 (when main
                      (if (and sealed-from (>= i sealed-from) (sys/seal-shut true w0 main))
                        {:world w0 :accepted false}
@@ -1352,8 +1532,20 @@
                 m-acc (if main (:accepted s1) true)
                 issues (refusal-state-issues w0 refusal-state? entry)
                 acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
-                ds (if proj (diff proj (world->proj w1)) [])
-                dq (when (seq ds) (diff (world->proj (resync proj)) (world->proj w1)))
+                ;; the first commit's `inherit` runs a fork's owed obligations: their supply is on its T28 entry
+                sup (when (and main (or (seq (:supply entry)) (some #(zero? (:state %)) (:routers w0))))
+                      (supply-diffs (:supply entry)
+                                    (merge (model-supply w0 (if (:accepted s1) (or (:raw s1) (:world (en/raw w0 main))) w0)
+                                                         (= (ctor-idx :release-world) (first main)))
+                                           (when s2
+                                             (:supply (reduce (fn [{:keys [world supply]} it]
+                                                                (let [raw (:world (en/raw world it))]
+                                                                  {:world (:world (checked-step world it))
+                                                                   :supply (merge supply (model-supply world raw false))}))
+                                                              {:world (:world s1) :supply {}} first-items))))))
+                sup (into (vec sup) (map (fn [it] {:table :supply :id (second it) :field :refused-ev :engine it :model nil})) ev-refused)
+                ds (into (if proj (diff proj (world->proj w1)) []) sup)
+                dq (when (seq ds) (into (diff (world->proj (resync proj)) (world->proj w1)) sup))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))
                 div? (or (not= accepted m-acc) (seq ds) (seq ff) (and s0 (not (:accepted s0))))
                 acc (cond-> (keep (update (update acc (if main :checked :markers) inc)
@@ -1408,7 +1600,7 @@
   commit i of p, `fork-child` of p's world before it); :owner (default p) is the world that owns
   it (completion). Set :refusal-state? on a world's spec to require refused
   await snapshots in its log. Returns {world {:res :init}}."
-  [spec & {:keys [strict? fail-fast? logged-only? checked-step close-events i15?] :or {checked-step step-checked}}]
+  [spec & {:keys [strict? deviations fail-fast? logged-only? checked-step close-events i15?] :or {checked-step step-checked}}]
   (let [ids (into {} (map (fn [[key {:keys [kind from at id engine-id]}]]
                             [key (or engine-id id (case kind :root 1
                                          (:fork :fork-host) (last (:item (nth (:log (spec from)) at)))
@@ -1441,9 +1633,10 @@
                            (:world (fork-effect (cond-> (pw at) allocator-before (skip-to allocator-before))
                                                 (second item)))))
             z (if (= kind :instance) (peek (:item (nth (:log (spec parent)) at))) 0)
-            init (if (= kind :root) base (derive-world base z))
+            ;; an instance is unborn until its activation (layer 2's `inst-world`)
+            init (case kind :root base :instance (derive-world (assoc base :unborn true) z) (derive-world base z))
             world-id (ids k)
-            res (replay log :strict? strict? :world-id world-id :native-resources native-resources :family-births births :family-arms arms
+            res (replay log :strict? strict? :deviations deviations :world-id world-id :native-resources native-resources :family-births births :family-arms arms
                         :first-items (when-not (= kind :root) (first-commit-items base z)) :derived? (not= kind :root)
                         :family? true :init init :worlds? true :format :table :unborn? (= kind :instance)
                         :refusal-state? refusal-state? :i15? i15?

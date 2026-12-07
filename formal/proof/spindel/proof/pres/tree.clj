@@ -200,7 +200,7 @@
    'well-formed-t16-close-scope (name-cascade 'well-formed-t16-close-scope 'w '(List.cons Job (Job.jclose s) (List.nil Job)))
    'well-formed-t15-resource-ack (name-cascade 'well-formed-t15-resource-ack '(ack-raw w z (:owner zr)) '(List.cons Job (Job.jretire (:owner zr)) (List.nil Job)))
    'well-formed-t-slice-exit (name-cascade 'well-formed-t-slice-exit '(run-upd w rid run-fin-pop-end) '(List.cons Job (Job.jretire rid) (List.nil Job)))
-   'well-formed-t21-release-world (name-cascade 'well-formed-t21-release-world '(wind-close w (wind-start w)) '(cancel-jobs (tbl-ids run-id (:runs w))))
+   'well-formed-t21-release-world (name-cascade 'well-formed-t21-release-world '(wind-close w (wind-start (set-winding w true))) '(cancel-jobs (tbl-ids run-id (:runs w))))
    'well-formed-retire-one (name-cascade 'well-formed-retire-one '(retire-pre w r) '(List.cons Job (Job.jretire rid) (List.nil Job)))
    'well-formed-link-demand-raw (name-row-fn 'well-formed-link-demand-raw 'well-formed-source-upd '(link-set-rtask (:next-id w)))
    'well-formed-take-park (name-row-fn 'well-formed-take-park 'well-formed-insert-edge-checked '(take-edge r (:next-id w) x))

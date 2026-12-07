@@ -23,5 +23,5 @@
       (let [log (verify/log world)]
         (assert (= 1 (count (filter #(= :resource-ack (first (:item %))) log))))
         (spit (str "formal/test/spindel/oracle/log-sample-84-" label ".edn")
-              (with-out-str (pp/pprint log)))))
+              (verify/recording-edn log))))
     (finally (doseq [world [grandchild child w]] (core/release-world! world)))))

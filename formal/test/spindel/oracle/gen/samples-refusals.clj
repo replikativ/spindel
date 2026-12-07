@@ -83,7 +83,7 @@
 
 (def dir "formal/test/spindel/oracle/")
 (defn dump! [path l & [compact?]]
-  (spit path (if compact? (str "[" (apply str (map #(str (pr-str %) "\n") l)) "]\n") (with-out-str (clojure.pprint/pprint l))))
+  (spit path (verify/recording-edn l compact?))
   [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn- f [^objects row i] (aget row (int i)))

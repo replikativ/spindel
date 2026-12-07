@@ -11,7 +11,7 @@
 
 (def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
-  (spit path (with-out-str (clojure.pprint/pprint l)))
+  (spit path (verify/recording-edn l))
   [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn- in [w g] (core/with-world w (g)))

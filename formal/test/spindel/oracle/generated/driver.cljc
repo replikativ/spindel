@@ -6,6 +6,8 @@
             [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task task-with track]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.incremental :as inc]
+            [org.replikativ.spindel.pubsub :as ps]
+            [org.replikativ.spindel.seq :as as]
             [org.replikativ.spindel.impl.rows :as row #?@(:clj [:refer [alist acount anth aadd!]])]
             [org.replikativ.spindel.testing.verify :as verify])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.rows :refer [alist acount anth aadd!]]))
@@ -177,7 +179,9 @@
         width (max 1
                    (max-arg #{:all :any} (comp count first))
                    (max-arg #{:signal} #(if (vector? (first %)) (count (first %)) 0))
-                   (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0)))]
+                   (max-arg #{:write} #(if (vector? (second %)) (count (second %)) 0))
+                   ;; a router's worker awaits its source and its control stream
+                   (max-arg #{:pub :router-task :router-comp} (constantly 2)))]
     {:fork-depth (apply max (vals depths))
      :depth (max (max-arg #{:cleanup-task :close-task :vanished-key :reshaped-reads :interrupted
                             :creator-task-cycle :scope-cycle :m2-cycle :fg-task :fg-task-acyclic :fg-chain :fg-chain-cycle} (constantly 1))
@@ -211,14 +215,23 @@
                    (and (not (aget child row/W-UNBORN))
                         (or (some? (aget child row/W-INHERITED-WAITS))
                             (some #(pos? (acount (aget child %))) [row/W-READY row/W-RESUME row/W-START row/W-CLEANUP]))))
-        ev {:runs (count (:runs proj)) :resources (count (:res proj))
+        ;; L12: every inherited source the child changed must be a signal (a router the child inherited with
+        ;; a live worker writes its streams there)
+        fwd (aget child row/W-FWD)
+        changed-other (count (for [[id [_ base]] (aget child row/W-MBASE)
+                                   :let [^objects cx (get fwd id)]
+                                   :when (and cx (not= base (aget cx row/VERSION))
+                                              (not= row/SRC-SIGNAL (aget cx row/X-KIND)))]
+                               id))
+        ev {:runs (count (:runs proj)) :resources (count (:res proj)) :changed-other changed-other
             :admitting (host/kids-count (aget child row/W-ADMITTING)) :queued (boolean queued)
             :sealed (host/flag? (aget child row/W-SEALED)) :mergeable (some? (aget child row/W-MBASE))
             :child-gone (boolean (or (aget child row/W-RELEASED) (aget child row/W-UNBORN)))
             :parent-closed (boolean (or (aget parent row/W-RELEASED) (aget parent row/W-SHUT) (aget parent row/W-CLOSE)
                                         (host/flag? (aget parent row/W-SEALED))))}]
     (assoc ev :expected (and (:sealed ev) (:mergeable ev) (not (:child-gone ev)) (not (:parent-closed ev))
-                             (zero? (:runs ev)) (zero? (:resources ev)) (zero? (:admitting ev)) (not queued)))))
+                             (zero? (:runs ev)) (zero? (:resources ev)) (zero? (:admitting ev)) (not queued)
+                             (zero? changed-other)))))
 
 (defn- execute! [{:keys [worlds handles publications results boundaries trace pub-ops root-of]} w
                  {:keys [id world op args]}]
@@ -472,6 +485,34 @@
       :chain-reader (out (chain-reader (mapv handle a) (mapv #(deref (get-result %)) a)
                                        (handle b) (handle c)))
       :task (let [d (handle a)] (out (task (await d))))
+      ;; §4.3 routers: a `Router` is no handle (it names its router in any world of the family): kept as a
+      ;; result. :pub's, or the box a body's `pub` (a task's, a computation's runs') fills
+      :stream (out (core/stream))
+      :pub (put (ps/pub (core/position (handle a)) :t))
+      :router-task (let [box (volatile! nil)
+                         src (core/position (handle a))
+                         d (handle b)]
+                     (put box)
+                     (out (if c
+                            (task-with {:fork-local? true} (do (vreset! box (ps/pub src :t)) (await d)))
+                            (task (do (vreset! box (ps/pub src :t)) (await d))))))
+      :router-comp (let [seen (volatile! [])
+                         sig (handle a)
+                         src (core/position (handle b))
+                         park (handle c)]
+                     (put seen)
+                     (out (spin (let [_ (iv/get-new (track sig))
+                                      p (ps/pub src :t)]
+                                  (vswap! seen conj p)
+                                  (await park)))))
+      :sub (let [r (get-result a)] (out (ps/sub (if (volatile? r) @r r) b)))
+      :comp-sub (out (ps/sub (nth @(get-result a) b) c))
+      :append (let [[t x] b] (core/append! (handle a) {:t t :x x}))
+      :close-stream (if (some? b)
+                      (core/close! (handle a) (ex-info "generated close" {:value b}))
+                      (core/close! (handle a)))
+      ;; a subscription's elements to its end (the reply's position, read in a task)
+      :topic (let [r (handle a)] (out (task (await (as/into [] (await r))))))
       :cleanup-task
       (let [ack (volatile! nil)
             op (impl/cleanup-operation w (@worlds a) (fn [ok err] (vreset! ack [ok err]) nil))]

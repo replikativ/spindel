@@ -25,8 +25,8 @@
                   and sources `w` created (an inherited row's count is
                   frozen at the cut and not counted)
    :rows-by-kind  registered rows by :scope, :computation, :task, :run,
-                  :source, :edge, :activation and :resource, the root scope
-                  included; absent kinds are omitted
+                  :source, :edge, :activation, :resource and :router, the
+                  root scope included; absent kinds are omitted
    :inherited-rows-by-kind
                   the computations, tasks and sources among them that `w`
                   inherited at its cut (fork = snapshot: kept until T21)
