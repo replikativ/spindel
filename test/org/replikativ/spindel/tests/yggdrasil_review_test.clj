@@ -4,6 +4,7 @@
    executor, never by sleeping."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.tests.ygg-support :as s
              :refer [caught close-world! dh-system done! put! root st val-in with-stores]]
             [org.replikativ.spindel.yggdrasil :as ygg]
@@ -128,7 +129,38 @@
           (deref second-recovery 10000 nil))
         (is (= :completed (:hook-status (deref! first-recovery)))))
       (is (= 2 @calls))
-      (done! w))))
+      (done! w)))
+  (testing "a join whose dispatch failed outright never lets its queued copy clear a later join"
+    ;; the executor queues attempt A and throws, and no fallback thread
+    ;; starts: A is cleared and reported, B joins; the queued copy of A then
+    ;; loses the claim to that failure and never runs
+    (let [queued (atom [])
+          first? (atom true)
+          ex (reify java.util.concurrent.Executor
+               (execute [_ r]
+                 (if (compare-and-set! first? true false)
+                   (do (swap! queued conj r)
+                       (throw (java.util.concurrent.RejectedExecutionException. "queued, then threw")))
+                   (.start (Thread. ^Runnable r)))))
+          submit hs/execute-surely-or!
+          drive! @#'ygg/bounded-drive!
+          owner (atom {})
+          a-ran (atom 0)
+          b-started (promise)
+          b-go (promise)]
+      (with-redefs [hs/execute-surely-or! (fn [_ on-fail f] (submit ex on-fail f))
+                    hs/fresh-thread! (fn [_] (throw (OutOfMemoryError. "unable to create native thread")))]
+        (is (= ::failed (try (drive! owner :k (+ (System/nanoTime) 1000000000) #(swap! a-ran inc))
+                             (catch OutOfMemoryError _ ::failed))))
+        (is (not (contains? @owner :k)) "A's attempt was cleared")
+        (let [b (future (drive! owner :k (+ (System/nanoTime) 10000000000)
+                                #(do (deliver b-started true) @b-go)))]
+          (is (deref b-started 5000 false) "B joined and runs")
+          (doseq [r @queued] (.run ^Runnable r))
+          (is (zero? @a-ran) "the queued copy of A never ran")
+          (is (contains? @owner :k) "B's slot is untouched")
+          (deliver b-go true)
+          (is (nil? (deref b 5000 ::timeout)) "B returns"))))))
 
 (deftest f5-a-failed-cleanup-keeps-what-its-retry-needs
   (with-stores

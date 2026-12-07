@@ -94,7 +94,8 @@
 
 (defprotocol ^:no-doc PMountHost
   (^:no-doc defer! [d f]
-    "Runs `f` later, in a macrotask of its own.")
+    "Runs `f` later, in a macrotask of its own (JVM: on the host executor,
+     or once on a fresh thread if it refuses `f`).")
   (^:no-doc clear-container! [d container]
     "Removes every child of `container`.")
   (^:no-doc dom-prop [d el k]
@@ -105,7 +106,7 @@
 (extend-protocol PMountHost
   #?(:clj Object :cljs default)
   (defer! [_ f]
-    #?(:clj (hs/execute! (hs/executor) f)
+    #?(:clj (hs/execute-surely! (hs/executor) f)
        :cljs (hs/macrotask! f))
     nil)
   (clear-container! [_ container]
