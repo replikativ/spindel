@@ -331,6 +331,37 @@
        (is (= :lineage (try (core/resolve-ref a late) nil (catch Exception e (:reason (ex-data e)))))
            "a parent row created after the fork does not resolve in the child")))))
 
+(deftest every-handle-derived-from-a-pending-creation-is-bound
+  ;; refs and aliases taken while a creation is queued (S5) are bound by its
+  ;; commit, also those derived from an alias: each reaches the row, joins
+  ;; the creation's generation and delivers
+  (let [q (atom clojure.lang.PersistentQueue/EMPTY)
+        ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))
+        pump! #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
+        c (core/world {:inline? false :executor ex})
+        s (core/with-world c (core/signal 0))
+        a (core/resolve-ref c (core/world-ref s))
+        derived [["the alias of a ref of the creation" a]
+                 ["the in-world of the creation" (core/in-world c s)]
+                 ["the in-world of an alias" (core/in-world c a)]
+                 ["the alias of a ref of an alias" (core/resolve-ref c (core/world-ref a))]
+                 ["the in-world of the in-world of an alias" (core/in-world c (core/in-world c a))]]
+        r (core/world-ref a)
+        cell #(.-cell ^org.replikativ.spindel.impl.engine.Handle %)
+        gen #(some-> (aget ^objects (cell %) 3) (#'engine/carrier-gen))]
+    (pump!)
+    (doseq [[what h] derived
+            :let [seen (atom nil)]]
+      (is (= :signal (engine/handle-kind h)) what)
+      (is (some? (gen s)))
+      (is (identical? (gen s) (gen h)) (str what ": the creation's generation"))
+      (core/observe! h (fn [v _] (reset! seen v)))
+      (pump!)
+      (is (= 0 @seen) (str what ": delivers")))
+    (is (some? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref r) 0)) "a ref of an alias")
+    (core/release-world! c)
+    (pump!)))
+
 (deftest atoms-reject-colliding-ids-in-unrelated-families
   (checked
    (let [w (vworld) other (vworld)

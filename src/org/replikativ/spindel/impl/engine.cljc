@@ -4048,11 +4048,30 @@
                                st))]
       (when st (handle-event! (g w rw/W-FAMILY) [:h-refused (.-hid c) st])))))
 
+(defn- publish-refs!
+  "The row reaches the pending refs taken from the handle with cell `cell`
+   while it was unbound (`handle-ref`): each receives it, and the aliases
+   resolved from them meanwhile are returned (weakly) to be bound in turn.
+   Every bound handle publishes, a creation's own and an alias alike, so a
+   ref or alias derived from an alias is bound too."
+  [^objects cell row]
+  (when (:ref-cells (aget cell 2))
+    (let [aliases (volatile! nil)]
+      (lt/locked #(let [m (aget cell 2)]
+                    (doseq [^objects ref-cell (:ref-cells m)]
+                      (aset ref-cell 0 row)
+                      (when (< 1 (alength ref-cell))
+                        (vswap! aliases into (aget ref-cell 1))
+                        (aset ref-cell 1 nil)))
+                    (aset cell 2 (dissoc m :ref-cells))))
+      @aliases)))
+
 (defn- bind-alias!
   "An alias handle resolved from a pending ref (`resolve-ref`) receives the
    row when its creating item commits: the row, its source token in its
    world, and the creation's generation (S5: the counting boundary is the
-   binding; an alias released before it is not counted)."
+   binding; an alias released before it is not counted). The refs and
+   aliases derived from it while it was unbound follow (`publish-refs!`)."
   [h row gen]
   (let [^objects cell (.-cell ^Handle h)
         st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (handle-family h)))]
@@ -4066,7 +4085,9 @@
     (when gen
       (rw/locking-row cell
                       (when (identical? unbound-slot (aget cell 3))
-                        (if-let [c (gen-join! gen)] (aset cell 3 c) nil))))))
+                        (if-let [c (gen-join! gen)] (aset cell 3 c) nil))))
+    (doseq [a (publish-refs! cell row)]
+      (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))))
 
 (defn- bind-handle!
   "The creating item commits, inside it: the top handle `h` and the aliases
@@ -4077,24 +4098,16 @@
   [h row]
   (let [w (anchor-world h)
         ^objects cell (.-cell ^Handle h)
-        aliases (volatile! nil)
         ;; verify mode: the binding's stamp (§4.4), ordered against command
         ;; probes by the cell monitor
         st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (handle-family h)))]
     (when st
       (handle-event! (handle-family h) [:h-bind (intern-handle! (handle-family h) h) st (rw/creator row) (id-of row)]))
-    (when (:ref-cells (aget cell 2))
-      (lt/locked #(let [m (aget cell 2)]
-                    (doseq [^objects ref-cell (:ref-cells m)]
-                      (aset ref-cell 0 row)
-                      (when (< 1 (alength ref-cell))
-                        (vswap! aliases into (aget ref-cell 1))
-                        (aset ref-cell 1 nil)))
-                    (aset cell 2 (dissoc m :ref-cells)))))
-    (attach-watch-token! w cell row)
-    (let [c (new-gen! w row 1)
+    (let [aliases (publish-refs! cell row)
+          _ (attach-watch-token! w cell row)
+          c (new-gen! w row 1)
           gen (carrier-gen c)]
-      (doseq [a @aliases]
+      (doseq [a aliases]
         (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))
       (when-not (rw/locking-row cell
                                 (when (identical? unbound-slot (aget cell 3))
