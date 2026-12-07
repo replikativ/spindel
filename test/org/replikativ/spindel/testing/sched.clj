@@ -65,6 +65,7 @@
    :counts (java.util.HashMap.)         ; label -> yields
    :monitors (volatile! [])             ; JVM monitors no yield may happen under
    :mutexes (java.util.IdentityHashMap.) ; monitor object -> managed mutex
+   :gates (volatile! [])                ; gates created in this run
    :violations (volatile! [])
    :reports (volatile! [])
    :events (volatile! [])               ; event! records, passed to the check as :events
@@ -83,6 +84,15 @@
   "Whether this thread is a managed thread of a live run."
   []
   (when-let [m (current)] (not (aborted? (run-of m)))))
+
+(defn- abandoned?
+  "Whether this thread is a managed thread of an abandoned run."
+  []
+  (when-let [m (current)] (aborted? (run-of m))))
+
+;; Set once an abandoned run leaves a thread alive or a gate or mutex held:
+;; every later run in this JVM is refused (`run-once`).
+(defonce ^:private tainted (atom nil))
 
 (defn- fresh-name [run prefix]
   (let [n (inc (get @(:next-name run) prefix 0))]
@@ -233,6 +243,29 @@
        (take 10)
        vec))
 
+(defn- holds-lock?
+  "Whether this thread holds a gate or managed mutex of `run`."
+  [run]
+  (or (some #(.isHeldByCurrentThread ^ReentrantLock %) @(:gates run))
+      (some #(.isHeldByCurrentThread ^ReentrantLock %) (vals (:mutexes run)))))
+
+(def ^:private abort-grace
+  ;; steps a thread holding a gate or mutex may still take once its run is
+  ;; abandoned
+  64)
+
+(defn- unwind?
+  "Whether a yield point of thread `me` in an abandoned run throws the
+   abort: not before a release; a wait always. A step while `me` holds a
+   gate or mutex is deferred, up to `abort-grace` of them, so it runs on to
+   the cleanup in scope that releases it (as across the ingress fast
+   path's reservation end and queue check); past them it throws."
+  [run me block release?]
+  (and (not release?)
+       (or (some? block)
+           (not (holds-lock? run))
+           (> (long (vswap! (:grace me) inc)) (long abort-grace)))))
+
 (defn yield!
   "A yield point labelled `label` of the calling thread (a no-op on an
    unmanaged thread). `block`: nil, or a fn that is true once this thread
@@ -248,7 +281,7 @@
        (cond
          ;; an abandoned run (ended, timed out or livelocked) unwinds its
          ;; threads at their next acquire or wait yield point
-         (aborted? run) (when-not release? (throw abort-error))
+         (aborted? run) (when (unwind? run me block release?) (throw abort-error))
          ;; never switch inside a registered JVM monitor
          (holding-monitor? run)
          (when (and block (not (block)))
@@ -261,7 +294,7 @@
                                 :where (when (and block (not idle?) (not (block))) (where))})
              (switch! run me)
              (vreset! (:st me) {:status :running :label label})
-             (when (and (aborted? run) (not release?)) (throw abort-error))))))))
+             (when (and (aborted? run) (unwind? run me block release?)) (throw abort-error))))))))
 
 (defn- yield-release!
   "The yield point before a release: never unwinds an abandoned run."
@@ -291,7 +324,9 @@
              ;; an interrupt sent to this thread and recorded by `park!`,
              ;; not yet observed by a managed wait
              :intr (volatile! false)
-             :th (volatile! nil)}
+             :th (volatile! nil)
+             ;; deferred steps once the run is abandoned (`unwind?`)
+             :grace (volatile! 0)}
           th (Thread. ^Runnable
                       (fn []
                         (.set tl (object-array [run t]))
@@ -577,9 +612,13 @@
                                   r (op-cancel0 c)]
                               (when before? (event! [:cancel-before-start :await-op]))
                               r))
-      #'hs/lock (fn [] (if (current) (managed-lock) (lock0)))
+      #'hs/lock (fn [] (if-let [m (current)]
+                         (let [g (managed-lock)] (vswap! (:gates (run-of m)) conj g) g)
+                         (lock0)))
       #'hs/mpsc (fn [] (if (current) (managed-queue) (mpsc0)))
       #'hs/lock! (fn [^ReentrantLock lk]
+                   ;; an abandoned run's thread acquires nothing more
+                   (when (abandoned?) (throw abort-error))
                    (if (and (managed?) (not (.isHeldByCurrentThread lk)))
                      (loop []
                        (yield! :lock! #(not (.isLocked lk)) false)
@@ -588,11 +627,13 @@
                    nil)
       ;; the close monitor and the family ownership lock as managed mutexes
       #'engine/with-close-lock (fn [w f]
+                                 (when (abandoned?) (throw abort-error))
                                  (if (managed?)
                                    (with-mutex (run-of (current)) (aget ^objects w rw/W-LOCK)
                                      [:close-lock :close-unlock] f)
                                    (close-lock0 w f)))
       #'lt/with-ownership (fn [family f]
+                            (when (abandoned?) (throw abort-error))
                             (if (managed?)
                               (with-mutex (run-of (current)) (:ownership-lock family)
                                 [:ownership-lock :ownership-unlock] f)
@@ -684,6 +725,8 @@
   (into {} (for [t @(:threads run) :when (.isAlive ^Thread (:thread t))]
              [(:name t) (mapv str (take 40 (.getStackTrace ^Thread (:thread t))))])))
 
+(declare run-once*)
+
 (defn run-once
   "Runs `scenario` once under `choose`: {:outcome :complete|:deadlock|...,
    :violations [...], :schedule [thread-index ...], :names {index name},
@@ -696,8 +739,29 @@
    A run that makes no step for `stall-ms` is :stuck; one past `max-steps`
    steps is :livelock; one still running when the exploration is stopped
    or its deadline `deadline-ms` passes is :timeout. Each is abandoned:
-   its threads unwind at their next yield point and are joined."
+   its threads unwind at their next acquire or wait yield point and are
+   joined. An abandoned run that leaves a thread alive or a gate or mutex
+   held taints the JVM: every later run is refused as :explorer-tainted,
+   naming the first (`label`)."
   [scenario choose {:keys [labels stall-ms max-steps] :or {stall-ms 10000 max-steps 200000} :as opts}]
+  (if-let [t @tainted]
+    {:outcome :explorer-tainted :violations [[:explorer-tainted t]] :schedule [] :choices [] :names {}
+     :trace [] :reports [] :counts {} :steps 0}
+    (run-once* scenario choose opts)))
+
+(defn- taint!
+  "After `run`'s teardown: a thread still alive, or a gate or mutex still
+   held, taints this JVM (the first such run is named)."
+  [run label outcome]
+  (let [alive (vec (for [t @(:threads run) :when (.isAlive ^Thread (:thread t))] (:name t)))
+        held (count (filter #(.isLocked ^ReentrantLock %) (concat @(:gates run) (vals (:mutexes run)))))]
+    (when (or (seq alive) (pos? held))
+      (let [t {:scenario label :outcome outcome :alive alive :held held}]
+        (compare-and-set! tainted nil t)
+        [[:tainted t]]))))
+
+(defn- run-once*
+  [scenario choose {:keys [labels stall-ms max-steps label] :or {stall-ms 10000 max-steps 200000} :as opts}]
   (let [run (new-run scenario choose labels)
         setup (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false)]
     (vswap! (:monitors run) conj lt-monitor)
@@ -715,7 +779,8 @@
                         :else (recur last-steps since))))
           stuck-stacks (:stacks res)]
       (abort! run)
-      (let [results @(:results run)
+      (let [taint (taint! run label (:outcome res))
+            results @(:results run)
             checked (when (= :complete (:outcome res))
                       (try (seq ((:check scenario (constantly nil))
                                  (let [c @(:ctx run)] (if (map? c) (assoc c :events @(:events run)) c))
@@ -726,7 +791,7 @@
                     [:main-threw i t])
             vs (vec (concat (when (#{:deadlock :setup-deadlock :stuck :livelock :timeout} (:outcome res))
                               [(dissoc res :stacks)])
-                            @(:violations run) threw checked))]
+                            @(:violations run) taint threw checked))]
         (cond-> {:outcome (:outcome res)
                  :violations vs
                  :schedule (mapv :c @(:choices run))

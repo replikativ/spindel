@@ -62,6 +62,13 @@
        (when-let [p (:pct f)] (str "\n  pct " (pr-str p)))
        "\n  trace tail " (pr-str (take-last 30 (:trace-tail f)))))
 
+(declare scenarios)
+
+(defn- scenario-key
+  "The key of scenario `sc` in `scenarios` (it names an aborted run)."
+  [sc]
+  (some (fn [[k v]] (when (identical? v sc) k)) scenarios))
+
 (defn explore
   "DFS up to `bound` preemptions (or deviations, for a scenario with
    `:mode :delay`), then `pct-runs` PCT runs, with a hard deadline.
@@ -70,16 +77,17 @@
    deadline and stop token: a run still going when either fires is
    abandoned; another exploration is unaffected. {:dfs r :pct r :failure f}."
   [sc {:keys [bound pct-runs seed minutes redefs] :or {minutes 10}}]
-  (let [deadline (+ (System/currentTimeMillis) (long (* minutes 60000)))
+  (let [label (scenario-key sc)
+        deadline (+ (System/currentTimeMillis) (long (* minutes 60000)))
         stop (volatile! false)
         work (future
                (sched/with-instrumentation
                  redefs
                  (fn []
-                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline :stop stop})]
+                   (let [d (sched/dfs sc {:bound bound :mode (:mode sc :preemption) :deadline-ms deadline :stop stop :label label})]
                      (if (:failure d)
                        {:dfs d :failure (:failure d)}
-                       (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline :stop stop})]
+                       (let [p (sched/pct sc {:n pct-runs :d 3 :seed seed :deadline-ms deadline :stop stop :label label})]
                          {:dfs d :pct p :failure (:failure p)}))))))]
     (or (deref work (+ (long (* minutes 60000)) 60000) nil)
         ;; this exploration only (it may still wait for the lock): its
@@ -764,13 +772,6 @@
                     (@#'engine/isolated! "after-gate requeue" (.-f ^org.replikativ.spindel.impl.engine.EngineAfter x))
                     :else (@#'engine/isolated! "handoff" #(@#'engine/handoff! x)))))))))
 
-(defn- live-sched-threads
-  "Live managed threads (named sched-*): none once an exploration returns."
-  []
-  (->> (keys (Thread/getAllStackTraces))
-       (filter #(.startsWith (.getName ^Thread %) "sched-"))
-       (mapv #(.getName ^Thread %))))
-
 (defn- explore-with [redefs sc]
   (explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3 :redefs redefs}))
 
@@ -869,8 +870,9 @@
         (dotimes [_ (mod i 7)] (Thread/onSpinWait))
         (abort! run)
         (deref spawner)
-        (is (= [] @(:violations run)) (str "iteration " i))))
-    (is (empty? (live-sched-threads)) (pr-str (live-sched-threads)))))
+        (is (= [] @(:violations run)) (str "iteration " i))
+        ;; the run's own registry: every thread it registered has ended
+        (is (not-any? #(.isAlive ^Thread (:thread %)) @(:threads run)) (str "iteration " i))))))
 
 (deftest abort-performs-releases
   ;; a run abandoned while it holds a gate and a managed mutex still
@@ -890,7 +892,63 @@
     (is (= :livelock (:outcome r)))
     (is (not (.isLocked g)))
     (is (not (.isLocked ^java.util.concurrent.locks.ReentrantLock (.get ^java.util.IdentityHashMap (:mutexes run) o))))
-    (is (empty? (live-sched-threads)) (pr-str (live-sched-threads)))))
+    (is (not-any? #(.isAlive ^Thread (:thread %)) @(:threads run)))
+    (is (= [:livelock] (mapv :outcome (:violations r))) (pr-str (:violations r)))))
+
+(defn- abort-at-submit-leave
+  "Runs an inline `host!` on a world, abandoning the run when the
+   submitting thread stands at :submit-leave! (it holds the gate, its
+   cleanup not yet in scope). The run's result, its gates and whether the
+   JVM was tainted (the taint is cleared again)."
+  []
+  (let [gates (atom nil)
+        choose (fn [run en cur _k]
+                 (when (and cur (= :submit-leave! (:label @(:st cur))))
+                   (reset! gates (:gates run))
+                   (vreset! (:aborted run) true))
+                 (or cur (first en)))
+        r (sched/with-instrumentation
+            (fn []
+              (sched/run-once {:setup (fn [] {:a (world nil)})
+                               :threads [(fn [{:keys [a]}] (engine/host! a (fn [] 1)))
+                                         (fn [_] (dotimes [_ 20] (sched/yield! :other)))]}
+                              choose {:stall-ms 500 :label :abort-at-submit-leave})))
+        tainted @@#'sched/tainted]
+    (reset! @#'sched/tainted nil)
+    {:r r :held (count (filter #(.isLocked ^java.util.concurrent.locks.ReentrantLock %) @@gates)) :tainted tainted}))
+
+(deftest abort-defers-across-ingress-handoff
+  ;; abandoned between the reservation's end and the queue check, the
+  ;; submitting thread runs on to the gate's release: nothing is stranded
+  (let [{:keys [r held tainted]} (abort-at-submit-leave)]
+    (is (some? (:counts r)))
+    (is (= 0 held))
+    (is (nil? tainted) (pr-str tainted))))
+
+(deftest abort-taints-only-when-something-survives
+  (let [quick {:setup (fn [] nil) :threads [(fn [_] (sched/yield! :a) 1)]}]
+    (testing "a livelock that unwinds completely: the next exploration runs"
+      (let [r (sched/run-once {:setup (fn [] nil) :threads [(fn [_] (loop [] (sched/yield! :spin) (recur)))]}
+                              (sched/replay-chooser []) {:max-steps 500 :label :livelock-clean})]
+        (is (= [:livelock] (mapv :outcome (:violations r))))
+        (is (= :complete (:outcome (sched/run-once quick (sched/replay-chooser []) {}))))))
+    (testing "a run that leaves a thread alive: every later one is refused, naming it"
+      (let [latch (java.util.concurrent.CountDownLatch. 1)
+            r (sched/run-once {:setup (fn [] nil)
+                               ;; an unmanaged wait: the thread never yields again
+                               :threads [(fn [_] (.await latch) nil)]}
+                              (sched/replay-chooser []) {:stall-ms 300 :label :stranded})
+            later (sched/run-once quick (sched/replay-chooser []) {})]
+        (try
+          (is (= :stuck (:outcome r)))
+          (is (some #(= :tainted (first %)) (filter vector? (:violations r))) (pr-str (:violations r)))
+          (is (= :explorer-tainted (:outcome later)))
+          (is (= :stranded (:scenario (second (first (:violations later))))) (pr-str (:violations later)))
+          (finally
+            ;; this test only: end the stranded thread and clear the taint
+            (.countDown latch)
+            (reset! @#'sched/tainted nil)))
+        (is (= :complete (:outcome (sched/run-once quick (sched/replay-chooser []) {}))))))))
 
 (deftest injected-defects-are-found
   (testing "run-after! runs the action lane before the engine lane"
@@ -940,9 +998,10 @@
                                                (loop [] (when-not (hs/submit-enter! (aget ^objects w rw/W-SUBMITTING)) (recur)))
                                                (@#'engine/admit-world! w))})
                                      (scenarios :release))))]
-      ;; the livelock alone: the run's threads all unwound and were joined
-      (is (= [:livelock] (mapv #(if (map? %) (:outcome %) (first %)) vs)) (pr-str (map show vs)))
-      (is (empty? (live-sched-threads)) (pr-str (live-sched-threads)))))
+      ;; the livelock alone: the run's own threads all unwound and were
+      ;; joined (else :leaked-threads), its gates and mutexes released
+      ;; (else :tainted)
+      (is (= [:livelock] (mapv #(if (map? %) (:outcome %) (first %)) vs)) (pr-str (map show vs)))))
   (testing "completion callbacks delivered before close observers"
     (let [v (found-with (let [publish0 @#'engine/publish-close-outcome!
                               notify-completion! @#'engine/notify-completion!]
