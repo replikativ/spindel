@@ -782,15 +782,16 @@
                               (:log (spec k))))]
     (doseq [[k {:keys [res]}] fam]
       (is (= [0 0 {}] ((juxt :n-divergences :resyncs :skipped) res)) (str (name k) ": no divergence, no re-sync")))
-    (is (= {:refused-local 2 :cas-stale 1} (get-in fam [:root :res :diagnostics])) "a CAS miss: a diagnostic, no re-sync")
+    (is (= {:refused-local 1 :cas-stale 1} (get-in fam [:root :res :diagnostics])) "a CAS miss: a diagnostic, no re-sync")
     (is (= {:refused-local 1} (get-in fam [:right :res :diagnostics])))
     (is (= [[:deliver :final] [:close :closed] [:append :closed] [:release :over-release] [:deliver :kind]
-            [:refused-local :released-handle] [:refused-local :unbound]]
-           (refused :root)))
+            [:refused-local :released-handle]]
+           (refused :root))
+        "the gate holder's deliver! on a pending deferred was queued behind the creation (§5.0) and committed")
     (is (= [[:refused-local :lineage]] (refused :right)))
     (is (= [[:refused-local :lineage]] (refused :inst)) "a resumed write of a row made after the instance's cut")
     (is (= [[:create-source-top nil] [:refused-local :unbound]] (refused :third)))
-    (is (= [[:refused-local :unbound]] (refused :child)))
+    (is (= [] (refused :child)) "the body's write through the pending alias was refused at the call (§5.0)")
     (is (= :refused (get-in (last (filter #(= :refused-local (first (:item %))) (:log (:third spec)))) [:item 5 1]))
         "the finalizer's write after the refused creation")
     (is (some #(= :h-abort (first %)) handle-events) "a swap whose updater threw answers its probe by an abort")
@@ -807,20 +808,24 @@
                                  [:no-probe #(dissoc % :probe) :stale-without-probe]]]
           (is (= event (:event (mutate f))) (name label)))))))
 
-(deftest an-alias-probed-before-its-own-binding-is-pending
-  ;; :child writes through an alias of a pending ref while root's drainer has bound the creation's handle but
-  ;; not yet the alias: the probe saw an unbound cell, judged by the alias's own binding
+(deftest pending-evidence-is-a-violation
+  ;; §5.0 rule A: :child's body wrote through an alias of a pending ref while root's drainer had bound the
+  ;; creation's handle but not yet the alias. The body was refused :unbound at the call: no probe, no entry.
+  ;; Probe-time :unbound with [creation :pending] evidence is unreachable, so the checker rejects it, even
+  ;; for the very alias and stamp the old engine journaled it at.
   (let [{:keys [spec handle-events]} commands-sample
-        i (first (keep-indexed (fn [i e] (when (= :refused-local (first (:item e))) i)) (:log (:child spec))))
-        [_ _ reason hid s [creation state]] (:item (get-in spec [:child :log i]))
-        bind? #(and (= :h-bind (first %)) (= hid (second %)))
-        bound (fn [h] (some #(when (= [:h-bind h] (take 2 %)) (nth % 2)) handle-events))]
-    (is (= [:unbound :pending] [reason state]))
-    (is (not= hid creation) "probed through an alias")
-    (is (< (bound creation) s (bound hid)) "between its creation's binding and its own")
+        [_ hid creation] (first (filter #(= :h-alias (first %)) handle-events))
+        bound (fn [h] (some #(when (= [:h-bind h] (take 2 %)) (nth % 2)) handle-events))
+        s (inc (bound creation))
+        entry {:item [:refused-local [:write 0 4] :unbound hid s [creation :pending]] :accepted false :reason :unbound}
+        forged (update-in spec [:child :log] (fnil conj []) entry)
+        events (conj (vec handle-events) [:h-probe hid s])]
+    (is (not-any? #(= :h-probe (first %)) (filter #(= hid (second %)) handle-events)) "the alias was never probed")
+    (is (< (bound creation) s (bound hid)) "a stamp between its creation's binding and its own")
     (is (nil? (o/check-handle-evidence spec handle-events)))
-    (is (= :unbound-pending (:event (o/check-handle-evidence spec (map #(if (bind? %) (assoc % 2 (dec s)) %) handle-events))))
-        "the alias bound before the probe")))
+    (is (= :unbound-pending (:event (o/check-handle-evidence forged events))) ":pending evidence")
+    (is (= :unbound-refused (:event (o/check-handle-evidence (assoc-in forged [:child :log (count (:log (:child spec))) :item 5 1] :refused) events)))
+        "nor :refused evidence for a creation never refused")))
 
 (deftest command-handle-evidence-is-checked
   (let [{:keys [spec handle-events]} commands-sample
@@ -836,8 +841,6 @@
         flip? #(and (= :h-release (first %)) (= rhid (second %)))
         committed (idx root #(and (:probe %) (= :write (first (:item %)))))
         [phid ps] (:probe (root committed))
-        unbound (local root :unbound)
-        [_ _ _ _ us] (:item (root unbound))
         lineage (local right :lineage)
         third (vec (:log (:third spec)))
         refused-unbound (local third :unbound)
@@ -858,12 +861,8 @@
       (is (= :binding (event (with :root (update-in root [committed :probe 2 0] inc)))) "a changed creator")
       (is (= :binding (event (with :root (update-in root [committed :probe 2 1] inc)))) "a changed row"))
     (testing "forged :unbound evidence"
-      (is (= :unbound-creation (event (with :root (assoc-in root [unbound :item 5 0] unused)))) "an unknown creation")
-      (is (= :unbound-pending (event spec (map #(if (and (= :h-bind (first %)) (= (first (nth (:item (root unbound)) 5)) (second %)))
-                                                  (assoc % 2 (dec us)) %)
-                                               handle-events)))
-          "bound before the refusal")
-      (is (= :unbound-refused (event (with :root (assoc-in root [unbound :item 5 1] :refused)))) "a forged refused creation")
+      (is (= :unbound-creation (event (with :third (assoc-in third [refused-unbound :item 5 0] unused)))) "an unknown creation")
+      (is (= :unbound-refused (event spec (remove #(= :h-refused (first %)) handle-events))) "a creation never refused")
       (is (= :unbound-pending (event (with :third (assoc-in third [refused-unbound :item 5 1] :pending))))
           "a refused creation relabeled :pending")
       (is (= :unbound-refused (event spec (map #(if (= :h-refused (first %)) (assoc % 2 (inc (nth (:item (third refused-unbound)) 4))) %)

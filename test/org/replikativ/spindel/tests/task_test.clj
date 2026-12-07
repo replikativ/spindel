@@ -98,11 +98,13 @@
     (try
       (core/with-world fork
         (let [local-alias (core/in-world fork inherited)
-              result (task [(core/owned-task? foreign-task)
+              ;; §5.0: another family's handle is refused :lineage
+              result (task [(try (core/owned-task? foreign-task)
+                                 (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))
                             (core/owned-task? inherited)
                             (core/owned-task? local-alias)
                             (core/owned-task? (task :local))])]
-          (is (= [false false false true] (core/value result 5000 ::timeout)))))
+          (is (= [:lineage false false true] (core/value result 5000 ::timeout)))))
       (finally
         (doseq [w [fork parent foreign]]
           (core/release-world! w)

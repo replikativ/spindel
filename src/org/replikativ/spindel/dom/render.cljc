@@ -1021,14 +1021,22 @@
     (not (engine/in-run?)) (engine/with-world w (engine/handle-kind h))
     (identical? (engine/current-world) w) (engine/handle-kind h)))
 
+(defn- in-frame?
+  "Whether the thread running a registration is `render!`'s caller, still
+   in the call that marked `frame`."
+  [frame]
+  #?(:clj (identical? @frame (Thread/currentThread)) :cljs (true? @frame)))
+
 (defn- register-root!
   "The mount's registration, a host item of `w`: the one point where the
    observation's edge is installed or its refusal handled. Observes alias
    `a` and keeps the withdrawal unless the mount already withdrew (then it
    is used at once). A registration `w` refuses (a stream root, a released
    row, a released or sealed world) stops the mount, which drops the
-   alias."
-  [m w a]
+   alias. A release refusal while `render!`'s caller is still in the call
+   (`frame`: the registration ran in its own turn) is left in `frame` for
+   that caller (§5.0, the calling-frame rule)."
+  [m w a frame]
   (when-not (:unobserved? @m)
     (try
       (when (= :stream (engine/handle-kind a)) (throw (stream-refusal)))
@@ -1038,8 +1046,10 @@
             [old _] (swap-vals! m #(if (:unobserved? %) % (assoc % :unobserve u)))]
         (when (:unobserved? old) (u)))
       (catch #?(:clj Throwable :cljs :default) t
-        (when-not (revoked? t) (log/error :render/observe-refused {:error t}))
-        (claim-obligation! m :stop nil)))))
+        (let [caller? (and (released? t) (in-frame? frame))]
+          (when-not (or caller? (revoked? t)) (log/error :render/observe-refused {:error t}))
+          (claim-obligation! m :stop nil)
+          (when caller? (vreset! frame t)))))))
 
 (defn render!
   "Renders root handle `h` (a computation or source whose value is a vnode)
@@ -1052,7 +1062,9 @@
    (the world's release or seal). The observation is registered by a host
    item of the render world (at once when the world runs it at once); a
    registration the world refuses (a released row, a released or sealed
-   world) stops the mount. A stream root is refused with
+   world) stops the mount, except a release refused while this call itself
+   runs the registration, which is thrown to the caller
+   (:org.replikativ.spindel.core/released). A stream root is refused with
    :org.replikativ.spindel.core/invalid: before anything is mounted when
    its kind is known, at registration (stopping the mount) for an alias of a
    pending reference. The mount reaches its world only until the world
@@ -1071,6 +1083,9 @@
    (let [{w-opt :world} (engine/options :render! #{:world} opts)
          w (or w-opt (engine/current-world)
                (throw (ex-info "render!: no world (use sp/with-world or pass :world)" {})))
+         ;; §5.0: the root against the requested world, and that world's
+         ;; admission for an observation, before anything is allocated
+         _ (engine/admit-observation! :render! w h)
          _ (when (= :stream (known-kind w h)) (throw (stream-refusal)))
          a (engine/in-world w h)
          m (atom {:anchor (aget ^objects w rw/W-ANCHOR)
@@ -1085,9 +1100,15 @@
      (swap! m assoc :discharge (mount-discharge discharge m))
      ;; a caller processing another world registers in `w`'s own host lane:
      ;; a host operation inside that world's run would act on that world
-     (if (and pw (not (identical? pw w)))
-       (engine/send-world! w #(register-root! m w a))
-       (engine/host! w #(register-root! m w a)))
+     (let [frame (volatile! #?(:clj (Thread/currentThread) :cljs true))]
+       (try
+         (if (and pw (not (identical? pw w)))
+           (engine/send-world! w #(register-root! m w a frame))
+           (engine/host! w #(register-root! m w a frame)))
+         (finally
+           (when (in-frame? frame) (vreset! frame nil))))
+       ;; a release refusal the registration left while this call ran it
+       (when-let [e @frame] (throw e)))
      (->Mount m))))
 
 #?(:clj

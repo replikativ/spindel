@@ -89,39 +89,20 @@
      :cljs (let [c (some-> x .-constructor)]
              (and (some? c) (= "cljs.core.async.impl.channels/ManyToManyChannel" (.-cljs$lang$ctorStr c))))))
 
-(defn- pending-wrapper
-  "A position reading the alias `x` of a pending reference, refusing its
-   row at the first read unless it is a link."
-  [x]
-  (aseq [p x]
-        (let [k (engine/handle-kind p)]
-          (if (and k (not= :link k)) (refuse-kind k) (await p)))))
-
 (defn ^:no-doc seq-source
   "The position a sequence function reads for argument `x` (see the
    namespace doc): checked once, at construction, by a handle's kind and
    lineage, which never change once its row is bound; the read checks
-   that its row is live. A
-   handle whose creation is still queued is admitted by the kind that
-   creation records; an alias of a pending reference (kind unknown) is
-   checked by the first read of a wrapper position."
+   that its row is live. A handle whose creation is still queued is
+   admitted by the kind that creation records. Unchecked: a public entry
+   checks its user operands first (`user-sources`, §5.0), so an alias of a
+   pending reference (kind unknown) never reaches it."
   [x]
   (cond
     (engine/handle? x)
     (let [kind (engine/handle-kind x)]
       (case kind
         :link x
-        ;; an alias of a pending reference: checked at its first read, by
-        ;; a wrapper created in the slice's world inside a body, else in the
-        ;; world the handle is addressed in. A body captures its thread's
-        ;; binding frame, so it must not bind *world* (engine-memory.md).
-        nil (if (engine/in-run?)
-              (pending-wrapper x)
-              ;; the home read again: completed since `handle-kind` read it, it
-              ;; is the release error, as for a handle already let go (H2)
-              (binding [engine/*world* (or (engine/current-world) (engine/anchor-world x)
-                                           (throw (engine/released-ex)))]
-                (pending-wrapper x)))
         (refuse-kind kind)))
     (nil? x) (engine/ended-link)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
@@ -151,6 +132,20 @@
 ;; values). The sequence driver keeps the states in its own (value) state,
 ;; so forks, restarts and adoption copy them; host consumers of a Stage keep
 ;; them in volatiles, as any clojure.core transducer does.
+
+(defn- user-sources
+  "§5.0: a sequence function's user operands at its public entry. Every
+   handle among `srcs` is checked, and waited for while pending, before any
+   is converted (`engine/preflight-operands!`); a handle that is not a
+   position then gets the kind refusal, still before any conversion; then
+   each is converted (`seq-source`). A collection given as one source is
+   data: its elements are not checked."
+  [op srcs]
+  (let [kinds (engine/preflight-operands! op srcs)]
+    (doseq [k kinds] (when (and k (not= :link k)) (refuse-kind k)))
+    (mapv seq-source srcs)))
+
+(defn- user-source [op src] (nth (user-sources op [src]) 0))
 
 (defn- unsafe-xf [x]
   (throw (engine/unsafe-transducer-ex (str "not a spindel transducer: a " (type-name x) "; build transducers from sp/map, sp/filter, "
@@ -273,16 +268,16 @@
    in that order ends or fails the result. `(map f)`: the Stage."
   ([f] (stage :map f))
   ([f src]
-   (aseq [p (seq-source src)] (when-let [[v nx] (await p)] [(f v) nx])))
+   (aseq [p (user-source :map src)] (when-let [[v nx] (await p)] [(f v) nx])))
   ([f a b]
-   (aseq [ps (engine/operands [(seq-source a) (seq-source b)])]
+   (aseq [ps (engine/operands (user-sources :map [a b]))]
          (let [ps (args ps)]
            (when-let [[va na] (await (nth ps 0))]
              (when-let [[vb nb] (await (nth ps 1))]
                [(f va vb) [na nb]])))))
   ([f src src2 & srcs]
    (let [n (+ 2 (count srcs))]
-     (aseq [ps (engine/operands (mapv seq-source (list* src src2 srcs)))]
+     (aseq [ps (engine/operands (user-sources :map (list* src src2 srcs)))]
            (loop [ps (args ps) i 0 vs [] nxs []]
              (if (< i n)
                (when-let [[v nx] (await (nth ps i))]
@@ -293,7 +288,7 @@
   "The elements for which `(pred v)` is truthy. `(filter pred)`: the Stage."
   ([pred] (stage :filter pred))
   ([pred src]
-   (aseq [p (seq-source src)]
+   (aseq [p (user-source :filter src)]
          (loop [p p]
            (when-let [[v nx] (await p)]
              (if (pred v) [v nx] (recur nx)))))))
@@ -302,7 +297,7 @@
   "The non-nil values of `(f v)`. `(keep f)`: the Stage."
   ([f] (stage :keep f))
   ([f src]
-   (aseq [p (seq-source src)]
+   (aseq [p (user-source :keep src)]
          (loop [p p]
            (when-let [[v nx] (await p)]
              (let [x (f v)] (if (some? x) [x nx] (recur nx))))))))
@@ -319,7 +314,7 @@
   "The concatenation of the collections `(f a b …)` over the elements of
    the sources in lockstep (see `map`). `(mapcat f)`: the Stage."
   ([f] (stage :mapcat f))
-  ([f src] (concat-1 f src))
+  ([f src] (concat-1 f (user-source :mapcat src)))
   ([f src & srcs] (concat-1 identity (apply map f src srcs))))
 
 (defn ^:no-doc take
@@ -327,7 +322,7 @@
    Stage, which stops on its `n`th input (on its first for 0)."
   ([n] (stage :take n))
   ([n src]
-   (aseq [st (engine/operands [n (seq-source src)])]
+   (aseq [st (engine/operands [n (user-source :take src)])]
          (let [[n p] (args st)]
            (when (pos? n)
              (when-let [[v nx] (await p)] [v [(dec n) nx]]))))))
@@ -336,7 +331,7 @@
   "All but the first `n` elements. `(drop n)`: the Stage."
   ([n] (stage :drop n))
   ([n src]
-   (aseq [st (engine/operands [n (seq-source src)])]
+   (aseq [st (engine/operands [n (user-source :drop src)])]
          (loop [n (nth (args st) 0) p (nth (args st) 1)]
            (when-let [[v nx] (await p)]
              (if (pos? n) (recur (dec n) nx) [v [0 nx]]))))))
@@ -346,7 +341,7 @@
    `(take-while pred)`: the Stage."
   ([pred] (stage :take-while pred))
   ([pred src]
-   (aseq [p (seq-source src)]
+   (aseq [p (user-source :take-while src)]
          (when-let [[v nx] (await p)]
            (when (pred v) [v nx])))))
 
@@ -365,7 +360,7 @@
   ([n] (stage :partition-all (positive-size! :partition-all :partition-size n)))
   ([n src]
    (positive-size! :partition-all :partition-size n)
-   (aseq [p (seq-source src)]
+   (aseq [p (user-source :partition-all src)]
          (when p
            (loop [p p acc []]
              (if (= n (count acc))
@@ -378,7 +373,7 @@
   "The elements that differ from their predecessor. `(dedupe)`: the Stage."
   ([] (stage :dedupe))
   ([src]
-   (aseq [st (engine/operands [none (seq-source src)])]
+   (aseq [st (engine/operands [none (user-source :dedupe src)])]
          (let [[prev p] (args st)]
            (loop [p p]
              (when-let [[v nx] (await p)]
@@ -390,7 +385,7 @@
    then `(f acc v)` per element. An empty `src` without `init` gives `(f)`. A
    `reduced` accumulator is the last element, unwrapped."
   ([f src]
-   (aseq [st (engine/operands [:first nil (seq-source src)])]
+   (aseq [st (engine/operands [:first nil (user-source :reductions src)])]
          (case (nth (args st) 0)
            :first (if-let [[v nx] (await (nth (args st) 2))]
                     (if (reduced? v) [@v [:done]] [v [:step v nx]])
@@ -400,7 +395,7 @@
                      (if (reduced? acc) [@acc [:done]] [acc [:step acc nx]])))
            :done nil)))
   ([f init src]
-   (aseq [st (engine/operands [:init init (seq-source src)])]
+   (aseq [st (engine/operands [:init init (user-source :reductions src)])]
          (case (nth (args st) 0)
            :init (let [[_ acc p] (args st)]
                    (if (reduced? acc) [@acc [:done]] [acc [:step acc p]]))
@@ -412,7 +407,7 @@
 (defn ^:no-doc concat
   "The elements of each source in turn."
   [& srcs]
-  (aseq [ps (engine/operands (cc/into [] (cc/map seq-source) srcs))]
+  (aseq [ps (engine/operands (user-sources :concat srcs))]
         ;; a list: a tail's state must not share the head's vector
         (loop [ps (if (engine/operands? ps) (seq (apply list (engine/operands-vec ps))) ps)]
           (when ps
@@ -433,7 +428,7 @@
   "The elements of all sources in the order they become ready (by
    readiness, `await-any`); ends when every source has ended."
   [& srcs]
-  (aseq [ps (engine/operands (cc/into [] (map-indexed (fn [i src] (tagged i (seq-source src)))) srcs))]
+  (aseq [ps (engine/operands (cc/into [] (map-indexed tagged) (user-sources :merge srcs)))]
         (loop [ps (args ps)]
           (let [live (vec (keep-indexed (fn [i p] (when p i)) ps))]
             (when (seq live)
@@ -448,7 +443,7 @@
    one, for readers that only need the current state). A failed position is
    left for the next read."
   [src]
-  (aseq [p (seq-source src)]
+  (aseq [p (user-source :latest src)]
         (when p
           (when-let [[v nx] (await p)]
             (loop [v v nx nx]
@@ -477,7 +472,7 @@
    next read."
   [n src]
   (let [n (positive-size! :take-latest :window n)]
-    (aseq [p (seq-source src)]
+    (aseq [p (user-source :take-latest src)]
           (when p
             (when-let [[v nx] (await p)]
               (loop [ring [[v] 0] nx nx]
@@ -493,7 +488,7 @@
    `reduce`: from `init`, or from the first element (`(f)` when there is
    none); a `reduced` accumulator ends it, unwrapped."
   ([f src]
-   (let [src (seq-source src)]
+   (let [src (user-source :reduce src)]
      (spin (if-let [[v nx] (await src)]
              (loop [acc v p nx]
                (if-let [[v nx] (await p)]
@@ -501,7 +496,7 @@
                  acc))
              (f)))))
   ([f init src]
-   (let [src (seq-source src)]
+   (let [src (user-source :reduce src)]
      (spin (loop [acc init p src]
              (if-let [[v nx] (await p)]
                (let [acc (f acc v)] (if (reduced? acc) @acc (recur acc nx)))
@@ -570,11 +565,21 @@
    image), or of its elements transformed by the Stage `xf` (`sp/map`,
    `sp/filter`, … with one argument, composed with `sp/comp`), one element
    per read: an expansion is consumed lazily, one item at a time."
-  ([src] (seq-source src))
+  ([src]
+   ;; §5.0: admitted before its kind is read (a refused creation is
+   ;; released, a body on a pending alias :unbound); an alias of a pending
+   ;; reference (kind unknown) is waited for in the world selected, else
+   ;; its home, then taken by its actual kind; a position, also a queued
+   ;; one, is itself
+   (when (engine/handle? src)
+     (engine/admit-sequence-operand! (or (engine/current-world) (engine/anchor-world src)
+                                         (throw (engine/released-ex)))
+                                     src))
+   (seq-source src))
   ([xf src]
    (let [ops (stage-ops xf)]
      ;; the head's state is the source position, each tail's a driver state
-     (aseq [st (seq-source src)]
+     (aseq [st (user-source :sequence src)]
            (loop [st (if (engine/handle? st) (staged ops st nil) st)]
              (let [r (drive ops nil st)]
                (case (nth r 0)
@@ -590,7 +595,7 @@
    called inside the fold after admission."
   [xf f seed? init src]
   (let [ops (stage-ops xf)
-        p0 (seq-source src)]
+        p0 (user-source :transduce src)]
     (spin (loop [st (staged ops p0 (if seed? init (f)))]
             (let [r (drive ops f st)]
               (case (nth r 0)
@@ -611,7 +616,7 @@
   "A computation of `to` with every element of `src` added (`conj`), or
    every element transformed by the Stage `xf`."
   ([to src]
-   (let [src (seq-source src)]
+   (let [src (user-source :into src)]
      (spin (loop [acc to p src]          ; persistent: a re-entered run resumes with it
              (if-let [[v nx] (await p)]
                (recur (conj acc v) nx)

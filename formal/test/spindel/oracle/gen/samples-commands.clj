@@ -10,7 +10,8 @@
 ;;   deliver! queued, then release! of its handle        refused-local :released-handle
 ;;   write! whose handle is released just after the probe's snapshot (forced inside the item): committed, its
 ;;     probe stamp below the flip's
-;;   deliver! on a handle whose creation is still queued, run by the gate holder: refused-local :unbound :pending
+;;   deliver! on a deferred whose creation is still queued, by the gate holder: queued behind the creation
+;;     (§5.0, nothing on an unbound handle runs inline), committed after it
 ;;   swap! whose updater throws after the probe accepted: no commit, no refusal, `[:h-abort hid s]`
 ;;   compare-and-set! that misses: no change, the diagnostic `[:cas-stale s v]` with its probe (§2.5)
 ;;   a task parks at a savepoint; a signal `late` is created after; the instance resumes the task, which
@@ -22,7 +23,10 @@
 ;;   sleeping task's finalizer (cancelled by T21) then writes that handle: refused-local :unbound :refused.
 ;; In :child = (fork! root): root resolves an alias of a queued signal's pending ref; its drainer binds the
 ;;   creation's handle, then pauses before binding the alias while a child task writes through the alias:
-;;   refused-local :unbound :pending, the creation bound before the probe, the alias after it.
+;;   the alias is pending (§5.0 rule A: its own cell is unbound, its creation not refused), so the body is
+;;   refused ::invalid :unbound at the call, nothing journaled. Probe-time :unbound with :pending evidence is
+;;   unreachable by design (bodies refuse at the call, gate holders append, free callers queue); :third is
+;;   the one legal probe-time :unbound witness.
 ;;
 ;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id}} :handle-events [...]}.
 ;; From the worktree root (one -Xmx1g JVM):
@@ -84,9 +88,10 @@
           #(swap! out assoc :after-snapshot (core/write! keep-s 1))))
       (let [lk (rw/g r rw/W-LOCK)]
         (hs/lock! lk)
-        (try (let [h (deref (future (core/signal r 0)))]
+        (try (let [h (deref (future (core/deferred r)))]
                (assert (= 1 (queued r)))
-               (swap! out assoc :unbound (core/deliver! h 1)))
+               (swap! out assoc :queued-unbound (core/deliver! h 1))
+               (assert (= 2 (queued r))))
              (finally (hs/unlock! lk)))
         (#'impl/process! r))
       (swap! out assoc :lineage (core/value (core/with-world right (task (core/write! sl 1))) 2000 ::timeout))
@@ -122,18 +127,22 @@
             go (core/deferred child)
             abox (atom nil)
             done (promise)
-            _ (core/with-world child (task (do (await go) (deliver done (core/write! @abox 1)))))
+            _ (core/with-world child (task (do (await go) (deliver done (try (core/write! @abox 1) :written
+                                                                             (catch clojure.lang.ExceptionInfo e
+                                                                               (:reason (ex-data e))))))))
             orig @#'impl/bind-alias!
             armed (atom true)]
-        (with-redefs-fn {#'impl/bind-alias! (fn [h row gen]
+        (with-redefs-fn {#'impl/bind-alias! (fn [h row gen w]
                                               (when (and @armed (identical? h @abox))
                                                 (reset! armed false)
                                                 @(future (core/deliver! go true))
                                                 (deref done 2000 nil))
-                                              (orig h row gen))}
+                                              (orig h row gen w))}
           #(held r 1 (fn [] (reset! abox (core/resolve-ref r (core/world-ref (deref (future (core/signal r 0))))))
                        [])))
-        (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout)))
+        (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout))
+        (assert (= :unbound (:pending-alias @out)) (str "the body's write is refused at the call: " (:pending-alias @out)))
+        (assert (not-any? #(= :refused-local (first (:item %))) (verify/log child)) "nothing journaled"))
       (core/value (core/signal 0) 200 nil)
       (Thread/sleep 100)
       (let [rl (verify/log r)

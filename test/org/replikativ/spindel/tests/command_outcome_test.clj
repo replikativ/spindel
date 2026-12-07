@@ -211,17 +211,15 @@
       (is (nil? r))
       (is (= [[false :kind]] (map (juxt first second) (entries w :deliver))))
       (core/release-world! w)))
-  (testing "still unbound at the decision (a held-gate command runs first): :unbound"
+  (testing "still unbound under the gate: queued behind the creation (§5.0), decided there: :kind"
     (let [w (vworld)]
       (let [h (with-held-gate [w :turn]
                 (let [h (deref (future (core/signal w 0)))]
                   (is (= 1 (queued w)))
-                  (is (false? (core/deliver! h 1)) "the held-gate call decides inline: false")
+                  (is (nil? (core/deliver! h 1)) "the held-gate call does not run inline: queued, nil")
+                  (is (= 2 (queued w)) "behind the creation")
                   h))]
-        (let [[[accepted reason [_ _ _ _ _ [creation state]]]] (entries w :deliver)]
-          (is (= [false :unbound :pending] [accepted reason state]))
-          (is (some #(and (= :h-bind (first %)) (= creation (second %))) (verify/handle-events w))
-              "the creation bound it afterwards"))
+        (is (= [[false :kind]] (map (juxt first second) (entries w :deliver))) "decided on the bound row")
         (is (= [::core/invalid :deliver] (refusal-of #(core/deliver! h 1))) "bound now: refused at the call"))
       (core/release-world! w))))
 
@@ -368,11 +366,11 @@
         (is (= [[false :sealed]] (map #(vec (take 2 %)) (entries w :write))) "journaled once, not thrown")
         (is (= 0 (core/value s2)))
         (core/release-world! w)))
-    (testing "decided inline while unbound: :unbound with its evidence"
-      (let [r (with-held-gate [w :turn]
-                (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
-                  (is (= 1 (queued w)))
-                  (try (reset! h 1) :returned (catch clojure.lang.ExceptionInfo e (ex-data e)))))]
-        (is (= [::core/invalid :unbound :write] ((juxt :type :reason :op) r)))
-        (is (vector? (:evidence r)) "verify mode: the probe's evidence")))
+    (testing "unbound under the gate: queued behind the creation (§5.0), reset! returns the value"
+      (let [[h r] (with-held-gate [w :turn]
+                    (let [h (deref (future (core/signal w 0)) 2000 ::timeout)]
+                      (is (= 1 (queued w)))
+                      [h (try (reset! h 1) (catch clojure.lang.ExceptionInfo e (ex-data e)))]))]
+        (is (= 1 r))
+        (is (= 1 (core/value h)) "committed after the creation")))
     (core/release-world! w)))

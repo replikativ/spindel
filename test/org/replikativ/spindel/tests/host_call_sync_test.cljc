@@ -2,7 +2,8 @@
   "§2.4 of the 0.2 API cut (CLJS): a synchronous `host-call!` either answers
    or never runs `f`; its tags carry nil and false, returned or thrown. §4.4
    on CLJS: a queued command returns nil and commits later; a handle pending
-   at admission is refused :kind or :unbound in its item."
+   at admission is refused :kind in its item, and a command on it from inside
+   the gate is queued behind its creation (§5.0)."
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
             [org.replikativ.spindel.core :as core :refer [task]]
@@ -96,15 +97,18 @@
                   pending (atom nil)]
               (is (nil? (core/deliver! d 1)) "queued: nil")
               (is (nil? (core/deliver! h 1)) "a pending handle: admitted, decided in the item")
-              ;; a wrapper queued ahead of a creation decides inline, before it
-              (core/send-world! w (fn [] (reset! out (core/deliver! @pending 1))))
+              ;; a wrapper queued ahead of a creation: its command on the
+              ;; still unbound handle is queued behind the creation (§5.0)
+              (core/send-world! w (fn [] (reset! out [(core/deliver! @pending 1)])))
               (reset! pending (core/deferred w))
               (later (fn []
-                       (is (false? @out) "still unbound at the decision")
-                       (is (= [:kind :unbound] (vec (refusals w :deliver))))
-                       (core/value-async d (fn [v _]
-                                             (is (= 1 v) "committed later")
-                                             (finish w done)))))))))
+                       (is (= [nil] @out) "queued, not decided inline")
+                       (is (= [:kind] (vec (refusals w :deliver))))
+                       (core/value-async @pending (fn [v _]
+                                                    (is (= 1 v) "delivered after its creation")
+                                                    (core/value-async d (fn [v _]
+                                                                          (is (= 1 v) "committed later")
+                                                                          (finish w done)))))))))))
 
 #?(:cljs
    (deftest iatom-interop-on-cljs

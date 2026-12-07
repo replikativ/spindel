@@ -789,11 +789,7 @@
       :edges {},
       :cleanup {}},
      :probe [9 21 [1 7]]}
-    {:item
-     [:refused-local [:deliver 0 4] :unbound 13 23 [13 :pending]],
-     :accepted false,
-     :reason :unbound}
-    {:item [:create-source-top 2 :signal 3 14],
+    {:item [:create-source-top 2 :deferred 0 14],
      :accepted true,
      :proj
      {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -862,8 +858,8 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
+        :kind :deferred,
+        :state 0,
         :version 0,
         :open true,
         :handles 1}},
@@ -879,6 +875,93 @@
       :acts {},
       :edges {},
       :cleanup {}}}
+    {:item [:deliver 14 4],
+     :accepted true,
+     :proj
+     {:scopes {2 {:parent nil, :kind :root, :open true}},
+      :pins {},
+      :next-id 15,
+      :sources
+      {3
+       {:owner 2,
+        :kind :deferred,
+        :state 4,
+        :version 1,
+        :open true,
+        :handles 1},
+       4
+       {:owner 2,
+        :kind :stream,
+        :state nil,
+        :version 0,
+        :open false,
+        :handles 1,
+        :tail 5},
+       5
+       {:open true,
+        :state 0,
+        :next nil,
+        :kind :link,
+        :handles 1,
+        :version 1,
+        :pull false,
+        :owner 2,
+        :rtask nil},
+       6
+       {:owner 2,
+        :kind :semaphore,
+        :state 1,
+        :version 0,
+        :open true,
+        :handles 1},
+       7
+       {:owner 2,
+        :kind :signal,
+        :state 4,
+        :version 1,
+        :open true,
+        :handles 1},
+       8
+       {:owner 2,
+        :kind :deferred,
+        :state 0,
+        :version 0,
+        :open true,
+        :handles 1},
+       9
+       {:owner 2,
+        :kind :signal,
+        :state 3,
+        :version 0,
+        :open true,
+        :handles 1},
+       13
+       {:owner 2,
+        :kind :signal,
+        :state 3,
+        :version 0,
+        :open true,
+        :handles 1},
+       14
+       {:owner 2,
+        :kind :deferred,
+        :state 4,
+        :version 1,
+        :open true,
+        :handles 1}},
+      :pending-activation nil,
+      :tasks {},
+      :armed-pubs #{},
+      :close-failures [],
+      :comps {},
+      :released false,
+      :forks {},
+      :res {},
+      :runs {},
+      :acts {},
+      :edges {},
+      :cleanup {}},
+     :probe [13 24 [1 14]]}
     {:item [:cas-stale 9 0], :probe [10 28 [1 9]]}
     {:item [:spawn-top 2 9 19 [10]],
      :accepted true,
@@ -951,9 +1034,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1}},
       :pending-activation nil,
@@ -1059,9 +1142,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1}},
       :pending-activation nil,
@@ -1167,9 +1250,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1}},
       :pending-activation nil,
@@ -1292,9 +1375,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1},
        26
@@ -1424,9 +1507,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1},
        26
@@ -1563,9 +1646,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1},
        26
@@ -1702,9 +1785,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1},
        26
@@ -1841,9 +1924,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1},
        26
@@ -1987,9 +2070,9 @@
         :handles 1},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 1},
        26
@@ -2590,9 +2673,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0}},
       :pending-activation nil,
@@ -2698,9 +2781,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0}},
       :pending-activation nil,
@@ -2806,9 +2889,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0}},
       :pending-activation nil,
@@ -2916,9 +2999,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0}},
       :pending-activation nil,
@@ -3009,9 +3092,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0}},
       :pending-activation nil,
@@ -3111,9 +3194,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -3271,9 +3354,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -3414,9 +3497,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -3557,9 +3640,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -3700,9 +3783,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -3843,9 +3926,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -4003,9 +4086,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -4162,9 +4245,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -4554,9 +4637,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -4700,9 +4783,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -4829,9 +4912,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -4958,9 +5041,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5085,9 +5168,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5201,9 +5284,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5337,9 +5420,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5473,9 +5556,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5626,9 +5709,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5763,9 +5846,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5828,9 +5911,6 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:refused-local [:write 0 4] :unbound 24 41 [23 :pending]],
-     :accepted false,
-     :reason :unbound}
     {:item [:complete 40 1 24 0 :none],
      :accepted true,
      :proj
@@ -5900,9 +5980,9 @@
         :handles 0},
        14
        {:owner 2,
-        :kind :signal,
-        :state 3,
-        :version 0,
+        :kind :deferred,
+        :state 4,
+        :version 1,
         :open true,
         :handles 0},
        26
@@ -5991,8 +6071,8 @@
   [:h-probe 9 21]
   [:h-release 9 22]
   [:h-create 13]
-  [:h-probe 13 23]
-  [:h-bind 13 24 1 14]
+  [:h-bind 13 23 1 14]
+  [:h-probe 13 24]
   [:h-create 14]
   [:h-bind 14 25 12 15]
   [:h-probe 11 26]
@@ -6025,7 +6105,6 @@
   [:h-alias 24 23]
   [:h-bind 23 39 1 44]
   [:h-probe 21 40]
-  [:h-probe 24 41]
-  [:h-bind 24 42 1 44]
+  [:h-bind 24 41 1 44]
   [:h-create 25]
-  [:h-bind 25 43 1 45]]}
+  [:h-bind 25 42 1 45]]}

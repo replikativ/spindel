@@ -1654,13 +1654,13 @@
 ;;                                                   skips it without re-syncing)
 ;;   [:refused-local item reason hid s evidence]     a handle-local refusal (replay skips it without re-syncing):
 ;;     :released-handle  -                           a flip of hid came first
-;;     :unbound          [creation state]            at the probe's stamp: :pending, hid not bound, its creation not refused;
-;;                                                   :refused, its creation's refusal stamped before it
+;;     :unbound          [creation :refused]         its creation's refusal stamped before the probe (§5.0: a
+;;                                                   probe never meets a pending creation; :pending is a violation)
 ;;     :lineage          [row-family world-family creator row cuts]   the row is outside the deciding world
 ;; Every probe is answered by exactly one entry, and every entry names a probe. Each claim is compared with the
-;; records at the probe's stamp: the row a refusal names with the handle's binding, an :unbound state with the
-;; handle's own binding (an alias binds after its creation's handle) and its creation's refusal stamp, and every outcome but :released-handle with the absence of an earlier
-;; flip. This pass never re-syncs a replayed model; nil when the evidence agrees.
+;; records at the probe's stamp: the row a refusal names with the handle's binding, an :unbound refusal with its
+;; creation's refusal stamp (only a refused creation is legal evidence: a pending handle never reaches a probe,
+;; §5.0 rule A), and every outcome but :released-handle with the absence of an earlier flip. This pass never re-syncs a replayed model; nil when the evidence agrees.
 
 (defn- inherited-by?
   "Whether a world with id `world` and fork `cuts` ([ancestor cut] ..., nearest first) inherits row `row` created
@@ -1731,11 +1731,11 @@
                           (not (creates creation)) (fail {:event :unbound-creation :creation creation})
                           (not (or (= hid creation) (= creation (aliases hid))))
                           (fail {:event :unbound-handle :hid hid :creation creation})
-                          ;; the probed handle's own binding: an alias is bound after
-                          ;; its creation's handle, by the same commit
-                          (= state :pending) (when (or (bound-at hid s) (some-> (refused creation) (< s)))
-                                               (fail {:event :unbound-pending :binds (binds hid)
-                                                      :refused (refused creation) :stamp s}))
+                          ;; §5.0 rule A: nothing on a pending handle reaches a probe (a body
+                          ;; refuses at the call, a gate holder appends behind the creation, a
+                          ;; free caller queues behind it): :pending evidence is a violation
+                          (= state :pending) (fail {:event :unbound-pending :binds (binds hid)
+                                                    :refused (refused creation) :stamp s})
                           (= state :refused) (when-not (some-> (refused creation) (< s))
                                                (fail {:event :unbound-refused :creation creation
                                                       :refused (refused creation) :stamp s}))
