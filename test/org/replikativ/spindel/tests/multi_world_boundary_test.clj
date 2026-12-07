@@ -20,7 +20,7 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.impl.engine :as engine]
-            [org.replikativ.spindel.core :as core :refer [task]]
+            [org.replikativ.spindel.core :as core :refer [task await-op]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -1147,10 +1147,19 @@
         armed (atom false)
         t1 (promise)
         cb-result (promise)
+        ;; one consistent snapshot: t1 parked in host-call!'s reply wait (the
+        ;; promise deref host-call-for! makes), state and stack from one
+        ;; ThreadInfo
         in-reply-wait? (fn []
-                         (let [^Thread t @t1]
-                           (and (#{Thread$State/WAITING Thread$State/TIMED_WAITING Thread$State/BLOCKED} (.getState t))
-                                (some #(re-find #"host_call_for_BANG_" (str %)) (.getStackTrace t)))))]
+                         (when-let [ti (.getThreadInfo (java.lang.management.ManagementFactory/getThreadMXBean)
+                                                       (.getId ^Thread @t1) 64)]
+                           (let [st (.getStackTrace ti)
+                                 i (first (keep-indexed (fn [i ^StackTraceElement f]
+                                                          (when (re-find #"host_call_for_BANG_" (.getClassName f)) i))
+                                                        st))]
+                             (and (#{Thread$State/WAITING Thread$State/TIMED_WAITING} (.getThreadState ti))
+                                  i (pos? i)
+                                  (= "clojure.core$deref" (.getClassName ^StackTraceElement (aget st (dec i))))))))]
     (try
       (future (engine/host! b (fn [] (deliver b-held true) @b-go nil)))
       (is (deref b-held 30000 false) "B's gate is held")
@@ -1179,23 +1188,47 @@
               "the action ran on t1 and got its engine progress")))
       (finally (deliver b-go true)))))
 
-(deftest a-late-join-registered-in-an-item-runs-after-the-gate
-  ;; on-joined of a task whose world completed (its handles let go) joins
-  ;; at once: registered inside an item of A, cb is an after-gate action of
-  ;; A, never run under A's gate; outside any gate it runs synchronously.
+(deftest a-registration-delivered-at-once-never-runs-under-a-gate
+  ;; Spec §5.0: a registration whose event is past (on-joined of a task
+  ;; whose world completed, observe-close! of a published report, on-cancel!
+  ;; on a cancelled op) is delivered at registration: inside a gate as an
+  ;; after-gate action of that gate, outside any gate synchronously.
   (let [holding-gate? @#'engine/holding-gate?
         w (core/world)
         h (core/with-world w (task 1))
         _ (is (true? (core/await-joined h 30000 ::timeout)))
         _ (core/release-world! w)
         _ (is (true? (core/await-complete w 30000 ::timeout)))
-        a (core/world)
-        in-item (promise)
-        outside (atom nil)]
-    (engine/host! a (fn [] (core/on-joined h #(deliver in-item (boolean (holding-gate?)))) nil))
-    (is (false? (deref in-item 30000 ::none)) "after A's gate")
-    (core/on-joined h #(reset! outside (Thread/currentThread)))
-    (is (identical? (Thread/currentThread) @outside) "synchronously, outside any gate")))
+        op (closed-operation)
+        x (core/world)
+        late (fn [register!]
+               (let [in-item (promise) outside (atom nil)]
+                 (engine/host! x (fn [] (register! #(deliver in-item (boolean (holding-gate?)))) nil))
+                 (register! #(reset! outside (Thread/currentThread)))
+                 [(deref in-item 30000 ::none) (identical? (Thread/currentThread) @outside)]))]
+    (is (= [false true] (late #(core/on-joined h %))) "on-joined")
+    (is (= [false true] (late (fn [cb] (core/observe-close! op (fn [_] (cb)))))) "observe-close!")
+    (testing "on-cancel! on a cancelled op, from an item the start reached inline"
+      (let [a (core/world) b (core/world)
+            started (promise) go (promise) hook (promise)
+            t (core/with-world a (task (await-op (fn [res _]
+                                                   (deliver started true)
+                                                   @go
+                                                   (core/host-call! b (fn []
+                                                                        (core/on-cancel! (fn []
+                                                                                           (Thread/sleep 100)
+                                                                                           (deliver hook (boolean (holding-gate?)))))
+                                                                        nil))
+                                                   (res :x)))))]
+        (try
+          (is (deref started 30000 false))
+          (core/cancel-task! t)
+          (deliver go true)
+          (core/release-world! a)
+          (is (true? (core/await-complete a 30000 ::timeout)))
+          (is (realized? hook) "A's completion waited for the deferred hook")
+          (is (false? (deref hook 30000 ::none)) "the hook ran after B's gate")
+          (finally (deliver go true)))))))
 
 (deftest a-parking-action-never-holds-back-the-engine-lane
   ;; One unlock's after-gate batch, an action that parks first: every

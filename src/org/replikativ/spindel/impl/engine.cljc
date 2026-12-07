@@ -6995,6 +6995,18 @@
   []
   (when-let [c (processing-world*)] (hs/held? (g c rw/W-LOCK))))
 
+(defn- deliver-at-registration!
+  "Spec §5.0: a user callback or hook `f` (no arguments) that is due when
+   it is registered. On a thread holding a gate it is an after-gate action
+   of the innermost enclosing gate (an `EngineAfter` stays in the engine
+   lane), never run under that gate; otherwise it runs now, synchronously
+   on the registering thread. Every immediate delivery of a registration
+   goes through here."
+  [f]
+  (if (holding-gate?)
+    (aadd! (g (processing-world*) rw/W-AFTER) f)
+    (f)))
+
 (def ^:private census-row-kinds
   {rw/T-SCOPE :scope
    rw/T-COMP :computation
@@ -7921,15 +7933,20 @@
 
 (defn ^:no-doc on-cancel!
   "Inside an `await-op` op's start: registers `f` to run once when the op is
-   cancelled (at once if it already is). Hooks run on the executor, outside
-   every world, and the op's join waits for them."
+   cancelled. Hooks run on the executor, outside every world (on the
+   dispatching thread if the executor rejects the submission), and the op's
+   join waits for them. If the op is already cancelled, `f` is delivered at
+   registration (spec §5.0): registered under a gate (from an item the
+   start reached inline), it runs after that gate; otherwise synchronously
+   on the registering thread."
   [f]
   (let [^objects c (or *op-ctl* (throw (invalid-ex :on-cancel "on-cancel! outside an await-op start")))
         now? (rw/locking-row c
                              (if (aget c 1)
                                (do (aset c 5 (#?(:clj num :cljs identity) (inc (long (aget c 5))))) true)
                                (do (aset c 4 (conj (aget c 4) f)) false)))]
-    (when now? (op-run-hook! c f))
+    ;; counted pending (above) until it has run, also when deferred
+    (when now? (deliver-at-registration! #(op-run-hook! c f)))
     nil))
 
 (defn- op-cancel!
@@ -8265,8 +8282,9 @@
   "W2: calls `(cb)` once, after the gate, when world `w` is complete
    (released, all its runs retired, its owned worlds complete) and its
    terminal close is published (H2: completion is announced only by the
-   publication; a discarded unborn instance at its discard, E4); at once if
-   it is. Accepted after release. Returns a fn
+   publication; a discarded unborn instance at its discard, E4). If it
+   already is, `cb` is delivered through an item of `w`, after that item's
+   gate. Accepted after release. Returns a fn
    that withdraws it. `cb` is an after-gate action: it runs on the
    thread that unlocks the gate where it became due (a drainer, or a host
    thread whose operation combined inline there, H1). It must not wait for
@@ -8398,12 +8416,9 @@
   (admit-kind! h :join)
   (if (let-go-handle? h)
     ;; its world completed (and let go of its handles): every task in it is
-    ;; joined. Inside a gate the callback is an after-gate action of that
-    ;; gate, never run under it; outside any gate it runs now, on this thread
+    ;; joined, delivered at registration
     (let [live (hs/flag true)]
-      (if (holding-gate?)
-        (aadd! (g (processing-world*) rw/W-AFTER) (sub-after live cb))
-        (when (hs/flag-cas! live true false) (cb)))
+      (deliver-at-registration! (sub-after live cb))
       (fn [] (hs/flag-set! live false) nil))
     (on-joined* h cb)))
 
@@ -9418,7 +9433,7 @@
       (let [notify #(when (hs/flag-cas! live true false) (isolated! "close observer" (fn [] (cb report))))
             ;; the engine's own subscriber (a close join) is engine work
             notify (if (instance? EngineAfter cb) (EngineAfter. notify) notify)]
-        (if (holding-gate?) (aadd! (g (processing-world*) rw/W-AFTER) notify) (notify))))
+        (deliver-at-registration! notify)))
     (close-withdrawal state live)))
 
 (defn ^:no-doc observe-close!

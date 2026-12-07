@@ -1209,27 +1209,26 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       announcement below), or a task of a completed world
       (`await-joined`).
     - **Callback threads (contract).** Callbacks delivered under a gate
-      (H3: `observe!`, `value-async`, ...) run while the world is
-      processing and must not block (B7). After-gate actions
-      (`on-complete`, `observe-close!`, `on-joined`, ...) are dispatched
-      after the unlock of the gate where they became due, on the thread
-      that unlocks it: a drainer, or any host thread whose operation
-      combined inline there (`host!`, `value`, `host-call!`, the
-      two-world calls; H1). Code that an after-gate action submits to an
-      executor runs under the executor rule instead: `on-cancel!` hooks,
-      offload functions and `await-op` starts run on a worker of that
-      executor, and on the dispatching thread only with a direct executor
-      (the capacity contract). A registration that finds its event already
-      past is delivered at once. Inside a gate it becomes an after-gate
-      action of that gate, which runs on the thread that unlocks it,
-      whether or not that thread submitted to the observed world (a late
-      `observe-close!`; `on-joined` of a task whose world completed).
-      Outside any gate it runs synchronously on the registering thread.
-      An after-gate action must not wait for any host thread to make
-      progress, since it may be running on that thread. It may wait for
-      engine progress (a reply, a completion), subject to the capacity
-      contract. `await-complete` and `await-joined` register without
-      inline turns, so a thread waiting there runs no callbacks.
+      (H3: `observe!`, `value-async`) run while the world is processing
+      and must not block (B7). After-gate actions are dispatched after the
+      unlock of the gate where they became due, on the thread that unlocks
+      it: a drainer, or a host thread whose operation combined inline there
+      (`host!`, `value`, `host-call!`, the two-world calls; H1). A
+      registration queued as an item (`on-complete`; `on-joined` of a live
+      world's task) follows its target's gate, possibly after the
+      registration returns. A registration delivered at once (`on-joined`
+      of a task whose world completed, `observe-close!` of a published
+      report, `on-cancel!` on a cancelled op) runs, on a thread holding a
+      gate, as an after-gate action of the innermost enclosing gate;
+      otherwise synchronously on the registering thread. Cancellation
+      hooks, offload functions and `await-op` starts are submitted to an
+      executor and run on its worker; a cancellation hook whose submission
+      is rejected runs on the dispatching thread. An after-gate action must
+      not wait for any host thread to make progress, since it may be
+      running on that thread. It may wait for engine progress (a reply, a
+      completion), subject to the capacity contract. `await-complete` and
+      `await-joined` register without inline turns, so a thread waiting
+      there runs no callbacks.
     - **Contract (completion is announced only after the terminal
       publication).** A world's complete mark is set under its gate once
       its runs, cleanup and owned worlds have retired, and on its own it
