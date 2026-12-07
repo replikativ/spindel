@@ -823,9 +823,9 @@ reads and callbacks, body effects (`await`, `track`, `take!`,
 `acquire!`), `world-ref`, `in-world`, `release!`, pins and watches. A
 handle of another family fails `::invalid :lineage`, live or released,
 whatever its kind. Within its family the cell decides: a released handle
-fails `::released` (a second `release!` does nothing), then the kind of a
-bound row. The fork-cut relation within one family is decided by the
-operation (for a command, in its item).
+fails `::released` (a second `release!` does nothing, also after its world
+completed), then the kind of a bound row. The fork-cut relation within
+one family is decided by the operation (for a command, in its item).
 
 **Commands.** `write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`,
 `release-permit!`, `activate!` and `detach!` are commands: one host item

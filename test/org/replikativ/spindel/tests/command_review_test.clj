@@ -276,16 +276,33 @@
         lineage [::core/invalid :lineage]]
     (doseq [released? [false true]
             :let [label #(str (name %1) " " (name %2) (when released? ", released"))]]
-      (doseq [[op k f] host]
-        (is (= lineage (core/value (core/with-world b (task (outcome #(f (handle k released?))))) 2000 ::timeout))
-            (label op k)))
-      (doseq [[op k f] effects]
-        (is (= lineage (core/value (core/with-world b (f (handle k released?))) 2000 ::timeout)) (label op k)))
-      (is (= lineage (outcome #(core/in-world b (handle :signal released?)))) (label :in-world :signal))
-      (is (= lineage (outcome #(core/with-world b (engine/handle-kind (handle :signal released?)))))
-          (label :handle-kind-in :signal)))
-    (is (= [::core/released nil] (outcome #((handle :deferred true) 1))) "in its own family the released cell decides")
-    (is (nil? (core/release! (handle :signal true))) "a second release in its family does nothing")
+      ;; operands are made (and released) outside B: only `f` runs there
+      (doseq [[op k f] host :let [h (handle k released?)]]
+        (is (= lineage (core/value (core/with-world b (task (outcome #(f h)))) 2000 ::timeout)) (label op k)))
+      (doseq [[op k f] effects :let [h (handle k released?)]]
+        (is (= lineage (core/value (core/with-world b (f h)) 2000 ::timeout)) (label op k)))
+      (let [h (handle :signal released?)]
+        (is (= lineage (outcome #(core/in-world b h))) (label :in-world :signal))
+        (is (= lineage (outcome #(core/with-world b (engine/handle-kind h)))) (label :handle-kind-in :signal))))
+    ;; within its family the operation's own target decides
+    (let [pending (let [lk (rw/g a rw/W-LOCK)]
+                    (hs/lock! lk)
+                    (try (let [h (deref (future (core/signal a 0)) 2000 ::timeout)]
+                           (assert (wait-until #(= 1 (queued a))))
+                           (core/value (core/with-world b (task (outcome #(core/handle? (core/in-world a h))))) 2000 ::timeout))
+                         (finally (hs/unlock! lk) (#'engine/process! a))))
+          after-completion (let [c (core/world)
+                                 h (doto (core/signal c 0) core/release!)]
+                             (core/release-world! c)
+                             (assert (wait-until #(core/complete? c)))
+                             (outcome #(core/release! h)))]
+      (doseq [[what actual expected]
+              [["a released handle" (outcome #((handle :deferred true) 1)) [::core/released nil]]
+               ["a second release" (outcome #(core/release! (handle :signal true))) [:returned nil]]
+               ["a second release after its world completed" after-completion [:returned nil]]
+               ["in-world naming the creating world of a queued creation, from another family's body"
+                pending [:returned true]]]]
+        (is (= expected actual) what)))
     (core/release-world! a) (core/release-world! b)))
 
 (deftest a-release-flip-is-recorded-after-its-world-completed

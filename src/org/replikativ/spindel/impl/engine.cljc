@@ -7283,45 +7283,47 @@
    carries nothing."
   [h]
   (when-not (instance? Handle h) (throw (wrong-kind :release-handle :handle (input-kind h))))
-  ;; the family before the slot: a second release in its family does nothing
+  ;; the family, then the slot (a second release in its family does
+  ;; nothing, also once its world completed), then the world
   (admit-family! :release-handle h)
-  ;; T21: a released world's handles are released (a finalizer of its own
-  ;; may still release, Z#40)
-  (let [w (world-of h)]
-    (when (host-released? w) (throw (released-ex)))
-    ;; from another world's slice: the row must be in that world's lineage
-    (when-not (or (released-handle? h) (identical? w (anchor-world h))) (handle-row w h)))
-  (let [^objects cell (.-cell ^Handle h)
-        fam (handle-family h)
-        ;; verify mode: the flip's stamp (§4.4), from the counter the
-        ;; command probe stamps its snapshot from, under the same monitor
-        st (when (:stamps fam) (object-array 1))
-        prev (rw/locking-row cell
-                             (let [slot (aget cell 3)]
-                               (when-not (identical? released-slot slot)
-                                 (aset cell 3 released-slot)
-                                 (when st (aset st 0 (verify-stamp! fam)))
-                                 slot)))]
-    ;; recorded through the handle's family, never its world: completion
-    ;; may let go of the anchor after the flip, and the flip still happened
-    (when-let [stamp (some-> st (aget 0))]
-      (handle-event! fam [:h-release (intern-handle! fam h) stamp]))
-    ;; a carrier (an inherited alias has none, an unbound one joined none)
-    (when (and prev (not (identical? prev unbound-slot)))
-      (let [gen (carrier-gen prev)]
-        (when (gen-spend! gen)
-          (when-let [w (hs/deref-weak (aget ^objects gen 1))]
-            ;; T21 revoked the counts of a released world
-            (when-not (g w rw/W-RELEASED)
-              (if (identical? w (world-of h))
-                ;; T19 by hand: an item of the world (inline in its slice)
-                (try (host! w #(gen-drop! w gen))
-                     (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
-                       (when-not (hs/condition? e :released) (throw e))))
-                ;; from another world's slice (a copied body): accounted in
-                ;; the creating world through its ordered ingress, not as
-                ;; an admission of either world
-                (internal! w #(gen-drop! w gen)))))))))
+  (when-not (released-handle? h)
+    ;; T21: a released world's handles are released (a finalizer of its own
+    ;; may still release, Z#40)
+    (let [w (world-of h)]
+      (when (host-released? w) (throw (released-ex)))
+      ;; from another world's slice: the row must be in that world's lineage
+      (when-not (or (released-handle? h) (identical? w (anchor-world h))) (handle-row w h)))
+    (let [^objects cell (.-cell ^Handle h)
+          fam (handle-family h)
+          ;; verify mode: the flip's stamp (§4.4), from the counter the
+          ;; command probe stamps its snapshot from, under the same monitor
+          st (when (:stamps fam) (object-array 1))
+          prev (rw/locking-row cell
+                               (let [slot (aget cell 3)]
+                                 (when-not (identical? released-slot slot)
+                                   (aset cell 3 released-slot)
+                                   (when st (aset st 0 (verify-stamp! fam)))
+                                   slot)))]
+      ;; recorded through the handle's family, never its world: completion
+      ;; may let go of the anchor after the flip, and the flip still happened
+      (when-let [stamp (some-> st (aget 0))]
+        (handle-event! fam [:h-release (intern-handle! fam h) stamp]))
+      ;; a carrier (an inherited alias has none, an unbound one joined none)
+      (when (and prev (not (identical? prev unbound-slot)))
+        (let [gen (carrier-gen prev)]
+          (when (gen-spend! gen)
+            (when-let [w (hs/deref-weak (aget ^objects gen 1))]
+              ;; T21 revoked the counts of a released world
+              (when-not (g w rw/W-RELEASED)
+                (if (identical? w (world-of h))
+                  ;; T19 by hand: an item of the world (inline in its slice)
+                  (try (host! w #(gen-drop! w gen))
+                       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+                         (when-not (hs/condition? e :released) (throw e))))
+                  ;; from another world's slice (a copied body): accounted in
+                  ;; the creating world through its ordered ingress, not as
+                  ;; an admission of either world
+                  (internal! w #(gen-drop! w gen))))))))))
   nil)
 
 (defn ^:no-doc cancel-task!
@@ -7505,11 +7507,9 @@
 (deftype ^:no-doc Ref [^objects cell family creator])
 #?(:clj (doseq [v [#'->Ref]] (alter-meta! v assoc :no-doc true)))
 
-(defn ^:no-doc world-ref
-  "A world-neutral row reference. It is not an allowance (A4): it holds the
-   creator's row, never a generation's carrier."
+(defn- handle-ref
+  "The world-neutral reference of admitted handle `h` (`world-ref`)."
   [h]
-  (require-handle :world-ref h)
   (try
     (let [cell (.-cell ^Handle h)
           row (aget ^objects cell 0)
@@ -7535,6 +7535,13 @@
       ;; the creating world's ID: a pending ref resolves only there (S5)
       (Ref. ref-cell (handle-family h) (if row (rw/creator row) (some-> (anchor-world h) id-of))))
     (finally (hs/fence! h))))
+
+(defn ^:no-doc world-ref
+  "A world-neutral row reference. It is not an allowance (A4): it holds the
+   creator's row, never a generation's carrier."
+  [h]
+  (require-handle :world-ref h)
+  (handle-ref h))
 
 (defn ^:no-doc ref? [x] (instance? Ref x))
 
@@ -9203,7 +9210,8 @@
     (require-inherited! w (handle-family h) x)
     (if x
       (alias! w (rw/origin x))
-      (resolve-ref w (world-ref h)))))
+      ;; admitted for `w` above: the pending ref is the conversion's own
+      (resolve-ref w (handle-ref h)))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry
