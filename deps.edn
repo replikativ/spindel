@@ -54,8 +54,10 @@
                       io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
          ;; ^:gap tests witness known engine gaps awaiting a design decision
-         ;; (tests.basis-cycle-test); they run on demand, not in the suite
-         :main-opts ["-m" "cognitect.test-runner" "-e" ":gap"]
+         ;; (tests.basis-cycle-test); they run on demand, not in the suite.
+         ;; ^:taint tests leave their JVM tainted for the scheduling
+         ;; explorer (tests.sched-explore-test): each runs in a JVM of its own
+         :main-opts ["-m" "cognitect.test-runner" "-e" ":gap" "-e" ":taint"]
          :exec-fn cognitect.test-runner.api/test}
 
   :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.5"}
