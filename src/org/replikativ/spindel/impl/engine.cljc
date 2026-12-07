@@ -31,7 +31,7 @@
 
 (declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
          deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!
-         host-released? router-transition! router-backstop! remove-router! router-of)
+         host-released? router-transition! router-backstop! remove-router! pk)
 #?(:clj (declare value))
 
 ;; ---------------------------------------------------------------------------
@@ -1073,7 +1073,7 @@
    resolve them through rv."
   [^objects c]
   (let [t (gl c rw/TYPE)]
-    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES))
+    (when (or (== t rw/T-COMP) (== t rw/T-TASK) (== t rw/T-SOURCE) (== t rw/T-RES) (== t rw/T-ROUTER))
       (aset c rw/OUTS (hs/lcopy (aget c rw/OUTS)))
       (aset c rw/HREF nil))                     ; handles are per world (design v3 §5)
     (condp == t
@@ -2366,7 +2366,7 @@
         ;; debtor side (R#14): the task fails with :org.replikativ.spindel.core/cancelled
         (let [c (cancelled-ex reason)]
           ;; §5 (b): a router's worker settles its obligation with it, at once
-          (when-let [rid (g x rw/K-ROUTER)] (router-transition! w (router-of w rid) :cancelled c))
+          (when-let [rid (g x rw/K-ROUTER)] (router-transition! w (get (g w rw/W-ROUTERS) rid) :cancelled c))
           (finish-task! w x c true))
         (when-let [l (g x rw/K-LINK)] (link-cancelled! (rv w l)))))
     (retire-check! w r)))
@@ -2579,8 +2579,8 @@
           (when-let [s (rv w (g r rw/R-SROW))] (cancel-subtree! w s :org.replikativ.spindel.core/cancelled))
           ;; §5 (a): a router's worker ended; its tagged catch staged the outcome
           (when-let [rid (g x rw/K-ROUTER)]
-            (let [rt (router-of w rid)
-                  [tag o] (or (some-> rt (g rw/RT-STAGED)) (if err? [:failed v] [:ended nil]))]
+            (let [rt (get (g w rw/W-ROUTERS) rid)
+                  [tag o] (or (some-> (pk w rt) (g rw/RT-STAGED)) (if err? [:failed v] [:ended nil]))]
               (router-transition! w rt tag o)))
           (finish-task! w x v err?)
           (s! r rw/R-SLICE false)
