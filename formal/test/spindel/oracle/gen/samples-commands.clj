@@ -23,7 +23,10 @@
 ;;   sleeping task's finalizer (cancelled by T21) then writes that handle: refused-local :unbound :refused.
 ;; In :child = (fork! root): root resolves an alias of a queued signal's pending ref; its drainer binds the
 ;;   creation's handle, then pauses before binding the alias while a child task writes through the alias:
-;;   refused-local :unbound :pending, the creation bound before the probe, the alias after it.
+;;   the alias is pending (§5.0 rule A: its own cell is unbound, its creation not refused), so the body is
+;;   refused ::invalid :unbound at the call, nothing journaled. Probe-time :unbound with :pending evidence is
+;;   unreachable by design (bodies refuse at the call, gate holders append, free callers queue); :third is
+;;   the one legal probe-time :unbound witness.
 ;;
 ;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id}} :handle-events [...]}.
 ;; From the worktree root (one -Xmx1g JVM):
@@ -124,7 +127,9 @@
             go (core/deferred child)
             abox (atom nil)
             done (promise)
-            _ (core/with-world child (task (do (await go) (deliver done (core/write! @abox 1)))))
+            _ (core/with-world child (task (do (await go) (deliver done (try (core/write! @abox 1) :written
+                                                                             (catch clojure.lang.ExceptionInfo e
+                                                                               (:reason (ex-data e))))))))
             orig @#'impl/bind-alias!
             armed (atom true)]
         (with-redefs-fn {#'impl/bind-alias! (fn [h row gen]
@@ -135,7 +140,9 @@
                                               (orig h row gen))}
           #(held r 1 (fn [] (reset! abox (core/resolve-ref r (core/world-ref (deref (future (core/signal r 0))))))
                        [])))
-        (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout)))
+        (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout))
+        (assert (= :unbound (:pending-alias @out)) (str "the body's write is refused at the call: " (:pending-alias @out)))
+        (assert (not-any? #(= :refused-local (first (:item %))) (verify/log child)) "nothing journaled"))
       (core/value (core/signal 0) 200 nil)
       (Thread/sleep 100)
       (let [rl (verify/log r)

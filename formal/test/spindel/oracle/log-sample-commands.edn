@@ -5911,9 +5911,6 @@
       :acts {},
       :edges {},
       :cleanup {}}}
-    {:item [:refused-local [:write 0 4] :unbound 24 41 [23 :pending]],
-     :accepted false,
-     :reason :unbound}
     {:item [:complete 40 1 24 0 :none],
      :accepted true,
      :proj
@@ -6108,7 +6105,6 @@
   [:h-alias 24 23]
   [:h-bind 23 39 1 44]
   [:h-probe 21 40]
-  [:h-probe 24 41]
-  [:h-bind 24 42 1 44]
+  [:h-bind 24 41 1 44]
   [:h-create 25]
-  [:h-bind 25 43 1 45]]}
+  [:h-bind 25 42 1 45]]}

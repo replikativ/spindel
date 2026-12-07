@@ -257,6 +257,40 @@
           (sp/on-joined h (fn [] (deliver q :joined)))
           (is (= :joined (deref q 5000 :never))))))))
 
+(deftest a-join-on-a-refused-task-waits-for-the-world-s-completion
+  ;; Reviewer's trace: T21 while another run is still in cleanup, a task
+  ;; creation refused, then on-joined. The join item runs in a released but
+  ;; incomplete world and finds no row: it waits under W-JOIN-SUBS :refused
+  ;; and is delivered at completion, exactly once.
+  (let [p (sp/world)
+        c (sp/fork! p {:owner p})
+        res (sp/fork! c {:owner c})
+        ack (atom nil)
+        hold (engine/cleanup-operation c res (fn [ok _] (reset! ack ok) nil))
+        _ (sp/with-world c (task (try :waiting (finally (sp/await-finalization hold)))))
+        _ (is (wait-until #(some? @ack)) "the cleanup run is held")
+        lk (rw/g c rw/W-LOCK)
+        calls (atom 0)]
+    (hs/lock! lk)
+    (let [h (try (future (sp/release-world! c))
+                 (assert (wait-until #(= 1 (queued c))))
+                 (let [h (deref (future (sp/with-world c (task 1))) 5000 nil)]
+                   (deref (future (sp/on-joined h (fn [] (swap! calls inc)))) 5000 nil)
+                   h)
+                 (finally (hs/unlock! lk)))]
+      (#'engine/process! c)
+      (is (wait-until #(zero? (queued c))))
+      (is (= :refused (creation-state h)))
+      (is (not (sp/complete? c)) "the cleanup run holds completion")
+      (is (= 1 (count (:refused (rw/g c rw/W-JOIN-SUBS)))) "the join waits under :refused")
+      (is (zero? @calls))
+      (@ack nil)
+      (is (wait-until #(sp/complete? c)))
+      (is (wait-until #(= 1 @calls)) "delivered at completion")
+      (Thread/sleep 50)
+      (is (= 1 @calls) "exactly once")
+      (sp/release-world! p))))
+
 ;; ---------------------------------------------------------------------------
 ;; Queued items whose handle object was let go before they ran
 
