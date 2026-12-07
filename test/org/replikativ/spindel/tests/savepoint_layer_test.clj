@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.testing.modes :as modes]
             [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]))
@@ -721,6 +722,24 @@
           (is (false? (core/complete? w)))
           ((sp/close-op s) #(deliver second-close [:ok %]) #(deliver second-close [:error %]))
           (is (= [:ok nil] (deref second-close 5000 nil)))
+          (is (core/complete? w)))
+        (finally (core/release-world! root)))))
+  (testing "a world given back from an item, the host executor refusing the release"
+    ;; off-world runs the release once on a fresh thread: close-op does
+    ;; not wait for a child already marked as releasing
+    (let [root (core/world)
+          parked (promise)
+          closed (promise)
+          s (sp/open! root {:handlers {:park #(deliver parked %)}})
+          refusing (reify java.util.concurrent.Executor
+                     (execute [_ _] (throw (java.util.concurrent.RejectedExecutionException. "shut down"))))]
+      (try
+        (sp/start! s #(task (sp/savepoint :park nil)))
+        (let [w (:savepoint/world (sp/fork! (deref parked 5000 nil)))]
+          (with-redefs [hs/executor (constantly refusing)]
+            (engine/host! root #(sp/release-world! s w)))
+          ((sp/close-op s) #(deliver closed [:ok %]) #(deliver closed [:error %]))
+          (is (= [:ok nil] (deref closed 30000 ::timeout)))
           (is (core/complete? w)))
         (finally (core/release-world! root))))))
 

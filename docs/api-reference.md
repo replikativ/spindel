@@ -18,7 +18,7 @@ Values returned by `sp` and library functions are opaque unless this reference l
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. A ref taken while its object exists compares `=` to every such ref of it, also through a fork's alias; one taken before the object's creation committed equals only itself. |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
-| `release-world!`, `on-complete` | Request release of a world or fork (returns nil), or observe completion after its cleanup and dependent world shutdown. Rows left are reported by `diagnostics/census`. |
+| `release-world!`, `on-complete` | Request release of a world or fork (returns nil), or observe completion after its cleanup and dependent world shutdown. Rows left are reported by `diagnostics/census`. An `on-complete` callback runs after the gate on the unlocking thread; it must not wait for a host thread to make progress, but may wait for engine progress (engine spec §5.0, callback threads). |
 | `host-call!`, `send-world!` | Run a host item and get its result, or enqueue one without waiting. Use `send-world!` to enqueue into another world from a body or callback. |
 | `world-state`, `swap-world!`, `get-in-world`, `assoc-in-world!`, `update-in-world!` | Read or update an application's forked world metadata outside the reactive graph. |
 
@@ -32,7 +32,7 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `task`, `task-with`, `with-scope` | Start an eager one-shot task, optionally with options, or give child tasks a lexical lifetime. |
 | `cancel-task!`, `on-joined`, `await-joined` | Request task cancellation or wait for retirement. `await-joined` is JVM host-only. |
 | `signal`, `write!`, `swap-deltas!` | Create a source, replace its value, or update it with explicit deltas. |
-| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks and is JVM host-only. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. |
+| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks and is JVM host-only. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. Their callbacks run under the world's gate and must not block (engine spec §5.0, callback threads). |
 | `pin!`, `unpin!`, `release!` | Add or remove explicit retention for a row, or release a handle. |
 | `deferred`, `deliver!` | Settle a one-shot result that a body can await. |
 | `mailbox`, `post!`, `take!` | Post and consume messages. `take!` is a body effect. |

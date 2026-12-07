@@ -21,7 +21,9 @@
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.testing.dom :as mock]
             [org.replikativ.spindel.tests.dom.render-fixture :as fx]
-            [org.replikativ.spindel.impl.dom.fragment :as frag]))
+            [org.replikativ.spindel.impl.dom.fragment :as frag]
+            #?@(:clj [[org.replikativ.spindel.dom.discharge :as disch]
+                      [org.replikativ.spindel.impl.host :as hs]])))
 
 (def ^:private kinds [:ref :on-commit :on-commit-deferred])
 
@@ -447,6 +449,29 @@
     (fx/run-deferred! env)
     [c state @ctl]))
 
+#?(:clj
+   (defn- without-mount-host
+     "`d` without its PMountHost: the mount uses the default defer! (JVM:
+      the host executor)."
+     [d]
+     (reify disch/PDischarge
+       (create-element! [_ v] (disch/create-element! d v))
+       (create-text! [_ t] (disch/create-text! d t))
+       (set-attribute! [_ el k v] (disch/set-attribute! d el k v))
+       (remove-attribute! [_ el k] (disch/remove-attribute! d el k))
+       (append-child! [_ p c] (disch/append-child! d p c))
+       (insert-child! [_ p c i] (disch/insert-child! d p c i))
+       (remove-child! [_ p i] (disch/remove-child! d p i))
+       (replace-child! [_ p c i] (disch/replace-child! d p c i))
+       (move-child! [_ p from to] (disch/move-child! d p from to))
+       (child-index-of [_ p c] (disch/child-index-of d p c))
+       (set-text-content! [_ el t] (disch/set-text-content! d el t))
+       (get-element [_ a] (disch/get-element d a))
+       (set-element! [_ a el] (disch/set-element! d a el))
+       (remove-element! [_ a] (disch/remove-element! d a))
+       (remove-children-range! [_ p st n] (disch/remove-children-range! d p st n))
+       (insert-children! [_ p cs st] (disch/insert-children! d p cs st)))))
+
 (deftest ce16-the-deferred-flush-epilogue-takes-the-request
   (fx/each-world
    (fn [env]
@@ -475,7 +500,25 @@
          (is (= :mounted (render/phase state)) "the phase is unchanged")
          (is (nil? (:request @state)))
          (fx/unmount! env ctl)
-         (is (balanced? c)))))))
+         (is (balanced? c))))))
+  #?(:clj
+     (testing "(e) the default defer! with the host executor refusing: the flush runs once on a fresh thread"
+       (let [w (core/world) m (mock/make-mock) ran (atom 0) x (core/with-world w (core/signal 0))
+             refusing (reify java.util.concurrent.Executor
+                        (execute [_ _] (throw (java.util.concurrent.RejectedExecutionException. "shut down"))))]
+         (with-redefs [hs/executor (constantly refusing)]
+           (core/with-world w
+             (let [{:keys [state unmount!]}
+                   (render/render! :container
+                                   (spin (el/div {:on-commit-deferred (fn [_] (swap! ran inc) nil)} (str (track x))))
+                                   (without-mount-host (:discharge m)))]
+               (try
+                 (is (= :ok (render/await-deferred state 1 30000)) "the deferred flush ended")
+                 (is (= 1 (render/revision state)) "the commit bumped its revision")
+                 (core/write! x 1)
+                 (is (= :ok (render/await-revision state 2 30000)) "a later commit is not wedged")
+                 (is (= [1 false] [@ran (:defer-posted? @state)]))
+                 (finally (unmount!))))))))))
 
 (deftest ce17-requests-from-cleanups-and-throwing-setups
   (fx/each-world
