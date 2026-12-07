@@ -1,6 +1,6 @@
 (ns org.replikativ.spindel.tests.diagnostics-test
-  (:require #?(:clj [clojure.test :refer [deftest is]]
-               :cljs [cljs.test :refer-macros [deftest is]])
+  (:require #?(:clj [clojure.test :refer [deftest is testing]]
+               :cljs [cljs.test :refer-macros [deftest is testing]])
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
@@ -8,7 +8,8 @@
             [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]
             [org.replikativ.spindel.impl.lifetime :as lt]
             [org.replikativ.spindel.impl.rows :as rw]
-            [org.replikativ.spindel.yggdrasil :as ygg])
+            [org.replikativ.spindel.yggdrasil :as ygg]
+            [yggdrasil.protocols :as yp])
   #?(:clj (:import [java.lang.ref ReferenceQueue WeakReference])))
 
 (deftest ordinary-census-does-not-process-ingress
@@ -170,7 +171,31 @@
     (is (false? (ygg/fork-handle? {:world w})))
     ;; Settlement itself is JVM-only. The predicate is portable.
     #?(:cljs (is (true? (ygg/fork-handle? (ygg/->Fork :fixture w (atom {}))))))
-    (core/release-world! w)))
+    (core/release-world! w))
+  (testing "a completed world with a registered system retires its holder"
+    ;; completion runs the layer's lifecycle step (synchronously here); the
+    ;; settlement wake is JVM-only, so on CLJS it must not stop the drop
+    (with-turns
+      (fn [flush!]
+        (let [w (core/world)
+              sys (reify
+                    yp/Snapshotable
+                    yp/Overlayable
+                    yp/SystemIdentity
+                    (system-id [_] "stub")
+                    (system-type [_] :stub)
+                    (capabilities [_] {:snapshot-overlay true}))]
+          (ygg/register! w sys {})
+          (let [hk (core/get-in-world w [::ygg/holder])]
+            (is (contains? @@#'ygg/holders hk))
+            (ygg/set-executor! (fn [f] (f) nil))
+            (try
+              (core/release-world! w)
+              (flush! w)
+              (is (not (contains? @@#'ygg/holders hk)) "the holder is dropped")
+              (finally
+                (ygg/set-executor! #?(:clj (fn [f] (future-call f) nil)
+                                      :cljs (fn [f] (js/setTimeout f 0) nil)))))))))))
 
 #?(:clj
    (defn- weak-fixture [^ReferenceQueue queue]
