@@ -65,8 +65,9 @@
 (defn explore
   "DFS up to `bound` preemptions (or deviations, for a scenario with
    `:mode :delay`), then `pct-runs` PCT runs, with a hard deadline.
-   `redefs`: an injected defect, installed and removed with the
-   instrumentation, under its lock. {:dfs r :pct r :failure f}."
+   `redefs`: a fn returning an injected defect's redefinitions, called,
+   installed and removed with the instrumentation, under its lock. A run
+   still going at the deadline is abandoned. {:dfs r :pct r :failure f}."
   [sc {:keys [bound pct-runs seed minutes redefs] :or {minutes 10}}]
   (let [deadline (+ (System/currentTimeMillis) (* minutes 60000))
         work (future
@@ -377,10 +378,12 @@
   [workers]
   {:mode :delay
    :setup (fn [] (let [o (world workers)]
-                   {:o o :c (engine/fork! o) :x (world workers) :requested (promise) :sent (promise) :runs (atom {})}))
-   :threads [(fn [{:keys [o c x requested sent runs]}]
+                   {:o o :c (engine/fork! o) :x (world workers) :requested (promise) :sent (promise) :runs (atom {})
+                    ;; the close op, kept: a collected handle would change the run
+                    :kept (atom nil)}))
+   :threads [(fn [{:keys [o c x requested sent runs kept]}]
                (let [r (engine/host! x (fn []
-                                         (engine/close-world! o c)
+                                         (reset! kept (engine/close-world! o c))
                                          (let [in (refused-or #(do (engine/send-world! c (fn [] (swap! runs update :in-item (fnil inc 0)))) :admitted))]
                                            (deliver requested true)
                                            (deref sent)
@@ -527,16 +530,18 @@
    it, and finds that report published; the withdrawn observer never runs."
   [workers]
   {:mode :delay
-   :setup (fn [] (let [a (world workers) c (engine/fork! a) go (promise)]
-                   (core/with-world c
-                     (core/task (core/offload (fn []
-                                                (loop []
-                                                  (when-not (try (deref go) (catch InterruptedException _ nil))
-                                                    (recur)))))))
-                   {:a a :c c :go go :seen (atom [])}))
-   :threads [(fn [{:keys [a c go seen]}]
+   :setup (fn [] (let [a (world workers) c (engine/fork! a) go (promise)
+                       ;; kept, as everything the run creates: a collected
+                       ;; handle would change the run
+                       t (core/with-world c
+                           (core/task (core/offload (fn []
+                                                      (loop []
+                                                        (when-not (try (deref go) (catch InterruptedException _ nil))
+                                                          (recur)))))))]
+                   {:a a :c c :t t :go go :seen (atom []) :kept (atom nil)}))
+   :threads [(fn [{:keys [a c go seen kept]}]
                (let [report #(:outcome @(:result (aget ^objects c rw/W-CLOSE)))
-                     op (engine/close-world! a c)]
+                     op (reset! kept (engine/close-world! a c))]
                  (engine/observe-close! op (fn [r] (swap! seen conj [:observer r (report)])))
                  (engine/on-complete c (fn [] (swap! seen conj [:complete (report)])))
                  ((engine/observe-close! op (fn [_] (swap! seen conj [:withdrawn]))))
@@ -760,10 +765,13 @@
 (defn- explore-with [redefs sc]
   (explore sc {:bound 2 :pct-runs 0 :seed 1 :minutes 3 :redefs redefs}))
 
-(defn- found
-  "The first violation the exploration of `sc` under `redefs` finds."
+(defmacro ^:private found-with
+  "The first violation the exploration of `sc` finds under the
+   redefinitions `redefs`, evaluated under the instrumentation lock (so the
+   Var roots it reads are the ones it replaces)."
   [redefs sc]
-  (first (:violations (:failure (explore-with redefs sc)))))
+  `(first (:violations (:failure (explore-with (fn [] ~redefs) ~sc)))))
+
 
 (defn- split-announce
   "Defect (r12): the announcement as a read, then a plain write; a
@@ -841,51 +849,58 @@
 
 (deftest injected-defects-are-found
   (testing "run-after! runs the action lane before the engine lane"
-    (let [v (found {#'engine/run-after! actions-first-run-after} (scenarios :lanes))]
+    (let [v (found-with {#'engine/run-after! actions-first-run-after} (scenarios :lanes))]
       (is (= :deadlock (:outcome v)) (pr-str (show v)))))
   (testing "await-complete's fast path reads the complete mark, not the announcement (r10)"
-    (let [await0 engine/await-complete
-          v (found {#'engine/await-complete
-                    (fn [w & more] (if (engine/complete-mark? w) true (apply await0 w more)))}
-                   (scenarios :complete))]
+    (let [v (found-with (let [await0 engine/await-complete]
+                          {#'engine/await-complete
+                           (fn [w & more] (if (engine/complete-mark? w) true (apply await0 w more)))})
+                        (scenarios :complete))]
       (is (= :await-complete (first v)) (pr-str (show v)))))
   (testing "the announcement split into a read and a reset! (r12)"
-    (let [v (found {#'engine/announce-completion! split-announce} (scenarios :complete))]
+    (let [v (found-with {#'engine/announce-completion! split-announce} (scenarios :complete))]
       (is (or (= :deadlock (:outcome v)) (= :on-complete (first v))) (pr-str (show v)))))
   (testing "a cancellation before start that leaves the start possible"
-    (let [v (found {#'hs/ctl-cancel! cancel-without-claim} (scenarios :offload))]
+    (let [v (found-with {#'hs/ctl-cancel! cancel-without-claim} (scenarios :offload))]
       (is (= :refused-start-ran (first v)) (pr-str (show v)))))
   (testing "an await-op cancellation before start that never marks the controller :never"
-    (let [v (found {#'engine/op-cancel! cancel-op-without-never} (scenarios :await-op))]
+    (let [v (found-with {#'engine/op-cancel! cancel-op-without-never} (scenarios :await-op))]
       (is (= :refused-start-ran (first v)) (pr-str (show v)))))
   (testing "send-world! refusing between the close request and T21"
-    (let [send0 engine/send-world!
-          v (found {#'engine/send-world!
-                    (fn [w f] (when (aget ^objects w rw/W-CLOSE) (throw (engine/released-ex))) (send0 w f))}
-                   (scenarios :close-admission))]
+    (let [v (found-with (let [send0 engine/send-world!]
+                          {#'engine/send-world!
+                           (fn [w f] (when (aget ^objects w rw/W-CLOSE) (throw (engine/released-ex))) (send0 w f))})
+                        (scenarios :close-admission))]
       (is (= :in-item-send (first v)) (pr-str (show v)))))
   (testing "close observers delivered in the engine lane"
-    (let [v (found {#'engine/run-after! (observers-in-engine-lane @#'engine/run-after!)} (scenarios :close-lane))]
+    (let [v (found-with {#'engine/run-after! (observers-in-engine-lane @#'engine/run-after!)} (scenarios :close-lane))]
       (is (= :deadlock (:outcome v)) (pr-str (show v)))))
   (testing "a late on-joined handed to the registering world's executor"
-    (let [v (found {#'engine/on-joined (joined-on-executor engine/on-joined)} (scenarios :late-registration))]
+    (let [v (found-with {#'engine/on-joined (joined-on-executor engine/on-joined)} (scenarios :late-registration))]
       (is (= :late-callback (first v)) (pr-str (show v)))
       (is (= :on-joined (second v)) (pr-str (show v)))))
   (testing "a release that never interrupts a running offload"
-    (let [v (found {#'hs/ctl-cancel! cancel-without-interrupt} (scenarios :offload-interrupt))]
+    (let [v (found-with {#'hs/ctl-cancel! cancel-without-interrupt} (scenarios :offload-interrupt))]
       (is (= :deadlock (:outcome v)) (pr-str (show v)))))
   (testing "send-world! refusing every submission off the gate"
-    (let [send0 engine/send-world!
-          v (found {#'engine/send-world!
-                    (fn [w f] (if (hs/held? (aget ^objects w rw/W-LOCK)) (send0 w f) (throw (engine/released-ex))))}
-                   (scenarios :release))]
+    (let [v (found-with (let [send0 engine/send-world!]
+                          {#'engine/send-world!
+                           (fn [w f] (if (hs/held? (aget ^objects w rw/W-LOCK)) (send0 w f) (throw (engine/released-ex))))})
+                        (scenarios :release))]
       (is (= :live-submission-refused (first v)) (pr-str (show v)))))
+  (testing "a refused submission retrying its reservation forever (livelock): reported, not hung"
+    (let [v (found-with {#'engine/reserve!
+                         (fn [w]
+                           (loop [] (when-not (hs/submit-enter! (aget ^objects w rw/W-SUBMITTING)) (recur)))
+                           (@#'engine/admit-world! w))}
+                        (scenarios :release))]
+      (is (#{:livelock :timeout} (:outcome v)) (pr-str (show v)))))
   (testing "completion callbacks delivered before close observers"
-    (let [publish0 @#'engine/publish-close-outcome!
-          notify-completion! @#'engine/notify-completion!
-          v (found {#'engine/publish-close-outcome!
-                    (fn [& args] (let [[observers callbacks] (apply publish0 args)]
-                                   (notify-completion! callbacks)
-                                   [observers []]))}
-                   (scenarios :close))]
+    (let [v (found-with (let [publish0 @#'engine/publish-close-outcome!
+                              notify-completion! @#'engine/notify-completion!]
+                          {#'engine/publish-close-outcome!
+                           (fn [& args] (let [[observers callbacks] (apply publish0 args)]
+                                          (notify-completion! callbacks)
+                                          [observers []]))})
+                        (scenarios :close))]
       (is (= :delivery (first v)) (pr-str (show v))))))

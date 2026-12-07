@@ -45,7 +45,8 @@
 (defonce ^:private ^ThreadLocal tl (ThreadLocal.))
 
 (def ^:private abort-error
-  ;; thrown into a managed thread that waits once its run was abandoned
+  ;; thrown at the next yield point of a managed thread once its run was
+  ;; abandoned
   (Error. "sched: run aborted"))
 
 (defn- new-run [scenario choose labels]
@@ -165,17 +166,19 @@
        :blocked (mapv (fn [t] [(:name t) (:label (st t)) (:where (st t))]) stuck)})))
 
 (defn- park!
-  "`me` waits for its turn. An interrupt meanwhile is recorded as pending
-   (:intr) before its JVM flag is cleared, so `interrupted?` holds from the
-   moment it is sent, whenever this thread gets a CPU; the flag is set again
-   once `me` runs."
+  "`me` waits for its turn. An interrupt meanwhile moves from its JVM flag
+   to the pending record (:intr) in one step under the record's lock, the
+   lock `interrupted?` reads both under, so the interrupt is seen from the
+   moment it is sent, whenever this thread gets a CPU; the flag is set
+   again once `me` runs."
   [me]
   (loop [got false]
     (if (.tryAcquire ^Semaphore (:sem me))
       (when got (.interrupt (Thread/currentThread)))
       (do (LockSupport/park)
-          (if (.isInterrupted (Thread/currentThread))
-            (do (vreset! (:intr me) true) (Thread/interrupted) (recur true))
+          (if (locking (:intr me)
+                (when (Thread/interrupted) (vreset! (:intr me) true) true))
+            (recur true)
             (recur got))))))
 
 (defn- wake!
@@ -186,9 +189,11 @@
 
 (defn- interrupted?
   "Whether an interrupt was sent to managed thread `t` and is not yet
-   observed: its JVM flag until `park!` records it, then :intr."
+   observed: its JVM flag until `park!` records it, then :intr (both read
+   under the record's lock, the flag first)."
   [t]
-  (or @(:intr t) (when-let [^Thread th @(:th t)] (.isInterrupted th))))
+  (locking (:intr t)
+    (or (when-let [^Thread th @(:th t)] (.isInterrupted th)) @(:intr t))))
 
 (defn- hand-to!
   "`me` stops; `nxt` runs. Returns once `me` is chosen again (or the run is
@@ -234,7 +239,9 @@
    (when-let [m (current)]
      (let [run (run-of m) me (me-of m)]
        (cond
-         (aborted? run) (when block (throw abort-error))
+         ;; an abandoned run (ended, timed out or livelocked) unwinds its
+         ;; threads at their next yield point
+         (aborted? run) (throw abort-error)
          ;; never switch inside a registered JVM monitor
          (holding-monitor? run)
          (when (and block (not (block)))
@@ -247,7 +254,7 @@
                                 :where (when (and block (not idle?) (not (block))) (where))})
              (switch! run me)
              (vreset! (:st me) {:status :running :label label})
-             (when (aborted? run) (when block (throw abort-error)))))))))
+             (when (aborted? run) (throw abort-error))))))))
 
 (defn- finish!
   "Thread `me` ends."
@@ -617,6 +624,11 @@
 
 (defonce ^:private stop (volatile! false))
 
+(defn- stop?
+  "A stop was requested, or the exploration's deadline passed."
+  [deadline-ms]
+  (or @stop (and deadline-ms (> (System/currentTimeMillis) deadline-ms))))
+
 (defn request-stop!
   "Asks the running exploration to stop after its current run."
   []
@@ -624,14 +636,15 @@
 
 (defn with-instrumentation
   "Calls `(f)` with the yield points and managed primitives installed, over
-   `redefs` (an injected defect: installed first, so the instrumentation
-   wraps it). One at a time per JVM: a second caller waits; both are
-   installed and removed under the same lock."
+   the redefinitions `(redefs)` returns (an injected defect, installed
+   first, so the instrumentation wraps it). Both maps are built from the
+   Var roots under the lock, then installed and removed under it. One at a
+   time per JVM: a second caller waits."
   ([f] (with-instrumentation nil f))
   ([redefs f]
    (.lock ^ReentrantLock instrumentation-lock)
    (try (vreset! stop false)
-        (with-redefs-fn (or redefs {}) #(with-redefs-fn (instrumentation) f))
+        (with-redefs-fn (if redefs (redefs) {}) #(with-redefs-fn (instrumentation) f))
         (finally (.unlock ^ReentrantLock instrumentation-lock)))))
 
 (def ^:private lt-monitor
@@ -660,8 +673,13 @@
 
    scenario: {:setup (fn [] ctx), :threads [(fn [ctx] v) ...],
               :check (fn [ctx results] violations)}; `results` maps a
-   main thread's index to [:ok v] or [:threw t]."
-  [scenario choose {:keys [labels stall-ms] :or {stall-ms 10000}}]
+   main thread's index to [:ok v] or [:threw t].
+
+   A run that makes no step for `stall-ms` is :stuck; one past `max-steps`
+   steps is :livelock; one still running when the exploration is stopped
+   or its deadline `deadline-ms` passes is :timeout. Each is abandoned:
+   its threads unwind at their next yield point and are joined."
+  [scenario choose {:keys [labels stall-ms max-steps deadline-ms] :or {stall-ms 10000 max-steps 200000}}]
   (let [run (new-run scenario choose labels)
         setup (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false)]
     (vswap! (:monitors run) conj lt-monitor)
@@ -671,6 +689,8 @@
                       steps @(:steps run)
                       now (System/currentTimeMillis)]
                   (cond o o
+                        (> (long steps) (long max-steps)) {:outcome :livelock :steps steps}
+                        (stop? deadline-ms) {:outcome :timeout :steps steps}
                         (not= steps last-steps) (recur steps now)
                         (> (- now since) stall-ms)
                         {:outcome :stuck :stacks (stacks run)}
@@ -686,7 +706,7 @@
             threw (for [[i [tag t]] results :when (= :threw tag)
                         :when (not ((:allowed-throw scenario (constantly false)) t))]
                     [:main-threw i t])
-            vs (vec (concat (when (#{:deadlock :setup-deadlock :stuck} (:outcome res))
+            vs (vec (concat (when (#{:deadlock :setup-deadlock :stuck :livelock :timeout} (:outcome res))
                               [(dissoc res :stacks)])
                             @(:violations run) threw checked))]
         (cond-> {:outcome (:outcome res)
@@ -758,9 +778,6 @@
   (case mode
     :preemption (if (and cur (not= a cur)) 1 0)
     :delay (if (= a (or cur (first en))) 0 1)))
-
-(defn- stop? [deadline-ms]
-  (or @stop (and deadline-ms (> (System/currentTimeMillis) deadline-ms))))
 
 (defn dfs
   "Exhaustive search of `scenario`'s schedules with at most `bound`
