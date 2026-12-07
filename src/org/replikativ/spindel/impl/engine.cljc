@@ -6988,7 +6988,7 @@
 ;; construction; a ref made before the row existed is pending and
 ;; identity-only for life, even once its cell is filled, so its hash never
 ;; changes. Retention does not depend on the mode: both hold their cell.
-(deftype ^:no-doc Ref [^objects cell family creator bound? hc]
+(deftype ^:no-doc Ref [^objects cell family creator bound? #?(:clj ^long hc :cljs hc)]
   #?@(:clj [Object
             (equals [this o]
                     (or (identical? this o)
@@ -7010,7 +7010,9 @@
   "A bound ref of `row`'s origin in `family`."
   [family row]
   (let [o (rw/origin row)]
-    (Ref. (object-array [o]) family (rw/creator o) true (hash [(:rank family) (g o rw/ID)]))))
+    ;; combined without a vector: world-ref is a hot creation path
+    (Ref. (object-array [o]) family (rw/creator o) true
+          (hash-combine (hash (:rank family)) (hash (g o rw/ID))))))
 
 (defn ^:no-doc world-ref
   "A world-neutral row reference. It is not an allowance (A4): it holds the
