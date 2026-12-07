@@ -14,6 +14,8 @@
 ;; Families in creation order: with a world's ID, the total order in which a
 ;; thread acquires the gates of a two-world operation (spec H2).
 (defonce ^:private family-seq (atom 0))
+;; `callbacks`: a volatile, private storage with no validator or watch,
+;; replaced only under the monitor (the engine's `install!`, `clear-index!`).
 (defrecord ^:no-doc Capsule [callbacks owners])
 #?(:clj (doseq [v [#'->Capsule #'map->Capsule]] (alter-meta! v assoc :no-doc true)))
 (defrecord ^:no-doc Owner [id capsules weak-capsules])
@@ -46,7 +48,7 @@
     o))
 
 (defn- capsule [idx id]
-  (let [c (->Capsule (atom {}) (hs/vmap))
+  (let [c (->Capsule (volatile! {}) (hs/vmap))
         wc (hs/weak c)]
     (hs/on-collect! c #(locked (fn [] (remove-exact! idx id wc))))
     [c wc]))
@@ -78,8 +80,6 @@
 (defn ^:no-doc callbacks [idx id]
   ;; Keep capsule live while snapshotting. No callbacks execute under monitor.
   (locked #(if-let [c (some-> (hs/mget idx id) hs/deref-weak)] @(:callbacks c) {})))
-(defn ^:no-doc add-watch! [c k f] (swap! (:callbacks c) assoc k f) nil)
-(defn ^:no-doc remove-watch! [c k] (swap! (:callbacks c) dissoc k) nil)
 
 (defn ^:no-doc clear-index!
   "World death/terminal release: detach its capsules from EVERY surviving
@@ -88,7 +88,7 @@
   (locked #(do
              (doseq [[_ wc] (hs/mentries idx)]
                (when-let [c (hs/deref-weak wc)]
-                 (reset! (:callbacks c) {})
+                 (vreset! (:callbacks c) {})
                  (doseq [[_ wo] (hs/mentries (:owners c))]
                    (when-let [o (hs/deref-weak wo)]
                      (when (identical? c (hs/mget (:capsules o) world-id))

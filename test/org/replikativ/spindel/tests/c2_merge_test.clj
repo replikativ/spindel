@@ -137,6 +137,35 @@
             (run (fn [_ _ _] (throw (ex-info "boom" {})))))
          "a throw is a refusal"))))
 
+(deftest a-release-requested-in-a-merge-batch-runs-after-it
+  ;; §3.1: the parent's commit hook releases it on the first merge write.
+  ;; T21 is deferred past the batch: both writes commit with their aliases
+  ;; (the watches see a live parent), then the release
+  (binding [*divergences* (atom [])]
+    (let [check (verify/checking-hook *divergences*)
+          seen (atom []) armed (atom false) parent (atom nil)
+          w (core/world {:verify? true
+                         :hook (fn [w item]
+                                 (check w item)
+                                 (when (identical? w @parent)
+                                   (swap! seen conj (first item))
+                                   (when (compare-and-set! armed true false) (core/release-world! w))))})
+          _ (reset! parent w)
+          [a b] (core/with-world w [(core/signal 0) (core/signal 0)])
+          notes (atom [])
+          _ (doseq [x [a b]] (add-watch x :n (fn [_ _ _ n] (swap! notes conj [n (rw/g w rw/W-RELEASED)]))))
+          child (core/fork! w {:mergeable? true})]
+      (core/write! (core/in-world child a) 1)
+      (core/write! (core/in-world child b) 2)
+      (core/seal! child)
+      (reset! seen [])
+      (reset! armed true)
+      (is (true? (core/merge! w child)))
+      (is (= [[1 false] [2 false]] @notes) "both writes notified, with their aliases, before T21")
+      (is (= [:write :write :release-world] @seen))
+      (is (true? (rw/g w rw/W-RELEASED)))
+      (is (empty? @*divergences*)))))
+
 (deftest transfer-moves-a-forks-ownership
   (checked
    (let [w (vworld)]

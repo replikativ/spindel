@@ -329,6 +329,10 @@
                            #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
                            q]))
                outcome (fn [op] (try (op) :admitted (catch Exception e (or (:reason (ex-data e)) (:type (ex-data e))))))
+               ;; f's item is queued behind the release before the turn runs
+               queued-behind! (fn [q n pump!]
+                                (loop [i 0] (when (and (< i 500) (= n (count @q))) (Thread/sleep 5) (recur (inc i))))
+                                (pump!))
                closed! (fn [c] (loop [n 0]
                                  (when (and (< n 500) (not (aget ^objects c rw/W-META-CLOSED)))
                                    (Thread/sleep 5) (recur (inc n)))))
@@ -376,14 +380,67 @@
                               _ (core/release-world! c)
                               n (count @q)
                               f (future (outcome #(add-watch a :k (fn [& _]))))]
-                          (loop [i 0] (when (and (< i 500) (= n (count @q))) (Thread/sleep 5) (recur (inc i))))
-                          (pump!)
-                          [c (deref f 5000 ::timeout)]))]]]
-           (doseq [[what run] rows]
+                          (queued-behind! q n pump!)
+                          [c (deref f 5000 ::timeout)]))]
+                     ["a position queued behind a release"
+                      (fn []
+                        (let [[c pump! q] (queued {})
+                              st (core/with-world c (core/stream))
+                              _ (pump!)
+                              _ (core/release-world! c)
+                              n (count @q)
+                              f (future (outcome #(core/position st)))]
+                          (queued-behind! q n pump!)
+                          [c (deref f 5000 ::timeout)]))]
+                     ["a diff queued behind a release of a fork that changed an inherited signal"
+                      (fn []
+                        (let [[c pump! q] (queued {})
+                              s (core/with-world c (core/signal 1))
+                              _ (pump!)
+                              fk (future (core/fork! c {:mergeable? true}))
+                              _ (loop [i 0] (when (and (< i 500) (not (realized? fk))) (pump!) (Thread/sleep 5) (recur (inc i))))
+                              child @fk
+                              _ (core/write! (core/in-world child s) 2)
+                              _ (pump!)
+                              _ (core/release-world! child)
+                              n (count @q)
+                              f (future (outcome #(core/diff child)))]
+                          (queued-behind! q n pump!)
+                          [child (deref f 5000 ::timeout)]))]
+                     ;; the pending ref's creation publishes inside the
+                     ;; registration; T21 runs on another thread while the
+                     ;; alias's commit is paused: refused, or made with its
+                     ;; capsule (T21 waits for the decision), never without
+                     ["a pending resolve-ref whose creation publishes at its registration, T21 racing its commit"
+                      (fn []
+                        (let [[c pump! _] (queued {})
+                              s (core/with-world c (core/signal 0))
+                              pr (core/world-ref s)
+                              paused (promise) go (promise)
+                              reg @#'engine/register-pending!]
+                          (with-redefs-fn {#'engine/register-pending!
+                                           (fn [rg i e]
+                                             (if (= i 3)
+                                               (do (pump!) (let [v (reg rg i e)] (deliver paused true) (deref go 5000 nil) v))
+                                               (reg rg i e)))}
+                            #(let [f (future (try (let [h (core/resolve-ref c pr)]
+                                                    (if (some? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Handle h) 1))
+                                                      :with-capsule :without-capsule))
+                                                  (catch Exception e (:type (ex-data e)))))]
+                               (deref paused 5000 nil)
+                               (core/release-world! c)
+                               (let [t21 (future (pump!))]
+                                 (loop [i 0] (when (and (< i 60) (not (aget ^objects c rw/W-RELEASED))) (Thread/sleep 5) (recur (inc i))))
+                                 (deliver go true)
+                                 (let [r (deref f 5000 ::timeout)]
+                                   (deref t21 5000 nil)
+                                   [c (if (#{::core/released :with-capsule} r) :consistent r)]))))))
+                      :consistent]]]
+           (doseq [[what run expected] rows]
              (let [[c result] (run)]
                (testing what
                  (is (true? (aget ^objects c rw/W-META-CLOSED)) "torn down")
-                 (is (= ::core/released result))
+                 (is (= (or expected ::core/released) result))
                  (is (= 0 (hs/msize (aget ^objects c rw/W-WATCHES))) "no capsule in the torn-down index"))))))))))
 
 (deftest world-neutral-refs-resolve-only-within-the-lineage

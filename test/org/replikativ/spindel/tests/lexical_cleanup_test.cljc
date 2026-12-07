@@ -891,6 +891,45 @@
 (deftest one-shot-effects-admitted-before-claim (check-one-shot-admission finally-call))
 (deftest watches-run-as-host-callbacks (check-watch-domain finally-call))
 
+(deftest watch-key-methods-run-outside-the-lifetime-monitor
+  ;; §3.1: a watch table is computed outside the lifetime monitor and
+  ;; installed under it only if the table is still the one read
+  ;; (identical?), its world still admitted. Nine watches first: the table
+  ;; is a hash map, so adding a key calls its hash.
+  (let [outcome #(try (%) :installed
+                      (catch #?(:clj Exception :cljs :default) e (or (:reason (ex-data e)) (:type (ex-data e)))))
+        key-with (fn [hash-fn]
+                   #?(:clj (reify Object (hashCode [_] (hash-fn) 7) (equals [this o] (identical? this o)))
+                      :cljs (reify IHash (-hash [_] (hash-fn) 7) IEquiv (-equiv [this o] (identical? this o)))))
+        rows (cond-> [["a key whose hash releases the watched world"
+                       (fn [w s _] #(core/release-world! w))
+                       ::core/released]
+                      ["a key whose hash removes and restores a watch: an equal table of another identity"
+                       (fn [_ s f0] (let [once (atom false)]
+                                      #(when (compare-and-set! once false true) (remove-watch s 0) (add-watch s 0 f0))))
+                       :reentrant-watch]
+                      ["a constant-hash key that installs a fresh watch under another key on every hash"
+                       ;; bounded, so the livelock this refuses terminates without the fix
+                       (fn [_ s _] (let [n (atom 0)] #(when (< (swap! n inc) 50) (add-watch s :other (fn [& _])))))
+                       :reentrant-watch]]
+               #?@(:clj [true (conj ["a key whose hash needs the lifetime monitor on another thread"
+                                     (fn [_ _ _]
+                                       (let [other (core/world)]
+                                         #(when (= ::timeout (deref (future (core/with-world other (core/signal 1))) 2000 ::timeout))
+                                            (throw (ex-info "waited for the lifetime monitor" {:reason :waited})))))
+                                     :installed])]))]
+    (doseq [[what hash-fn expected] rows]
+      (let [w (core/world)
+            s (core/with-world w (core/signal 0))
+            f0 (fn [& _])
+            _ (doseq [i (range 9)] (add-watch s i f0))
+            calls (atom 0)
+            h (hash-fn w s f0)
+            k (key-with #(do (swap! calls inc) (h)))]
+        (is (= expected (outcome #(add-watch s k (fn [& _])))) what)
+        (is (= 1 @calls) (str what ": hashed once"))
+        (core/release-world! w)))))
+
 (deftest refused-region-releases-acquisitions
   (let [w (core/world {:slice-ms 0}) seen (atom []) d (core/deferred w)
         r (core/with-world w

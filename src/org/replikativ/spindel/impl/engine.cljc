@@ -1749,7 +1749,7 @@
     (mark-from! w c)
     (maybe-schedule! w c)))
 
-(declare public-link-value)
+(declare public-link-result)
 
 (defn- debtor-result
   "[value err?] of a settled debtor. A link's next position is delivered as
@@ -1759,7 +1759,7 @@
         (task? d) [(g d rw/K-RESULT) (boolean (g d rw/K-ERR))]
         (res? d) [(g d rw/Z-RESULT) (boolean (g d rw/Z-ERR))]
         (instance? Failure (g d rw/X-VALUE)) [(failure-err (g d rw/X-VALUE)) true]
-        (and (link? d) (pos? (gl d rw/VERSION))) [(public-link-value (g d rw/X-VALUE)) false]
+        (and (link? d) (pos? (gl d rw/VERSION))) (public-link-result (g d rw/X-VALUE))
         (g d rw/X-OPEN) [(g d rw/X-VALUE) false]
         ;; Z#53: a closed source keeps a signal's or cell's value and a
         ;; delivered deferred's; a mailbox, a semaphore or an undelivered
@@ -3652,7 +3652,8 @@
              (-add-watch [this k f] (handle-watch! this k f) this)
              (-remove-watch [this k] (handle-unwatch! this k) this)
              (-notify-watches [_ _ _] nil)]))
-#?(:clj (doseq [v [#'->Handle]] (alter-meta! v assoc :no-doc true)))
+;; §3.1: `new-handle` is the only constructor; the factory is not kept
+#?(:clj (ns-unmap 'org.replikativ.spindel.impl.engine '->Handle))
 
 (defn ^:no-doc anchor-world
   "The world of handle `h`, or nil once it was released (T21)."
@@ -3900,13 +3901,12 @@
   (same-id? (rw/creator x) (g w rw/ID)))
 
 (defn- commit-admitted?
-  "The commit-point admission of every operation that binds an alias or
-   inserts into `w`'s watch index, decided once, under the index monitor
-   (`lt/locked`), which T21's teardown takes to clear the index
-   (`finish-metadata!` closes the metadata before): refused once the
-   metadata is closed, or once `w` is released, except in its own cleanup
-   slice (Z#40). Checks before it are fast paths; this one decides. Called
-   under `lt/locked`."
+  "§3.1: whether a handle of `w` may be made, or anything inserted into its
+   watch index: not once its metadata is closed, nor once it is released,
+   except in its own cleanup slice (Z#40). Both fields are written under
+   `w`'s gate and under the lifetime monitor (`mark-released!`,
+   `finish-metadata!`), so the decision holds for one `lt/locked` hold, and
+   for an item of `w`. Called under `lt/locked`."
   [w]
   (not (or (g w rw/W-META-CLOSED) (host-released? w))))
 
@@ -3918,33 +3918,37 @@
 
 (defn- attach-watch-token!
   "Signal and cell aliases share their world's capsule for watch callbacks.
-   It carries no allowance (the generation's carrier does). Inserted at the
-   commit point (`commit-admitted?`); refused, the handle has no capsule.
-   With `admit?` (an alias `resolve-ref` or `in-world` admits) a refusal
-   fails :org.replikativ.spindel.core/released, for any row kind."
-  ([w cell row] (attach-watch-token! w cell row false))
-  ([w cell row admit?]
-   (when (or admit? (watchable-source? row))
-     (lt/locked #(if (commit-admitted? w)
-                   (when (watchable-source? row)
-                     (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell))
-                   (when admit? (throw (released-ex))))))))
+   It carries no allowance (the generation's carrier does). Called under
+   `lt/locked`, in a hold that admitted `w` (`commit-admitted?`)."
+  [w cell row]
+  (when (watchable-source? row)
+    (lt/source-token! (g w rw/W-WATCHES) (g row rw/ID) cell)))
 
 (defn- new-handle
-  "A fresh handle object for `w`, naming `row` (nil: bound later). Its slot
-   is set by the caller: a carrier, unbound, or nil (an inherited row).
-   `admit?`: see `attach-watch-token!`."
-  ([w row] (new-handle w row false))
-  ([w row admit?]
-   (let [cell (object-array 4)
-         h (Handle. (g w rw/W-ANCHOR) cell row)]
-     (aset cell 0 row)
-     (attach-watch-token! w cell row admit?)
-     ;; verify mode: a handle bound at creation records its binding (§4.4)
-     (when row
-       (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
-         (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
-     h)))
+  "§3.1: the only constructor of a handle, of every row kind. In one
+   `lt/locked` hold it admits `w` (`commit-admitted?`), makes the handle of
+   `row` (nil: bound later), attaches its source capsule and runs
+   `(commit h)`, the caller's step that must hold with the decision (a
+   generation join, a registration and bind); `commit` runs no user code.
+   Refused, it returns `(refused)`, else fails
+   :org.replikativ.spindel.core/released. The handle's slot is set by the
+   caller: a carrier, unbound, or nil (an inherited row)."
+  ([w row] (new-handle w row nil nil))
+  ([w row commit] (new-handle w row commit nil))
+  ([w row commit refused]
+   (lt/locked
+    #(if-not (commit-admitted? w)
+       (if refused (refused) (throw (released-ex)))
+       (let [cell (object-array 4)
+             h (Handle. (g w rw/W-ANCHOR) cell row)]
+         (aset cell 0 row)
+         (attach-watch-token! w cell row)
+         ;; verify mode: a handle bound at creation records its binding (§4.4)
+         (when row
+           (when-let [st (verify-stamp! (g w rw/W-FAMILY))]
+             (handle-event! (g w rw/W-FAMILY) [:h-bind (intern-handle! (g w rw/W-FAMILY) h) st (rw/creator row) (id-of row)])))
+         (when commit (commit h))
+         h)))))
 
 (defn- start-gen!
   "Inside an item of `w`: the generation of own row `x` that a new alias
@@ -3993,14 +3997,16 @@
   "An alias of row `x` in `w` (`in-world`, `resolve-ref`, a delivered
    position): joins a live generation of an own row without the gate, else
    is unbound until its first operation (A4); an inherited row's alias
-   carries nothing. `admit?`: see `attach-watch-token!`."
-  ([w x] (alias! w x false))
-  ([w x admit?]
-   (let [h (new-handle w x admit?)]
-     (when (own-row? w x)
-       (aset ^objects (.-cell ^Handle h) 3
-             (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot)))
-     h)))
+   carries nothing. Made by `new-handle`, the join in its hold; `refused`
+   as there."
+  ([w x] (alias! w x nil))
+  ([w x refused]
+   (new-handle w x
+               (fn [h]
+                 (when (own-row? w x)
+                   (aset ^objects (.-cell ^Handle h) 3
+                         (or (when-let [g0 (g x rw/HREF)] (gen-join! g0)) unbound-slot))))
+               refused)))
 
 (defn- acquire-alias!
   "A4, under `w`'s gate: the first operation of unbound alias `h` of own row
@@ -4114,15 +4120,17 @@
    fresh one for the creation's own handle, the creation's for an alias."
   ([w] (top-handle w nil))
   ([w kind] (top-handle w kind (pending-registry (g w rw/ID))))
-  ([w kind reg]
-   (let [h (new-handle w nil)
-         ^objects cell (.-cell ^Handle h)]
-     (aset cell 3 unbound-slot)
-     (aset cell 2 (cond-> {:pending reg} kind (assoc :kind kind)))
-     ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
-     (when-let [es (:handle-events (g w rw/W-FAMILY))]
-       (swap! es conj [:h-create (intern-handle! (g w rw/W-FAMILY) h)]))
-     h)))
+  ([w kind reg] (top-handle w kind reg nil))
+  ([w kind reg commit]
+   (new-handle w nil
+               (fn [h]
+                 (let [^objects cell (.-cell ^Handle h)]
+                   (aset cell 3 unbound-slot)
+                   (aset cell 2 (cond-> {:pending reg} kind (assoc :kind kind)))
+                   ;; verify mode: a creation's handle, which an :unbound refusal names (§4.4)
+                   (when-let [es (:handle-events (g w rw/W-FAMILY))]
+                     (swap! es conj [:h-create (intern-handle! (g w rw/W-FAMILY) h)]))
+                   (when commit (commit h)))))))
 
 (defn- handle-event!
   "Verify mode: appends `event` to family `fam`'s handle events."
@@ -4169,17 +4177,17 @@
   "An alias handle resolved from a pending ref (`resolve-ref`) receives the
    row when its creating item commits: the row, its source token in its
    world, and the creation's generation (S5: the counting boundary is the
-   binding; an alias released before it is not counted)."
-  [h row gen]
+   binding; an alias released before it is not counted). Called under
+   `lt/locked`: `w` is the alias's world when that hold admitted it (its
+   source capsule is attached), else nil."
+  [h row gen w]
   (let [^objects cell (.-cell ^Handle h)
         st (rw/locking-row cell (aset cell 0 row) (verify-stamp! (handle-family h)))]
     ;; recorded through the family: the world may complete meanwhile and
     ;; let go of the anchor, but the stamp was taken (§4.4)
     (when st
       (handle-event! (handle-family h) [:h-bind (intern-handle! (handle-family h) h) st (rw/creator row) (id-of row)]))
-    ;; its world may be released meanwhile: a released world's handles reach
-    ;; no world (anchor) and take no source token
-    (when-let [w (anchor-world h)] (attach-watch-token! w cell row))
+    (when w (attach-watch-token! w cell row))
     (when gen
       (rw/locking-row cell
                       (when (identical? unbound-slot (aget cell 3))
@@ -4202,9 +4210,12 @@
         [st aliases] (publish-pending! (:pending (aget cell 2)) cell row (handle-family h))]
     (when st
       (handle-event! (handle-family h) [:h-bind (intern-handle! (handle-family h) h) st (rw/creator row) (id-of row)]))
-    (attach-watch-token! w cell row)
-    (doseq [a aliases]
-      (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen)))
+    ;; one decision for the creation's capsule and every alias bound with
+    ;; it (§3.1); they are all of `w` (S5)
+    (lt/locked #(let [aw (when (commit-admitted? w) w)]
+                  (when aw (attach-watch-token! w cell row))
+                  (doseq [a aliases]
+                    (when-let [alias (hs/deref-weak a)] (bind-alias! alias row gen aw)))))
     (when-not (rw/locking-row cell
                               (when (identical? unbound-slot (aget cell 3))
                                 (aset cell 3 c)
@@ -4418,9 +4429,11 @@
 (defn- public-position
   "B4: the public position for `w` of engine link handle `eh` (a stream's
    tail, a realized link's next pointer): a fresh alias each time, so
-   releasing one invalidates only that object; the engine keeps `eh`."
-  [w eh]
-  (if (instance? Handle eh) (alias! w (rw/origin (handle-row w eh))) eh))
+   releasing one invalidates only that object; the engine keeps `eh`.
+   `refused` as for `new-handle`."
+  ([w eh] (public-position w eh nil))
+  ([w eh refused]
+   (if (instance? Handle eh) (alias! w (rw/origin (handle-row w eh)) refused) eh)))
 
 ;; ---------------------------------------------------------------------------
 ;; The command decision (§4.4). `write!`, `post!`, `deliver!`, `append!`,
@@ -4557,13 +4570,18 @@
       (handle-event! (g w rw/W-FAMILY) [:h-unlogged (aget ^objects ev 0) (aget ^objects ev 1)])))
   nil)
 
-(defn- public-link-value
-  "A realized link's value as delivered in the processed world: its next
-   position is a public alias (B4)."
+(defn- public-link-result
+  "A realized link's [value err?] as delivered in the processed world: its
+   next position is a public alias (B4). Where the constructor refuses it
+   (§3.1), the error is the engine's release condition, as T21 delivers it."
   [v]
   (if (and (vector? v) (== 2 (count v)) (instance? Handle (nth v 1)))
-    (if-let [w (processing-world*)] (assoc v 1 (public-position w (nth v 1))) v)
-    v))
+    (if-let [w (processing-world*)]
+      (if-let [p (public-position w (nth v 1) (constantly nil))]
+        [(assoc v 1 p) false]
+        [(released-ex) true])
+      [v false])
+    [v false]))
 
 (defn- debtor-row [w id type size owner key at handles]
   (let [x (rw/new-row (g w rw/W-EPOCH) (g w rw/ID) size)]
@@ -7665,9 +7683,9 @@
       :cljs [IEquiv
              (-equiv [this o]
                      (or (identical? this o)
-                         (and bound? (instance? Ref o) (.-bound? o)
-                              (identical? family (.-family o))
-                              (identical? (aget cell 0) (aget (.-cell o) 0)))))
+                         (and bound? (instance? Ref o) (.-bound? ^Ref o)
+                              (identical? family (.-family ^Ref o))
+                              (identical? (aget cell 0) (aget (.-cell ^Ref o) 0)))))
              IHash
              (-hash [this] (if bound? hc (goog/getUid this)))]))
 #?(:clj (doseq [v [#'->Ref]] (alter-meta! v assoc :no-doc true)))
@@ -7752,21 +7770,19 @@
    the row's ID, an ancestor never inherits). There the alias is unbound,
    like the creation's own handle (H2), registered with the creation, and is
    bound when the item commits (`bind-handle!`), or at once if it did. The
-   caller checked that `w` is the creating world (`require-creator!`). The
-   alias is made, registered and, published already, bound at the commit
-   point (`commit-admitted?`); the registration refuses a refused creation
-   last."
+   caller checked that `w` is the creating world (`require-creator!`). One
+   decision (`new-handle`'s) covers the alias, its registration and, the
+   creation published already, its bind and capsule; the registration
+   refuses a refused creation last."
   [w reg ^Creation creation]
-  (lt/locked
-   #(do (require-commit-admission! w)
-        (let [h (top-handle w nil reg)]
-          (when creation
-            (aset ^objects (.-cell ^Handle h) 2 {:pending reg :creation creation})
-            ;; verify mode: the alias names its creation (§4.4)
-            (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-handle! (g w rw/W-FAMILY) h) (.-hid creation)]))
-          (when-let [row (register-pending! reg 3 (hs/weak h))]
-            (bind-alias! h row (g row rw/HREF)))
-          h))))
+  (top-handle w nil reg
+              (fn [h]
+                (when creation
+                  (aset ^objects (.-cell ^Handle h) 2 {:pending reg :creation creation})
+                  ;; verify mode: the alias names its creation (§4.4)
+                  (handle-event! (g w rw/W-FAMILY) [:h-alias (intern-handle! (g w rw/W-FAMILY) h) (.-hid creation)]))
+                (when-let [row (register-pending! reg 3 (hs/weak h))]
+                  (bind-alias! h row (g row rw/HREF) w)))))
 
 (defn ^:no-doc resolve-ref
   "The handle of `r`'s row in `w` (default: the current world). The row must
@@ -7789,11 +7805,11 @@
      (require-inherited! w (.-family ^Ref r) x)
      (when-not x (require-creator! w (.-creator ^Ref r)))
      ;; liveness: a released world makes no alias and attaches no watch
-     ;; (its own finalizers excepted, Z#40); a fast path, decided again at
-     ;; the commit point (`commit-admitted?`)
+     ;; (its own finalizers excepted, Z#40); a fast path, decided by the
+     ;; constructor (`new-handle`)
      (when (host-released? w) (throw (released-ex)))
      (if x
-       (alias! w (rw/origin x) true)
+       (alias! w (rw/origin x))
        (do (require-unrefused! (aget ^objects cell 1))
            (pending-alias w (aget ^objects cell 1) (aget ^objects cell 2)))))))
 
@@ -7943,38 +7959,74 @@
   (handle-swap! :swap-changed! h #(apply f % args) (fn [old n] (not= old n)) false))
 
 (defn- handle-row-id [h] (aget ^objects (aget ^objects (.-cell ^Handle h) 0) rw/ID))
+(def ^:private ^:dynamic *installs*
+  "The installations (`install!`) this thread is computing a table for,
+   innermost first: [storage flag] pairs. A nested installation that
+   completes on the same storage sets the flag."
+  nil)
+
+(defn- install!
+  "§3.1 decision 2: replaces a table (watch callbacks, savepoint handlers)
+   without running user code under the lifetime monitor. Under it: `admit!`
+   (throws), `(locate)` the storage and read its table m0 (`read`). Outside
+   it: m1 = (f m0), where the keys' hash and equality run. Under it again:
+   `admit!`, and m1 is stored (`write!`) only if the storage still holds m0
+   itself (`identical?`, no key method). Else another installation
+   completed meanwhile: from this thread (reentry from a key method or
+   callback) it fails :org.replikativ.spindel.core/invalid
+   :reentrant-watch; from another thread, which made progress, it
+   retries."
+  [admit! locate read write! f]
+  (loop []
+    (let [[st m0] (lt/locked #(do (admit!) (let [st (locate)] [st (read st)])))
+          flag (volatile! false)
+          m1 (binding [*installs* (cons [st flag] *installs*)] (f m0))]
+      (if (lt/locked #(do (admit!)
+                          (when (identical? (read st) m0) (write! st m1) true)))
+        (do (doseq [[st' fl] *installs*] (when (identical? st' st) (vreset! fl true)))
+            m1)
+        (if @flag
+          (throw (invalid-ex :reentrant-watch "the table changed under its own installation, from this thread"))
+          (recur))))))
+
+(defn- callbacks-of [c] @(:callbacks c))
+(defn- set-callbacks! [c m] (vreset! (:callbacks c) m))
+
 (defn- handle-watch-at!
-  "In `w`'s item: `f` on the capsule of `h`'s row, at the commit point
-   (`commit-admitted?`), with the capsule's lookup or insertion: an item
-   admitted before T21 and processed after it is refused, so no callback
-   and no capsule reaches a torn-down index."
-  [h w f]
+  "In `w`'s item: `op` on the callbacks of the capsule of `h`'s row (nil:
+   read them), admitted at the commit point (`commit-admitted?`) with the
+   capsule's lookup or insertion (`install!`): an item admitted before T21
+   and processed after it is refused, so no callback and no capsule
+   reaches a torn-down index."
+  [h w op]
   (require-handle :watch w h)
-  (let [cell (.-cell ^Handle h) row (handle-row w h)]
+  (let [cell (.-cell ^Handle h) row (handle-row w h)
+        admit! #(require-commit-admission! w)
+        locate #(if (identical? w (anchor-world h))
+                  (aget ^objects cell 1)
+                  (let [owner (or (:foreign-owner (aget ^objects cell 2))
+                                  (let [o (lt/owner)]
+                                    (aset ^objects cell 2 (assoc (aget ^objects cell 2) :foreign-owner o)) o))]
+                    (lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) (g row rw/ID) owner)))]
     (when-not (watchable-source? row)
       (throw (invalid-ex :watch "watches are supported on signals and cells")))
-    (lt/locked
-     #(do (require-commit-admission! w)
-          (f (if (identical? w (anchor-world h))
-               (aget ^objects cell 1)
-               (let [owner (or (:foreign-owner (aget ^objects cell 2))
-                               (let [o (lt/owner)]
-                                 (aset ^objects cell 2 (assoc (aget ^objects cell 2) :foreign-owner o)) o))]
-                 (lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) (g row rw/ID) owner))))))))
+    (if op
+      (install! admit! locate callbacks-of set-callbacks! op)
+      (lt/locked #(do (admit!) (callbacks-of (locate)))))))
 
-(defn- handle-watch-op! [h f]
+(defn- handle-watch-op! [h op]
   (try
     (let [w (world-of h)]
-      (host-call! w #(handle-watch-at! h w f)))
+      (host-call! w #(handle-watch-at! h w op)))
     (finally (hs/fence! h))))
 
 (defn- watch-registration [k f]
   (require-body!)
-  #(lt/add-watch! % k f))
+  #(assoc % k f))
 
 (defn- handle-watch! [h k f] (handle-watch-op! h (watch-registration k f)))
-(defn- handle-unwatch! [h k] (handle-watch-op! h #(lt/remove-watch! % k)))
-(defn- handle-watches [h] (handle-watch-op! h #(deref (:callbacks %))))
+(defn- handle-unwatch! [h k] (handle-watch-op! h #(dissoc % k)))
+(defn- handle-watches [h] (handle-watch-op! h nil))
 
 (defn- handle-claim!
   "(d v) delivers a deferred, (mb v) posts to a mailbox: the command's
@@ -8038,16 +8090,18 @@
     (when-not (identical? family (g w rw/W-FAMILY)) (throw (missing-state id)))
     w))
 
-(defn- atom-watch-op! [ref family id owner f]
+(defn- atom-watch-op!
+  "`op` on the atom's watch callbacks in the current world (nil: read them),
+   as a handle's watch (`handle-watch-at!`)."
+  [ref family id owner op]
   (try
-    (let [w (atom-world family id)]
-      ;; at the commit point (`commit-admitted?`), as a handle's watch
-      (host-call! w #(lt/locked
-                      (fn []
-                        (require-commit-admission! w)
-                        (if (contains? (g w rw/W-ATOMS) id)
-                          (f (lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) id owner))
-                          (throw (missing-state id)))))))
+    (let [w (atom-world family id)
+          admit! #(do (require-commit-admission! w)
+                      (when-not (contains? (g w rw/W-ATOMS) id) (throw (missing-state id))))
+          locate #(lt/owned-token! (g w rw/W-WATCHES) (g w rw/ID) id owner)]
+      (host-call! w #(if op
+                       (install! admit! locate callbacks-of set-callbacks! op)
+                       (lt/locked (fn [] (admit!) (callbacks-of (locate)))))))
     (finally (hs/fence! ref))))
 
 (defn- atom-op!
@@ -8072,8 +8126,8 @@
        (deref [this] (atom-op! this family id (fn [v] [v v])))
        clojure.lang.IRef
        (addWatch [this k f] (atom-watch-op! this family id watch-owner (watch-registration k f)) this)
-       (removeWatch [this k] (atom-watch-op! this family id watch-owner #(lt/remove-watch! % k)) this)
-       (getWatches [this] (atom-watch-op! this family id watch-owner #(deref (:callbacks %))))
+       (removeWatch [this k] (atom-watch-op! this family id watch-owner #(dissoc % k)) this)
+       (getWatches [this] (atom-watch-op! this family id watch-owner nil))
        (getValidator [this] (hs/fence! this) nil)
        (setValidator [this _] (try (throw (invalid-ex :validator "atoms take no validator"))
                                    (finally (hs/fence! this))))
@@ -8100,7 +8154,7 @@
        IMeta (-meta [_] mta)
        IWatchable
        (-add-watch [this k f] (atom-watch-op! this family id watch-owner (watch-registration k f)) this)
-       (-remove-watch [this k] (atom-watch-op! this family id watch-owner #(lt/remove-watch! % k)) this)
+       (-remove-watch [this k] (atom-watch-op! this family id watch-owner #(dissoc % k)) this)
        (-notify-watches [_ _ _] nil)
        IReset (-reset! [this n] (atom-op! this family id (fn [_] [n n])))
        ISwap
@@ -9210,7 +9264,9 @@
 
 (defn- mark-released! [w]
   (when-not (g w rw/W-CLOSE) (throw (invalid-ex :invariant "T21 requires a close request")))
-  (s! w rw/W-RELEASED true)
+  ;; under the lifetime monitor too: a handle constructor's decision holds
+  ;; for its hold (§3.1)
+  (lt/locked #(s! w rw/W-RELEASED true))
   ;; later host submissions are refused at their reservation, without
   ;; touching its count (`reserve!`)
   (hs/submit-release! (g w rw/W-SUBMITTING)))
@@ -9393,9 +9449,10 @@
                  (let [root (rv w (g w rw/W-ROOT))]
                    (and (zero? (hs/oset-count (g root rw/S-TASKS)))
                         (zero? (acount (g root rw/S-CHILDREN)))))))
-    (s! w rw/W-META-CLOSED true)
+    ;; closed and cleared in one hold of the lifetime monitor (§3.1)
+    (lt/locked #(do (s! w rw/W-META-CLOSED true)
+                    (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))))
     (s! w rw/W-ATOMS {})
-    (lt/clear-index! (g w rw/W-WATCHES) (g w rw/ID))
     (lt/unregister-world! (g w rw/W-FAMILY) (g w rw/ID))))
 
 (defn ^:no-doc open-scope!
@@ -9537,7 +9594,7 @@
     (when reg (require-creator! w (aget ^objects reg 4)))
     (when (host-released? w) (throw (released-ex)))
     (if x
-      (alias! w (rw/origin x) true)
+      (alias! w (rw/origin x))
       (do (require-unrefused! reg)
           (pending-alias w reg (pending-creation h))))))
 
@@ -9995,6 +10052,12 @@
          (let [[tag x] @p] (if (= :org.replikativ.spindel.core/threw tag) (throw x) x))))
      :cljs (host-call-for! op lo f)))
 
+(def ^:private ^:dynamic *batch*
+  "A checked merge batch on this thread: [parent deferred]. A close of the
+   parent requested inside it sets `deferred`; the merge dispatches T21
+   after the batch (§3.1)."
+  nil)
+
 (defn- merge-target-live?
   "B3: a merge adopts into a live parent: not released, not shut, no close
    requested (T21 may still be queued after a request in the same item), and
@@ -10081,21 +10144,27 @@
             false
             ;; the child's gate is held through the decision, the adoption
             ;; and the close request (B3): no unseal, write or admission of
-            ;; the child commits in between
-            (try
-              (if-let [es (merge-entries parent child resolve)]
-                ;; Settle the complete batch before a watch can release an alias (SF3).
-                (let [notes (mapv (fn [[basis v]]
-                                    (let [x (rv parent basis)
-                                          old (write-row! parent x v nil)]
-                                      [(g x rw/ID) (alias! parent (rw/origin x)) old v]))
-                                  es)]
-                  (request-close! child nil)
-                  (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
-                  true)
-                false)
-              ;; the child's queued work runs after the parent's gate (S4)
-              (finally (release-second-gate! child))))))))))
+            ;; the child commits in between. A close of the parent requested
+            ;; in the batch (a commit hook, a watch) is deferred past it: T21
+            ;; never runs between its writes and their aliases (§3.1)
+            (let [deferred (volatile! false)]
+              (try
+                (binding [*batch* [parent deferred]]
+                  (if-let [es (merge-entries parent child resolve)]
+                    ;; Settle the complete batch before a watch can release an alias (SF3).
+                    (let [notes (mapv (fn [[basis v]]
+                                        (let [x (rv parent basis)
+                                              old (write-row! parent x v nil)]
+                                          [(g x rw/ID) (alias! parent (rw/origin x)) old v]))
+                                      es)]
+                      (request-close! child nil)
+                      (doseq [[id ref old v] notes] (notify-watches! parent id ref old v))
+                      true)
+                    false))
+                ;; the child's queued work runs after the parent's gate (S4)
+                (finally
+                  (try (release-second-gate! child)
+                       (finally (when @deferred (dispatch-after! parent #(release-world* parent)))))))))))))))
 
 (defn ^:no-doc seal!
   "C2 (§9): `w` refuses host admissions (task and computation starts,
@@ -10247,7 +10316,10 @@
         [request first?] (if origin
                            (lt/with-ownership (g target rw/W-FAMILY) request!)
                            (request!))]
-    (when first? (dispatch-after! target #(release-world* target)))
+    (when first?
+      (if (and *batch* (identical? target (nth *batch* 0)))
+        (vreset! (nth *batch* 1) true)
+        (dispatch-after! target #(release-world* target))))
     request))
 
 (defn ^:no-doc close-world!
@@ -10702,13 +10774,14 @@
   "Merges `table` ({site handler}) into `w`'s savepoint handlers; a handler is
    called with the publication after the publishing commit (H3). `:default`
    matches every site without its own entry. Not a host item: it works on
-   any thread, also before a non-inline world runs. Concurrent updates
-   serialize under the lifetime monitor; a savepoint basis refuses it (S1,
-   frozen)."
+   any thread, also before a non-inline world runs. Installed as a watch
+   table is (`install!`): merged outside the lifetime monitor, stored under
+   it if no other installation completed meanwhile (another thread's:
+   retried). A savepoint basis refuses it (S1, frozen)."
   [w table]
   (require-world :install-handlers w)
   (refuse-frozen! w)
-  (lt/locked #(s! w rw/W-SP-HANDLERS (merge (g w rw/W-SP-HANDLERS) table)))
+  (install! (fn []) (constantly w) #(g % rw/W-SP-HANDLERS) #(s! %1 rw/W-SP-HANDLERS %2) #(merge % table))
   w)
 
 (defn ^:no-doc savepoint-effect!

@@ -7,7 +7,8 @@
             [org.replikativ.spindel.core :as core]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]
-            #?@(:clj [[org.replikativ.spindel.impl.engine :as engine]
+            #?@(:clj [[clojure.string :as str]
+                      [org.replikativ.spindel.impl.engine :as engine]
                       [org.replikativ.spindel.impl.rows :as rw]])))
 
 (defn- in-fresh-world [f]
@@ -156,3 +157,25 @@
            (is (not= r (core/world-ref h)))
            (is (= r r)))
          (finally (drain!) (core/release-world! w) (drain!))))))
+
+#?(:clj
+   (deftest handles-have-one-constructor
+     ;; §3.1: every handle is made by `new-handle`, which admits its world;
+     ;; capsules are inserted only by it, by the binds and by the watch
+     ;; installation. Each occurrence is located in its top-level form.
+     (let [files (filter #(re-find #"\.clj[cs]?$" (.getName ^java.io.File %))
+                         (file-seq (java.io.File. "src")))
+           forms (fn [^java.io.File f]
+                   (let [text (slurp f)]
+                     (map (fn [form] [(.getPath f) (second (re-find #"^\((?:defn-?|def|defmacro|deftype)\s+(?:\^:\S+\s+)*(\S+)" form)) form])
+                          (str/split text #"\n(?=\()"))))
+           sites (fn [needle]
+                   (set (for [f files [path fname form] (forms f)
+                              :when (str/includes? form needle)]
+                          [(.getName (java.io.File. ^String path)) fname])))]
+       (is (= #{["engine.cljc" "new-handle"]} (sites "(Handle. ")) "one construction site")
+       (is (nil? (resolve 'org.replikativ.spindel.impl.engine/->Handle)) "no factory")
+       (is (= #{["engine.cljc" "attach-watch-token!"]} (sites "(lt/source-token! ")))
+       (is (= #{["engine.cljc" "handle-watch-at!"] ["engine.cljc" "atom-watch-op!"]} (sites "(lt/owned-token! ")))
+       (is (= #{["engine.cljc" "new-handle"] ["engine.cljc" "bind-alias!"] ["engine.cljc" "bind-handle!"]}
+              (sites "(attach-watch-token! "))))))
