@@ -321,26 +321,70 @@
          (is (= ::core/released (:type (try (core/resolve-ref child r) nil (catch Exception e (ex-data e))))))
          (is (= :lineage (:reason (try (core/resolve-ref child (core/world-ref (core/signal other 1))) nil
                                        (catch Exception e (ex-data e)))))))
-       (testing "a resolve paused after its liveness check, while the world is released and its watch index torn down"
-         (let [late (core/fork! w)
-               paused (promise) resume (promise)
-               alias! @#'engine/alias!
-               watches #(hs/msize (aget ^objects late rw/W-WATCHES))
-               resolved (with-redefs-fn {#'engine/alias! (fn [& args] (deliver paused true) (deref resume 5000 nil)
-                                                           (apply alias! args))}
-                          #(let [f (future (try (core/resolve-ref late r) :resolved
-                                                (catch Exception e (:type (ex-data e)))))]
-                             (deref paused 5000 nil)
-                             (core/release-world! late)
-                             (is (true? (core/await-complete late 5000 ::timeout)))
-                             (loop [n 0]
-                               (when (and (< n 500) (not (aget ^objects late rw/W-META-CLOSED)))
-                                 (Thread/sleep 5) (recur (inc n))))
-                             (is (true? (aget ^objects late rw/W-META-CLOSED)) "torn down")
-                             (deliver resume true)
-                             (deref f 5000 ::timeout)))]
-           (is (= ::core/released resolved))
-           (is (= 0 (watches)) "no capsule in the torn-down index")))))))
+       (testing "commit-point admission: a check passed before T21's teardown is decided again where the operation commits"
+         (let [queued (fn [opts]
+                        (let [q (atom clojure.lang.PersistentQueue/EMPTY)
+                              ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))]
+                          [(core/world (merge {:inline? false :executor ex} opts))
+                           #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
+                           q]))
+               outcome (fn [op] (try (op) :admitted (catch Exception e (or (:reason (ex-data e)) (:type (ex-data e))))))
+               closed! (fn [c] (loop [n 0]
+                                 (when (and (< n 500) (not (aget ^objects c rw/W-META-CLOSED)))
+                                   (Thread/sleep 5) (recur (inc n)))))
+               ;; op runs on another thread and pauses in var v (before or
+               ;; after its original); teardown! runs; the op resumes
+               paused (fn [v after? op teardown!]
+                        (let [p (promise) go (promise) orig @v
+                              pause #(do (deliver p true) (deref go 5000 nil))]
+                          (with-redefs-fn {v (fn [& args]
+                                               (if after?
+                                                 (let [x (apply orig args)] (pause) x)
+                                                 (do (pause) (apply orig args))))}
+                            #(let [f (future (outcome op))]
+                               (deref p 5000 nil)
+                               (teardown!)
+                               (deliver go true)
+                               (deref f 5000 ::timeout)))))
+               rows [["a bound resolve-ref, paused after its liveness check"
+                      (fn []
+                        (let [late (core/fork! w)]
+                          [late (paused #'engine/alias! false #(core/resolve-ref late r)
+                                        #(do (core/release-world! late)
+                                             (core/await-complete late 5000 ::timeout)
+                                             (closed! late)))]))]
+                     ["a pending resolve-ref whose creation publishes during the pause"
+                      (fn []
+                        (let [[c pump!] (queued {})
+                              s (core/with-world c (core/signal 0))
+                              pr (core/world-ref s)]
+                          [c (paused #'engine/pending-alias false #(core/resolve-ref c pr)
+                                     #(do (pump!) (core/release! s) (core/release-world! c) (pump!)))]))]
+                     ["an in-world paused after its registry check, while its creation is refused"
+                      (fn []
+                        (let [[c pump!] (queued {})
+                              _ (core/release-world! c)
+                              h (core/with-world c (core/signal 0))]
+                          [c (paused #'engine/require-unrefused! true #(core/in-world c h) pump!)]))]
+                     ["an add-watch queued through a surviving alias before T21, run after the teardown"
+                      (fn []
+                        (let [[c pump! q] (queued {:budget 1})
+                              s (core/with-world c (core/signal 0))
+                              _ (pump!)
+                              a (core/resolve-ref c (core/world-ref s))
+                              _ (core/release! s)
+                              _ (core/release-world! c)
+                              n (count @q)
+                              f (future (outcome #(add-watch a :k (fn [& _]))))]
+                          (loop [i 0] (when (and (< i 500) (= n (count @q))) (Thread/sleep 5) (recur (inc i))))
+                          (pump!)
+                          [c (deref f 5000 ::timeout)]))]]]
+           (doseq [[what run] rows]
+             (let [[c result] (run)]
+               (testing what
+                 (is (true? (aget ^objects c rw/W-META-CLOSED)) "torn down")
+                 (is (= ::core/released result))
+                 (is (= 0 (hs/msize (aget ^objects c rw/W-WATCHES))) "no capsule in the torn-down index"))))))))))
 
 (deftest world-neutral-refs-resolve-only-within-the-lineage
   (checked
