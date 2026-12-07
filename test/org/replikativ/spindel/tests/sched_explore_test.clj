@@ -899,7 +899,7 @@
   "Runs an inline `host!` on a world, abandoning the run when the
    submitting thread stands at :submit-leave! (it holds the gate, its
    cleanup not yet in scope). The run's result, its gates and whether the
-   JVM was tainted (the taint is cleared again)."
+   JVM is tainted (never cleared: a taint stands for the JVM's life)."
   []
   (let [gates (atom nil)
         choose (fn [run en cur _k]
@@ -914,20 +914,22 @@
                                          (fn [_] (dotimes [_ 20] (sched/yield! :other)))]}
                               choose {:stall-ms 500 :label :abort-at-submit-leave})))
         tainted @@#'sched/tainted]
-    (reset! @#'sched/tainted nil)
     {:r r :held (count (filter #(.isLocked ^java.util.concurrent.locks.ReentrantLock %) @@gates)) :tainted tainted}))
 
 (deftest abort-defers-across-ingress-handoff
   ;; abandoned between the reservation's end and the queue check, the
   ;; submitting thread runs on to the gate's release: nothing is stranded
   (let [{:keys [r held tainted]} (abort-at-submit-leave)]
+    (is (not= :explorer-tainted (:outcome r)))
     (is (some? (:counts r)))
     (is (= 0 held))
     (is (nil? tainted) (pr-str tainted))))
 
-(deftest abort-taints-only-when-something-survives
+(deftest ^:taint abort-taints-only-when-something-survives
+  ;; Taints its JVM for good: excluded from the default runs (`-e :taint`),
+  ;; run on its own (`clojure -X:test :nses [<this ns>] :includes [:taint]`).
   (let [quick {:setup (fn [] nil) :threads [(fn [_] (sched/yield! :a) 1)]}]
-    (testing "a livelock that unwinds completely: the next exploration runs"
+    (testing "a livelock that unwinds completely: the next run runs"
       (let [r (sched/run-once {:setup (fn [] nil) :threads [(fn [_] (loop [] (sched/yield! :spin) (recur)))]}
                               (sched/replay-chooser []) {:max-steps 500 :label :livelock-clean})]
         (is (= [:livelock] (mapv :outcome (:violations r))))
@@ -939,16 +941,13 @@
                                :threads [(fn [_] (.await latch) nil)]}
                               (sched/replay-chooser []) {:stall-ms 300 :label :stranded})
             later (sched/run-once quick (sched/replay-chooser []) {})]
-        (try
-          (is (= :stuck (:outcome r)))
-          (is (some #(= :tainted (first %)) (filter vector? (:violations r))) (pr-str (:violations r)))
-          (is (= :explorer-tainted (:outcome later)))
-          (is (= :stranded (:scenario (second (first (:violations later))))) (pr-str (:violations later)))
-          (finally
-            ;; this test only: end the stranded thread and clear the taint
-            (.countDown latch)
-            (reset! @#'sched/tainted nil)))
-        (is (= :complete (:outcome (sched/run-once quick (sched/replay-chooser []) {}))))))))
+        (is (= :stuck (:outcome r)))
+        (is (some #(= :tainted (first %)) (filter vector? (:violations r))) (pr-str (:violations r)))
+        (is (= :explorer-tainted (:outcome later)))
+        (is (= :stranded (:scenario (second (first (:violations later))))) (pr-str (:violations later)))
+        ;; the worker ends; the taint stays
+        (.countDown latch)
+        (is (= :explorer-tainted (:outcome (sched/run-once quick (sched/replay-chooser []) {}))))))))
 
 (deftest injected-defects-are-found
   (testing "run-after! runs the action lane before the engine lane"

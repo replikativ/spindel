@@ -85,11 +85,6 @@
   []
   (when-let [m (current)] (not (aborted? (run-of m)))))
 
-(defn- abandoned?
-  "Whether this thread is a managed thread of an abandoned run."
-  []
-  (when-let [m (current)] (aborted? (run-of m))))
-
 ;; Set once an abandoned run leaves a thread alive or a gate or mutex held:
 ;; every later run in this JVM is refused (`run-once`).
 (defonce ^:private tainted (atom nil))
@@ -386,6 +381,8 @@
   (let [^ReentrantLock l (or (.get ^java.util.IdentityHashMap (:mutexes run) o)
                              (let [l (ReentrantLock.)] (.put ^java.util.IdentityHashMap (:mutexes run) o l) l))
         [acq rel] site]
+    ;; an abandoned run's thread acquires nothing more
+    (when (aborted? run) (throw abort-error))
     (if (.isHeldByCurrentThread l)
       (.lock l)
       (loop []
@@ -616,26 +613,28 @@
                          (let [g (managed-lock)] (vswap! (:gates (run-of m)) conj g) g)
                          (lock0)))
       #'hs/mpsc (fn [] (if (current) (managed-queue) (mpsc0)))
+      ;; a thread of a run always takes the managed branch (by membership,
+      ;; read once), which refuses every acquisition once the run is
+      ;; abandoned; only a thread of no run takes the raw one
       #'hs/lock! (fn [^ReentrantLock lk]
-                   ;; an abandoned run's thread acquires nothing more
-                   (when (abandoned?) (throw abort-error))
-                   (if (and (managed?) (not (.isHeldByCurrentThread lk)))
-                     (loop []
-                       (yield! :lock! #(not (.isLocked lk)) false)
-                       (when-not (.tryLock lk) (recur)))
+                   (if-let [m (current)]
+                     (do (when (aborted? (run-of m)) (throw abort-error))
+                         (if (.isHeldByCurrentThread lk)
+                           (.lock lk)
+                           (loop []
+                             (yield! :lock! #(not (.isLocked lk)) false)
+                             (when-not (.tryLock lk) (recur)))))
                      (lock!0 lk))
                    nil)
       ;; the close monitor and the family ownership lock as managed mutexes
       #'engine/with-close-lock (fn [w f]
-                                 (when (abandoned?) (throw abort-error))
-                                 (if (managed?)
-                                   (with-mutex (run-of (current)) (aget ^objects w rw/W-LOCK)
+                                 (if-let [m (current)]
+                                   (with-mutex (run-of m) (aget ^objects w rw/W-LOCK)
                                      [:close-lock :close-unlock] f)
                                    (close-lock0 w f)))
       #'lt/with-ownership (fn [family f]
-                            (when (abandoned?) (throw abort-error))
-                            (if (managed?)
-                              (with-mutex (run-of (current)) (:ownership-lock family)
+                            (if-let [m (current)]
+                              (with-mutex (run-of m) (:ownership-lock family)
                                 [:ownership-lock :ownership-unlock] f)
                               (ownership0 family f)))
       #'hs/fresh-thread! (fn [f]
@@ -763,9 +762,19 @@
 (defn- run-once*
   [scenario choose {:keys [labels stall-ms max-steps label] :or {stall-ms 10000 max-steps 200000} :as opts}]
   (let [run (new-run scenario choose labels)
-        setup (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false)]
+        outcome (volatile! :interrupted)
+        taint (volatile! nil)
+        torn (volatile! false)
+        ;; once, on every path (an interrupted watchdog or join too): the
+        ;; taint is published even when the teardown throws
+        teardown! (fn []
+                    (when-not @torn
+                      (vreset! torn true)
+                      (try (abort! run)
+                           (finally (vreset! taint (taint! run label @outcome))))))]
+   (try
     (vswap! (:monitors run) conj lt-monitor)
-    (wake! setup)
+    (wake! (spawn! run "s" (fn [] (vreset! (:ctx run) ((:setup scenario)))) false))
     (let [res (loop [last-steps -1 since (System/currentTimeMillis)]
                 (let [o (deref (:outcome run) 200 nil)
                       steps @(:steps run)
@@ -778,8 +787,9 @@
                         {:outcome :stuck :stacks (stacks run)}
                         :else (recur last-steps since))))
           stuck-stacks (:stacks res)]
-      (abort! run)
-      (let [taint (taint! run label (:outcome res))
+      (vreset! outcome (:outcome res))
+      (teardown!)
+      (let [taint @taint
             results @(:results run)
             checked (when (= :complete (:outcome res))
                       (try (seq ((:check scenario (constantly nil))
@@ -801,7 +811,8 @@
                  :reports @(:reports run)
                  :counts (into {} (:counts run))
                  :steps @(:steps run)}
-          stuck-stacks (assoc :stacks stuck-stacks))))))
+          stuck-stacks (assoc :stacks stuck-stacks))))
+    (finally (teardown!)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Strategies
