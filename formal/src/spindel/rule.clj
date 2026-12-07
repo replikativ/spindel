@@ -328,8 +328,10 @@
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) (+ (:handles s) 1) (:queue s)
                 (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))
 ;; a fresh alias of link t: an own row's starts a generation of its own (+1 handle); an inherited row's
-;; carries nothing
-(a/defn alias-count [w :- World, t :- Nat] World (if (inherited w t) w (source-upd w t source-handle-inc)))
+;; carries nothing, and none is counted on a released world (GK: every count is 0 once released; the engine
+;; runs no obligation after T21's wind-down, which cancels every worker, docs/readings.md R-RT-6)
+(a/defn alias-count [w :- World, t :- Nat] World
+  (if (Bool.or (inherited w t) (:released w)) w (source-upd w t source-handle-inc)))
 (a/defn reply-open [s :- SourceRow] Bool
   (Bool.and (Nat.beq (:kind s) sk-deferred) (Bool.and (:open s) (Nat.beq (:version s) 0))))
 (a/defn settle-reply [w :- World, d :- Nat, v :- Nat] World
@@ -416,7 +418,7 @@
   (nat-fold clear-rtask w (tbl-scan source-id (rtask-is k) (:sources w))))
 (a/defn debtor-side [w :- World, r :- RunRow] World
   (match (comp-find w (:of r))
-    none (clear-rtasks (fire-task-cancelled (task-upd (oblig-worker w (:of r) rs-cancelled cancelled-code) (:of r) task-cancel-result) (:of r)) (:of r))
+    none (oblig-worker (clear-rtasks (fire-task-cancelled (task-upd w (:of r) task-cancel-result) (:of r)) (:of r)) (:of r) rs-cancelled cancelled-code)
     (some c) (if (Nat.beq (:epoch r) (:epoch c))
                  (invalidate-dependents (fire-waits-cancelled w (:of r)) (:of r))
                  w)))

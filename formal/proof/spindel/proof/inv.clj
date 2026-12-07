@@ -226,8 +226,11 @@
   `(defsl-frames ~@(macroexpand `(sl-table-edits ~@specs))))
 
 (defsl-tables scope ScopeRow comp CompRow task TaskRow source SourceRow edge EdgeRow act ActRow
-  resource ResRow cleanup CleanupRow pub PubRow fork ForkRow)
+  resource ResRow cleanup CleanupRow pub PubRow fork ForkRow router RouterRow)
 (defsl-frames
+  set-routers [v :- (List RouterRow)] (set-routers w v)
+  set-winding [v :- Bool] (set-winding w v)
+  set-ev [v :- (List RouterEv)] (set-ev w v)
   set-pins [v :- (List Nat)] (set-pins w v)
   set-pubs [v :- (List PubRow)] (set-pubs w v)
   set-pending-act [v :- Nat] (set-pending-act w v)
@@ -534,11 +537,20 @@
   (simp only [t18-resource-fire hf hp accept])
   (exact (sl-fold-fire x _ _ _ (Eq.trans (sl-resource-upd x w z _) h))))
 
+(a/theorem sl-drop-router-handle [x :- Nat, w :- World, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (drop-router-handle w y))) true))
+  (intro h)
+  (cases hp (router-find w y)) (case' [some p]) (case' [none])
+  (simp only [drop-router-handle hp refuse]) (exact h)
+  (cases hh (Nat.blt 0 (:handles p)))
+  (all_goals (simp only [drop-router-handle hp hh refuse accept sl-router-upd]))
+  (all_goals (exact h)))
+
 (a/theorem sl-drop-pub-handle [x :- Nat, w :- World, y :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (drop-pub-handle w y))) true))
   (intro h)
   (cases hp (pub-find w y)) (case' [some p]) (case' [none])
-  (simp only [drop-pub-handle hp refuse]) (exact h)
+  (simp only [drop-pub-handle hp]) (exact (sl-drop-router-handle x w y h))
   (cases hh (Nat.blt 0 (:handles p)))
   (all_goals (simp only [drop-pub-handle hp hh refuse accept sl-pub-upd]))
   (all_goals (exact h)))
@@ -665,12 +677,81 @@
   (intro h) (simp only [clear-rtasks])
   (exact (sl-fold-frame x clear-rtask (fn [w2 :- World, y :- Nat] (sl-source-upd x w2 y (link-set-rtask 0))) w _ h)))
 
+;; §4.3 the close obligation
+(a/theorem sl-oblig-close [x :- Nat, fl :- Bool, v :- Nat, w :- World, s :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-close fl v w s)) true))
+  (intro h)
+  (cases hf (source-find w s)) (case' [some sr]) (case' [none])
+  (simp only [oblig-close hf]) (exact h)
+  (cases ho (:open sr))
+  (simp only [oblig-close hf ho]) (exact h)
+  (simp only [oblig-close hf ho]) (exact (sl-close-source x _ s (sl-end-link x w _ fl v h))))
+(a/theorem sl-alias-count [x :- Nat, w :- World, t :- Nat]
+  (= (i10-slice-at x (alias-count w t)) (i10-slice-at x w))
+  (cases hi (Bool.or (inherited w t) (:released w)))
+  (all_goals (simp only [alias-count hi sl-source-upd])))
+(a/theorem sl-settle-reply [x :- Nat, w :- World, d :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (settle-reply w d v)) true))
+  (intro h)
+  (cases hr (opt-test reply-open (source-find w d)))
+  (simp only [settle-reply hr]) (exact h)
+  (simp only [settle-reply hr]) (exact (sl-deliver-res x w d v _ h)))
+(a/theorem sl-oblig-reply [x :- Nat, t :- Nat, w :- World, d :- Nat, a :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-reply t w d a)) true))
+  (intro h) (simp only [oblig-reply sl-alias-count]) (exact (sl-settle-reply x w d a h)))
+(a/theorem sl-oblig-replies-of [x :- Nat, t :- Nat, ds :- (List Nat)]
+  (forall [w :- World, as :- (List Nat)] (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-replies-of t w ds as)) true)))
+  (induction ds)
+  (case [nil] (intros w as h) (simp only [oblig-replies-of]) (exact h))
+  (case [cons d dt ih]
+    (intros w as h)
+    (cases as)
+    (case [nil] (simp only [oblig-replies-of]) (exact (ih _ _ (sl-oblig-reply x t w d 0 h))))
+    (case [cons a at] (simp only [oblig-replies-of]) (exact (ih _ _ (sl-oblig-reply x t w d a h))))))
+(a/theorem sl-oblig-tails [x :- Nat, fl :- Bool, v :- Nat, w :- World, r :- RouterRow]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-tails fl v w r)) true))
+  (intro h) (simp only [oblig-tails])
+  (exact (sl-end-link x _ _ fl v (nat-fold-pres (i10-slice-at x) (oblig-close fl v) (sl-oblig-close x fl v) _ _ (sl-oblig-close x fl v w _ h)))))
+(a/theorem sl-oblig-replies [x :- Nat, w :- World, r :- RouterRow]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-replies w r)) true))
+  (intro h)
+  (cases hw (:winding w))
+  (simp only [oblig-replies hw]) (exact (sl-oblig-replies-of x (:t r) (:pending r) w _ h))
+  (simp only [oblig-replies hw]) (exact h))
+(a/theorem sl-oblig-run [x :- Nat, w :- World, r :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-run w r tag v)) true))
+  (intro h) (simp only [oblig-run sl-router-upd])
+  (exact (sl-oblig-replies x _ r (sl-oblig-tails x _ v w r h))))
+(a/theorem sl-oblig-worker [x :- Nat, w :- World, k :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-worker w k tag v)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some r]) (case' [none])
+  (simp only [oblig-worker hf]) (exact h)
+  (simp only [oblig-worker hf]) (exact (sl-oblig-run x w r tag v h)))
+(a/theorem sl-oblig-done [x :- Nat, w :- World, k :- Nat, res :- RunResult]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-done w k res)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some r]) (case' [none])
+  (simp only [oblig-done hf]) (exact h)
+  (simp only [oblig-done hf]) (exact (sl-oblig-run x w r _ _ h)))
+(a/theorem sl-oblig-local [x :- Nat, w :- World, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-local w y)) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some r]) (case' [none])
+  (simp only [oblig-local hf]) (exact h)
+  (cases hl (local-worker w r))
+  (simp only [oblig-local hf hl]) (exact h)
+  (simp only [oblig-local hf hl]) (exact (sl-oblig-run x w r _ _ h)))
+(a/theorem sl-oblig-locals [x :- Nat, w :- World]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (oblig-locals w)) true))
+  (intro h) (simp only [oblig-locals]) (exact (nat-fold-pres (i10-slice-at x) oblig-local (sl-oblig-local x) _ w h)))
+
 (a/theorem sl-debtor-side [x :- Nat, w :- World, r :- RunRow]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (debtor-side w r)) true))
   (intro h)
   (cases hc (comp-find w (:of r))) (case' [some c]) (case' [none])
   (simp only [debtor-side hc fire-task-cancelled])
-  (exact (sl-clear-rtasks x _ _ (sl-t10-finalize-debtor x _ _ (sl-fold-fire x _ _ _ (Eq.trans (sl-task-upd x w _ _) h)))))
+  (exact (sl-oblig-worker x _ _ _ _ (sl-clear-rtasks x _ _ (sl-t10-finalize-debtor x _ _ (sl-fold-fire x _ _ _ (Eq.trans (sl-task-upd x w _ _) h))))))
   (cases he (Nat.beq (:epoch r) (:epoch c)))
   (simp only [debtor-side hc he]) (exact h)
   (simp only [debtor-side hc he invalidate-dependents fire-waits-cancelled])
@@ -1145,7 +1226,9 @@
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
-  (simp only [t12-complete ht hn accept complete-raw])
+  (simp only [t12-complete ht hn accept])
+  (apply (sl-oblig-done x _ _ _))
+  (simp only [complete-raw])
   (have h1 := (sl-run-upd x w (:id r) run-complete-row (keeps-run-complete-row x) h))
   (have h2 := (sl-complete-body x _ r (RunResult.mk tag v) chg h1))
   (exact (sl-finalize-if-final x _ _ (sl-run-cascade x _ _ (Eq.trans (sl-retire-after x _ _) h2)))))
@@ -1193,7 +1276,7 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (nat-fold-pres (i10-slice-at x) (retire-one v) (sl-retire-one x v) (local-order w) w h))))
+    (exact (sl-oblig-locals x _ (nat-fold-pres (i10-slice-at x) (retire-one v) (sl-retire-one x v) (local-order w) w h)))))
 
 ;; ---- engine.clj Parts F, F2
 
@@ -1527,8 +1610,10 @@
   (intros w2 y) (simp only [source-zero-handles sl-source-upd])
   (have hp (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (pub-zero-handles w2 y)) (i10-slice-at x w2))))
   (intros w2 y) (simp only [pub-zero-handles sl-pub-upd])
-  (exact (sl-fold-frame x pub-zero-handles hp _ _ (sl-fold-frame x source-zero-handles hs _ _
-           (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h))))))
+  (have hr (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (router-zero-handles w2 y)) (i10-slice-at x w2))))
+  (intros w2 y) (simp only [router-zero-handles sl-router-upd])
+  (exact (sl-fold-frame x router-zero-handles hr _ _ (sl-fold-frame x pub-zero-handles hp _ _ (sl-fold-frame x source-zero-handles hs _ _
+           (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h)))))))
 (a/theorem sl-inherit-zero [x :- Nat, w :- World]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (inherit-zero w)) true))
   (intro h) (simp only [inherit-zero])
@@ -1538,8 +1623,10 @@
   (intros w2 y) (simp only [task-zero-handles sl-task-upd])
   (have hs (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (source-zero-handles w2 y)) (i10-slice-at x w2))))
   (intros w2 y) (simp only [source-zero-handles sl-source-upd])
-  (exact (sl-fold-frame x source-zero-handles hs _ _
-           (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h)))))
+  (have hr (forall [w2 :- World, y :- Nat] (= (i10-slice-at x (router-zero-handles w2 y)) (i10-slice-at x w2))))
+  (intros w2 y) (simp only [router-zero-handles sl-router-upd])
+  (exact (sl-fold-frame x router-zero-handles hr _ _ (sl-fold-frame x source-zero-handles hs _ _
+           (sl-fold-frame x task-zero-handles ht _ _ (sl-fold-frame x comp-zero-handles hc w _ h))))))
 
 (a/theorem sl-close-scope-keep [x :- Nat, ks :- (List Nat), w :- World, s :- Nat]
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (close-scope-keep ks w s)) true))
@@ -1560,11 +1647,11 @@
   (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t21-release-world hr accept release-world-raw wind-close wind-start])
+  (simp only [t21-release-world hr accept release-world-raw wind-close wind-start sl-set-winding])
   (exact (sl-run-cascade x _ _ (nat-fold-pres (i10-slice-at x) _ (sl-close-scope-keep x _) _ _
            (nat-fold-pres (i10-slice-at x) done-res-cancel (sl-done-res-cancel x) _ _ (sl-zero-handles x _
            (Eq.trans (sl-set-base x _ _) (Eq.trans (sl-set-pending-act x _ _) (Eq.trans (sl-set-pins x _ _)
-             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x w _) h))))))))))
+             (Eq.trans (sl-drop-edges x _ _) (Eq.trans (sl-set-released x _ _) (Eq.trans (sl-set-winding x w _) h)))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 ;; Item.inherit: set-pubs and set-pending-act only
@@ -1758,6 +1845,125 @@
 ;; ---- every item, then the loser cancel, then Rule R
 
 ;; C0: the root-scope gate of the link-creating items (engine.clj `require-root-open`)
+;; §4.3 routers
+(a/theorem sl-router-stream-rows [x :- Nat, w :- World]
+  (= (i10-slice-at x (router-stream-rows w)) (i10-slice-at x w))
+  (simp only [router-stream-rows sl-source-upd sl-stream-rows]))
+(a/theorem sl-terminal-link [x :- Nat, w :- World]
+  (= (i10-slice-at x (terminal-link w)) (i10-slice-at x w))
+  (simp only [terminal-link sl-source-upd sl-bump sl-source-ins]))
+(a/theorem sl-reply-rows [x :- Nat, w :- World]
+  (= (i10-slice-at x (reply-rows w)) (i10-slice-at x w))
+  (simp only [reply-rows sl-bump sl-source-ins]))
+(a/theorem sl-router-rows [x :- Nat, w :- World, owner :- Nat, scope :- Nat, loc :- Bool]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (router-rows w owner scope loc)) true))
+  (intro h) (simp only [router-rows sl-task-upd])
+  (exact (sl-spawn-rows x _ owner _ loc (Eq.trans (sl-terminal-link x _) (Eq.trans (sl-router-stream-rows x _)
+           (Eq.trans (sl-router-ins x _ _) (Eq.trans (sl-bump x w) h)))))))
+(a/theorem sl-t-router-create [x :- Nat, w :- World, st :- Nat, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-create w st y))) true))
+  (intro h)
+  (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+  (simp only [t-router-create ht refuse]) (exact h)
+  (cases hx (Nat.beq y (:next-id w)))
+  (simp only [t-router-create ht hx refuse]) (exact h)
+  (simp only [t-router-create ht hx accept])
+  (exact (sl-run-upd x _ _ _ (keeps-run-tick x) (Eq.trans (sl-record-basis x _ r _) (sl-router-rows x w _ _ _ h)))))
+(a/theorem sl-t-router-create-top [x :- Nat, w :- World, sc :- Nat, y :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-create-top w sc y))) true))
+  (intro h)
+  (cases hg (Bool.and (Nat.beq y (:next-id w)) (scope-open-at w sc)))
+  (simp only [t-router-create-top hg refuse]) (exact h)
+  (simp only [t-router-create-top hg accept]) (exact (sl-router-rows x w sc sc _ h)))
+(a/theorem sl-t-router-sealed [x :- Nat, w :- World, y :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-sealed w y v))) true))
+  (intro h)
+  (cases hx (Nat.beq y (:next-id w)))
+  (simp only [t-router-sealed hx refuse]) (exact h)
+  (simp only [t-router-sealed hx accept])
+  (exact (sl-end-link x _ _ true v (Eq.trans (sl-terminal-link x _) (Eq.trans (sl-router-ins x _ _) (Eq.trans (sl-bump x w) h))))))
+(a/theorem sl-sub-enqueue [x :- Nat, w :- World, r :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (sub-enqueue w r d e))) true))
+  (intro h)
+  (cases hf (source-find w (:ctl r))) (case' [some c]) (case' [none])
+  (simp only [sub-enqueue hf refuse]) (exact h)
+  (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+  (simp only [sub-enqueue hf hg refuse]) (exact h)
+  (simp only [sub-enqueue hf hg accept append-raw sl-router-upd])
+  (exact (sl-realize-link x _ _ e false _ (Eq.trans (sl-bump x _) (Eq.trans (sl-source-ins x _ _) (Eq.trans (sl-source-upd x _ _ _)
+           (Eq.trans (sl-reply-rows x w) h)))))))
+(a/theorem sl-sub-sealed [x :- Nat, w :- World, v :- Nat, a :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (sub-sealed w v a)) true))
+  (intro h) (simp only [sub-sealed sl-alias-count])
+  (exact (sl-settle-reply x _ _ a (Eq.trans (sl-reply-rows x _) (sl-end-link x _ _ true v (Eq.trans (sl-terminal-link x w) h))))))
+(a/theorem sl-router-sub-raw [x :- Nat, w :- World, y :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (router-sub-raw w y d dec v a))) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some rx]) (case' [none])
+  (simp only [router-sub-raw hf refuse]) (exact h)
+  (cases h2 (Nat.beq dec 2))
+  (case [true]
+    (cases hd (Nat.beq d (+ (:next-id w) 1)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+    (case [true] (simp only [router-sub-raw hf h2 hd accept]) (exact (sl-sub-sealed x w v a h))))
+  (case [false]
+    (cases hd (Nat.beq d (:next-id w)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+    (case [true]
+      (cases h0 (Nat.beq dec 0))
+      (case [true]
+        (cases hs (Nat.beq (:state rx) rs-running))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 hs refuse]) (exact h))
+        (case [true] (simp only [router-sub-raw hf h2 hd h0 hs]) (exact (sl-sub-enqueue x w rx d v h))))
+      (case [false]
+        (cases h1 (Nat.beq dec 1))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 refuse]) (exact h))
+        (case [true]
+          (cases hs (Nat.beq (:state rx) rs-running))
+          (case [true] (simp only [router-sub-raw hf h2 hd h0 h1 hs refuse]) (exact h))
+          (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 hs accept sl-alias-count])
+            (exact (sl-settle-reply x _ d v (Eq.trans (sl-reply-rows x w) h)))))))))
+(a/theorem sl-tick-if [x :- Nat, o :- Outcome, rid :- Nat]
+  (=> (= (i10-slice-at x (:world o)) true) (= (i10-slice-at x (:world (tick-if o rid))) true))
+  (intro h)
+  (cases ha (:accepted o))
+  (simp only [tick-if ha]) (exact h)
+  (simp only [tick-if ha accept]) (exact (sl-run-upd x _ rid run-tick (keeps-run-tick x) h)))
+(a/theorem sl-t-router-sub [x :- Nat, w :- World, st :- Nat, y :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-sub w st y d dec v a))) true))
+  (intro h)
+  (cases h0 (Nat.beq st 0))
+  (case [true] (simp only [t-router-sub h0]) (exact (sl-router-sub-raw x w y d dec v a h)))
+  (case [false]
+    (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+    (simp only [t-router-sub h0 ht refuse]) (exact h)
+    (simp only [t-router-sub h0 ht]) (exact (sl-tick-if x _ (:id r) (sl-router-sub-raw x w y d dec v a h)))))
+(a/theorem sl-t-router-serve [x :- Nat, w :- World, y :- Nat, d :- Nat, s :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-serve w y d s v))) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some rx]) (case' [none])
+  (simp only [t-router-serve hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d))))
+  (simp only [t-router-serve hf hg refuse]) (exact h)
+  (cases hs (Nat.beq s (:next-id w)))
+  (case [true] (simp only [t-router-serve hf hg hs accept])
+    (exact (sl-settle-reply x _ d v (Eq.trans (sl-router-stream-rows x _) (Eq.trans (sl-router-upd x w _ _) h)))))
+  (case [false]
+    (cases hm (reach-mem s (:streams rx)))
+    (case [false] (simp only [t-router-serve hf hg hs hm refuse]) (exact h))
+    (case [true] (simp only [t-router-serve hf hg hs hm accept sl-router-upd]) (exact (sl-settle-reply x w d v h)))))
+(a/theorem sl-t-router-stage [x :- Nat, w :- World, y :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-stage w y tag v))) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some rx]) (case' [none])
+  (simp only [t-router-stage hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed))))
+  (simp only [t-router-stage hf hg refuse]) (exact h)
+  (simp only [t-router-stage hf hg accept sl-router-upd]) (exact h))
+(a/theorem sl-t-router-ev [x :- Nat, w :- World, y :- Nat, as :- (List Nat)]
+  (=> (= (i10-slice-at x w) true) (= (i10-slice-at x (:world (t-router-ev w y as))) true))
+  (intro h) (simp only [t-router-ev accept sl-set-ev]) (exact h))
+
 (a/theorem i10-gate [w :- World, b :- Bool, o :- Outcome]
   (=> (= (inv-i10-slice w) true) (= (inv-i10-slice (:world o)) true) (= (inv-i10-slice (:world (require-root-open w b o))) true))
   (intros h ho)
@@ -1899,7 +2105,24 @@
   (rename_i v) (exact (i10-slice-intro _ _ (sl-t28-retire-local _ w v hx)))
   (rename_i st y) (exact (i10-slice-intro _ _ (sl-t-reject _ w st y hx)))
   (rename_i c) (exact (i10-slice-intro _ _ (sl-t27-rerun _ w c hx)))
-  (rename_i z) (exact (i10-slice-intro _ _ (sl-t-inherit _ w z hx))))
+  (rename_i z) (exact (i10-slice-intro _ _ (sl-t-inherit _ w z hx)))
+  (rename_i st y) (cases hc (create-in-scope-refused w st))
+  (simp only [hc]) (exact (i10-gate w _ _ h (i10-slice-intro _ _ (sl-t-router-create _ w st y hx))))
+  (simp only [hc refuse]) (exact h)
+  (rename_i sc y) (cases hc (world-released w))
+  (simp only [hc]) (exact (i10-gate w _ _ h (i10-slice-intro _ _ (sl-t-router-create-top _ w sc y hx))))
+  (simp only [hc refuse]) (exact h)
+  (rename_i sc y v) (cases hc (world-released w))
+  (simp only [hc]) (exact (i10-gate w _ _ h (i10-slice-intro _ _ (sl-t-router-sealed _ w y v hx))))
+  (simp only [hc refuse]) (exact h)
+  (rename_i st y d dec v a) (cases hc (world-released w))
+  (simp only [hc]) (exact (i10-gate w _ _ h (i10-slice-intro _ _ (sl-t-router-sub _ w st y d dec v a hx))))
+  (simp only [hc refuse]) (exact h)
+  (rename_i y d s v) (cases hc (world-released w))
+  (simp only [hc]) (exact (i10-gate w _ _ h (i10-slice-intro _ _ (sl-t-router-serve _ w y d s v hx))))
+  (simp only [hc refuse]) (exact h)
+  (rename_i y tag v) (exact (i10-slice-intro _ _ (sl-t-router-stage _ w y tag v hx)))
+  (rename_i y as) (exact (i10-slice-intro _ _ (sl-t-router-ev _ w y as hx))))
 
 (a/theorem i10-raw [w :- World, it :- Item]
   (=> (= (inv-i10-slice w) true) (= (inv-i10-slice (:world (raw w it))) true))
@@ -2049,8 +2272,11 @@
   `(defs9-frames ~@(macroexpand `(sl-table-edits ~@specs))))
 
 (defs9-tables scope ScopeRow comp CompRow task TaskRow source SourceRow edge EdgeRow
-  resource ResRow cleanup CleanupRow pub PubRow fork ForkRow)
+  resource ResRow cleanup CleanupRow pub PubRow fork ForkRow router RouterRow)
 (defs9-frames
+  set-routers [v :- (List RouterRow)] (set-routers w v)
+  set-winding [v :- Bool] (set-winding w v)
+  set-ev [v :- (List RouterEv)] (set-ev w v)
   set-pins [v :- (List Nat)] (set-pins w v)
   set-pubs [v :- (List PubRow)] (set-pubs w v)
   set-pending-act [v :- Nat] (set-pending-act w v)
@@ -2578,11 +2804,20 @@
   (simp only [t18-resource-fire hf hp accept])
   (exact (s9-fold-fire _ _ _ (Eq.trans (s9-resource-upd w z _) h))))
 
+(a/theorem s9-drop-router-handle [w :- World, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (drop-router-handle w y))) true))
+  (intro h)
+  (cases hp (router-find w y)) (case' [some p]) (case' [none])
+  (simp only [drop-router-handle hp refuse]) (exact h)
+  (cases hh (Nat.blt 0 (:handles p)))
+  (all_goals (simp only [drop-router-handle hp hh refuse accept s9-router-upd]))
+  (all_goals (exact h)))
+
 (a/theorem s9-drop-pub-handle [w :- World, y :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (drop-pub-handle w y))) true))
   (intro h)
   (cases hp (pub-find w y)) (case' [some p]) (case' [none])
-  (simp only [drop-pub-handle hp refuse]) (exact h)
+  (simp only [drop-pub-handle hp]) (exact (s9-drop-router-handle w y h))
   (cases hh (Nat.blt 0 (:handles p)))
   (all_goals (simp only [drop-pub-handle hp hh refuse accept s9-pub-upd]))
   (all_goals (exact h)))
@@ -2709,12 +2944,81 @@
   (intro h) (simp only [clear-rtasks])
   (exact (s9-fold-frame clear-rtask (fn [w2 :- World, y :- Nat] (s9-source-upd w2 y (link-set-rtask 0))) w _ h)))
 
+;; §4.3 the close obligation
+(a/theorem s9-oblig-close [fl :- Bool, v :- Nat, w :- World, s :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-close fl v w s)) true))
+  (intro h)
+  (cases hf (source-find w s)) (case' [some sr]) (case' [none])
+  (simp only [oblig-close hf]) (exact h)
+  (cases ho (:open sr))
+  (simp only [oblig-close hf ho]) (exact h)
+  (simp only [oblig-close hf ho]) (exact (s9-close-source _ s (s9-end-link w _ fl v h))))
+(a/theorem s9-alias-count [w :- World, t :- Nat]
+  (= (inv-i9 (alias-count w t)) (inv-i9 w))
+  (cases hi (Bool.or (inherited w t) (:released w)))
+  (all_goals (simp only [alias-count hi s9-source-upd])))
+(a/theorem s9-settle-reply [w :- World, d :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (settle-reply w d v)) true))
+  (intro h)
+  (cases hr (opt-test reply-open (source-find w d)))
+  (simp only [settle-reply hr]) (exact h)
+  (simp only [settle-reply hr]) (exact (s9-deliver-res w d v _ h)))
+(a/theorem s9-oblig-reply [t :- Nat, w :- World, d :- Nat, a :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-reply t w d a)) true))
+  (intro h) (simp only [oblig-reply s9-alias-count]) (exact (s9-settle-reply w d a h)))
+(a/theorem s9-oblig-replies-of [t :- Nat, ds :- (List Nat)]
+  (forall [w :- World, as :- (List Nat)] (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-replies-of t w ds as)) true)))
+  (induction ds)
+  (case [nil] (intros w as h) (simp only [oblig-replies-of]) (exact h))
+  (case [cons d dt ih]
+    (intros w as h)
+    (cases as)
+    (case [nil] (simp only [oblig-replies-of]) (exact (ih _ _ (s9-oblig-reply t w d 0 h))))
+    (case [cons a at] (simp only [oblig-replies-of]) (exact (ih _ _ (s9-oblig-reply t w d a h))))))
+(a/theorem s9-oblig-tails [fl :- Bool, v :- Nat, w :- World, r :- RouterRow]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-tails fl v w r)) true))
+  (intro h) (simp only [oblig-tails])
+  (exact (s9-end-link _ _ fl v (nat-fold-pres inv-i9 (oblig-close fl v) (s9-oblig-close fl v) _ _ (s9-oblig-close fl v w _ h)))))
+(a/theorem s9-oblig-replies [w :- World, r :- RouterRow]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-replies w r)) true))
+  (intro h)
+  (cases hw (:winding w))
+  (simp only [oblig-replies hw]) (exact (s9-oblig-replies-of (:t r) (:pending r) w _ h))
+  (simp only [oblig-replies hw]) (exact h))
+(a/theorem s9-oblig-run [w :- World, r :- RouterRow, tag :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-run w r tag v)) true))
+  (intro h) (simp only [oblig-run s9-router-upd])
+  (exact (s9-oblig-replies _ r (s9-oblig-tails _ v w r h))))
+(a/theorem s9-oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-worker w k tag v)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some r]) (case' [none])
+  (simp only [oblig-worker hf]) (exact h)
+  (simp only [oblig-worker hf]) (exact (s9-oblig-run w r tag v h)))
+(a/theorem s9-oblig-done [w :- World, k :- Nat, res :- RunResult]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-done w k res)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some r]) (case' [none])
+  (simp only [oblig-done hf]) (exact h)
+  (simp only [oblig-done hf]) (exact (s9-oblig-run w r _ _ h)))
+(a/theorem s9-oblig-local [w :- World, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-local w y)) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some r]) (case' [none])
+  (simp only [oblig-local hf]) (exact h)
+  (cases hl (local-worker w r))
+  (simp only [oblig-local hf hl]) (exact h)
+  (simp only [oblig-local hf hl]) (exact (s9-oblig-run w r _ _ h)))
+(a/theorem s9-oblig-locals [w :- World]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (oblig-locals w)) true))
+  (intro h) (simp only [oblig-locals]) (exact (nat-fold-pres inv-i9 oblig-local (s9-oblig-local) _ w h)))
+
 (a/theorem s9-debtor-side [w :- World, r :- RunRow]
   (=> (= (inv-i9 w) true) (= (inv-i9 (debtor-side w r)) true))
   (intro h)
   (cases hc (comp-find w (:of r))) (case' [some c]) (case' [none])
   (simp only [debtor-side hc fire-task-cancelled])
-  (exact (s9-clear-rtasks _ _ (s9-t10-finalize-debtor _ _ (s9-fold-fire _ _ _ (Eq.trans (s9-task-upd w _ _) h)))))
+  (exact (s9-oblig-worker _ _ _ _ (s9-clear-rtasks _ _ (s9-t10-finalize-debtor _ _ (s9-fold-fire _ _ _ (Eq.trans (s9-task-upd w _ _) h))))))
   (cases he (Nat.beq (:epoch r) (:epoch c)))
   (simp only [debtor-side hc he]) (exact h)
   (simp only [debtor-side hc he invalidate-dependents fire-waits-cancelled])
@@ -3185,7 +3489,9 @@
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
-  (simp only [t12-complete ht hn accept complete-raw])
+  (simp only [t12-complete ht hn accept])
+  (apply (s9-oblig-done _ _ _))
+  (simp only [complete-raw])
   (have h1 := (s9-run-upd w (:id r) run-complete-row keeps9-run-complete-row h))
   (have h2 := (s9-complete-body _ r (RunResult.mk tag v) chg h1))
   (exact (s9-finalize-if-final _ _ (s9-run-cascade _ _ (Eq.trans (s9-retire-after _ _) h2)))))
@@ -3231,7 +3537,7 @@
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (nat-fold-pres inv-i9 (retire-one v) (s9-retire-one v) (local-order w) w h))))
+    (exact (s9-oblig-locals _ (nat-fold-pres inv-i9 (retire-one v) (s9-retire-one v) (local-order w) w h)))))
 
 ;; ---- engine.clj Parts F, F2
 
@@ -3587,8 +3893,10 @@
   (intros w2 y) (simp only [source-zero-handles s9-source-upd])
   (have hp (forall [w2 :- World, y :- Nat] (= (inv-i9 (pub-zero-handles w2 y)) (inv-i9 w2))))
   (intros w2 y) (simp only [pub-zero-handles s9-pub-upd])
-  (exact (s9-fold-frame pub-zero-handles hp _ _ (s9-fold-frame source-zero-handles hs _ _
-           (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h))))))
+  (have hr (forall [w2 :- World, y :- Nat] (= (inv-i9 (router-zero-handles w2 y)) (inv-i9 w2))))
+  (intros w2 y) (simp only [router-zero-handles s9-router-upd])
+  (exact (s9-fold-frame router-zero-handles hr _ _ (s9-fold-frame pub-zero-handles hp _ _ (s9-fold-frame source-zero-handles hs _ _
+           (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h)))))))
 (a/theorem s9-inherit-zero [w :- World]
   (=> (= (inv-i9 w) true) (= (inv-i9 (inherit-zero w)) true))
   (intro h) (simp only [inherit-zero])
@@ -3598,8 +3906,10 @@
   (intros w2 y) (simp only [task-zero-handles s9-task-upd])
   (have hs (forall [w2 :- World, y :- Nat] (= (inv-i9 (source-zero-handles w2 y)) (inv-i9 w2))))
   (intros w2 y) (simp only [source-zero-handles s9-source-upd])
-  (exact (s9-fold-frame source-zero-handles hs _ _
-           (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h)))))
+  (have hr (forall [w2 :- World, y :- Nat] (= (inv-i9 (router-zero-handles w2 y)) (inv-i9 w2))))
+  (intros w2 y) (simp only [router-zero-handles s9-router-upd])
+  (exact (s9-fold-frame router-zero-handles hr _ _ (s9-fold-frame source-zero-handles hs _ _
+           (s9-fold-frame task-zero-handles ht _ _ (s9-fold-frame comp-zero-handles hc w _ h))))))
 
 (a/theorem s9-close-scope-keep [ks :- (List Nat), w :- World, s :- Nat]
   (=> (= (inv-i9 w) true) (= (inv-i9 (close-scope-keep ks w s)) true))
@@ -3620,11 +3930,11 @@
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t21-release-world w))) true))
   (intro h)
   (cases hr (:released w))
-  (simp only [t21-release-world hr accept release-world-raw wind-close wind-start])
+  (simp only [t21-release-world hr accept release-world-raw wind-close wind-start s9-set-winding])
   (exact (s9-run-cascade _ _ (nat-fold-pres inv-i9 _ (s9-close-scope-keep _) _ _
            (nat-fold-pres inv-i9 done-res-cancel s9-done-res-cancel _ _ (s9-zero-handles _
            (Eq.trans (s9-set-base _ _) (Eq.trans (s9-set-pending-act _ _) (Eq.trans (s9-set-pins _ _)
-             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released w _) h))))))))))
+             (Eq.trans (s9-drop-edges _ _) (Eq.trans (s9-set-released _ _) (Eq.trans (s9-set-winding w _) h)))))))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem s9-t-inherit [w :- World, z :- Nat]
@@ -3793,6 +4103,125 @@
   (simp only [t-finalize hf hg refuse]) (exact h)
   (simp only [t-finalize hf hg accept]) (exact (s9-run-upd w rid run-enter-row keeps9-run-enter-row h)))
 
+;; §4.3 routers
+(a/theorem s9-router-stream-rows [w :- World]
+  (= (inv-i9 (router-stream-rows w)) (inv-i9 w))
+  (simp only [router-stream-rows s9-source-upd s9-stream-rows]))
+(a/theorem s9-terminal-link [w :- World]
+  (= (inv-i9 (terminal-link w)) (inv-i9 w))
+  (simp only [terminal-link s9-source-upd s9-bump s9-source-ins]))
+(a/theorem s9-reply-rows [w :- World]
+  (= (inv-i9 (reply-rows w)) (inv-i9 w))
+  (simp only [reply-rows s9-bump s9-source-ins]))
+(a/theorem s9-router-rows [w :- World, owner :- Nat, scope :- Nat, loc :- Bool]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (router-rows w owner scope loc)) true))
+  (intro h) (simp only [router-rows s9-task-upd])
+  (exact (s9-spawn-rows _ owner _ loc (Eq.trans (s9-terminal-link _) (Eq.trans (s9-router-stream-rows _)
+           (Eq.trans (s9-router-ins _ _) (Eq.trans (s9-bump w) h)))))))
+(a/theorem s9-t-router-create [w :- World, st :- Nat, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-create w st y))) true))
+  (intro h)
+  (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+  (simp only [t-router-create ht refuse]) (exact h)
+  (cases hx (Nat.beq y (:next-id w)))
+  (simp only [t-router-create ht hx refuse]) (exact h)
+  (simp only [t-router-create ht hx accept])
+  (exact (s9-run-upd _ _ _ keeps9-run-tick (Eq.trans (s9-record-basis _ r _) (s9-router-rows w _ _ _ h)))))
+(a/theorem s9-t-router-create-top [w :- World, sc :- Nat, y :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-create-top w sc y))) true))
+  (intro h)
+  (cases hg (Bool.and (Nat.beq y (:next-id w)) (scope-open-at w sc)))
+  (simp only [t-router-create-top hg refuse]) (exact h)
+  (simp only [t-router-create-top hg accept]) (exact (s9-router-rows w sc sc _ h)))
+(a/theorem s9-t-router-sealed [w :- World, y :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-sealed w y v))) true))
+  (intro h)
+  (cases hx (Nat.beq y (:next-id w)))
+  (simp only [t-router-sealed hx refuse]) (exact h)
+  (simp only [t-router-sealed hx accept])
+  (exact (s9-end-link _ _ true v (Eq.trans (s9-terminal-link _) (Eq.trans (s9-router-ins _ _) (Eq.trans (s9-bump w) h))))))
+(a/theorem s9-sub-enqueue [w :- World, r :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (sub-enqueue w r d e))) true))
+  (intro h)
+  (cases hf (source-find w (:ctl r))) (case' [some c]) (case' [none])
+  (simp only [sub-enqueue hf refuse]) (exact h)
+  (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+  (simp only [sub-enqueue hf hg refuse]) (exact h)
+  (simp only [sub-enqueue hf hg accept append-raw s9-router-upd])
+  (exact (s9-realize-link _ _ e false _ (Eq.trans (s9-bump _) (Eq.trans (s9-source-ins _ _) (Eq.trans (s9-source-upd _ _ _)
+           (Eq.trans (s9-reply-rows w) h)))))))
+(a/theorem s9-sub-sealed [w :- World, v :- Nat, a :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (sub-sealed w v a)) true))
+  (intro h) (simp only [sub-sealed s9-alias-count])
+  (exact (s9-settle-reply _ _ a (Eq.trans (s9-reply-rows _) (s9-end-link _ _ true v (Eq.trans (s9-terminal-link w) h))))))
+(a/theorem s9-router-sub-raw [w :- World, y :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (router-sub-raw w y d dec v a))) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some rx]) (case' [none])
+  (simp only [router-sub-raw hf refuse]) (exact h)
+  (cases h2 (Nat.beq dec 2))
+  (case [true]
+    (cases hd (Nat.beq d (+ (:next-id w) 1)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+    (case [true] (simp only [router-sub-raw hf h2 hd accept]) (exact (s9-sub-sealed w v a h))))
+  (case [false]
+    (cases hd (Nat.beq d (:next-id w)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+    (case [true]
+      (cases h0 (Nat.beq dec 0))
+      (case [true]
+        (cases hs (Nat.beq (:state rx) rs-running))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 hs refuse]) (exact h))
+        (case [true] (simp only [router-sub-raw hf h2 hd h0 hs]) (exact (s9-sub-enqueue w rx d v h))))
+      (case [false]
+        (cases h1 (Nat.beq dec 1))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 refuse]) (exact h))
+        (case [true]
+          (cases hs (Nat.beq (:state rx) rs-running))
+          (case [true] (simp only [router-sub-raw hf h2 hd h0 h1 hs refuse]) (exact h))
+          (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 hs accept s9-alias-count])
+            (exact (s9-settle-reply _ d v (Eq.trans (s9-reply-rows w) h)))))))))
+(a/theorem s9-tick-if [o :- Outcome, rid :- Nat]
+  (=> (= (inv-i9 (:world o)) true) (= (inv-i9 (:world (tick-if o rid))) true))
+  (intro h)
+  (cases ha (:accepted o))
+  (simp only [tick-if ha]) (exact h)
+  (simp only [tick-if ha accept]) (exact (s9-run-upd _ rid run-tick keeps9-run-tick h)))
+(a/theorem s9-t-router-sub [w :- World, st :- Nat, y :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-sub w st y d dec v a))) true))
+  (intro h)
+  (cases h0 (Nat.beq st 0))
+  (case [true] (simp only [t-router-sub h0]) (exact (s9-router-sub-raw w y d dec v a h)))
+  (case [false]
+    (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+    (simp only [t-router-sub h0 ht refuse]) (exact h)
+    (simp only [t-router-sub h0 ht]) (exact (s9-tick-if _ (:id r) (s9-router-sub-raw w y d dec v a h)))))
+(a/theorem s9-t-router-serve [w :- World, y :- Nat, d :- Nat, s :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-serve w y d s v))) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some rx]) (case' [none])
+  (simp only [t-router-serve hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d))))
+  (simp only [t-router-serve hf hg refuse]) (exact h)
+  (cases hs (Nat.beq s (:next-id w)))
+  (case [true] (simp only [t-router-serve hf hg hs accept])
+    (exact (s9-settle-reply _ d v (Eq.trans (s9-router-stream-rows _) (Eq.trans (s9-router-upd w _ _) h)))))
+  (case [false]
+    (cases hm (reach-mem s (:streams rx)))
+    (case [false] (simp only [t-router-serve hf hg hs hm refuse]) (exact h))
+    (case [true] (simp only [t-router-serve hf hg hs hm accept s9-router-upd]) (exact (s9-settle-reply w d v h)))))
+(a/theorem s9-t-router-stage [w :- World, y :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-stage w y tag v))) true))
+  (intro h)
+  (cases hf (router-find w y)) (case' [some rx]) (case' [none])
+  (simp only [t-router-stage hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed))))
+  (simp only [t-router-stage hf hg refuse]) (exact h)
+  (simp only [t-router-stage hf hg accept s9-router-upd]) (exact h))
+(a/theorem s9-t-router-ev [w :- World, y :- Nat, as :- (List Nat)]
+  (=> (= (inv-i9 w) true) (= (inv-i9 (:world (t-router-ev w y as))) true))
+  (intro h) (simp only [t-router-ev accept s9-set-ev]) (exact h))
+
 (a/theorem s9-gate [w :- World, b :- Bool, o :- Outcome]
   (=> (= (inv-i9 w) true) (= (inv-i9 (:world o)) true) (= (inv-i9 (:world (require-root-open w b o))) true))
   (intros h ho)
@@ -3900,7 +4329,24 @@
   (rename_i v) (exact (s9-t28-retire-local w v h))
   (rename_i st y) (exact (s9-t-reject w st y h))
   (rename_i c) (exact (s9-t27-rerun w c h))
-  (rename_i z) (exact (s9-t-inherit w z h)))
+  (rename_i z) (exact (s9-t-inherit w z h))
+  (rename_i st y) (cases hc (create-in-scope-refused w st))
+  (simp only [hc]) (exact (s9-gate w _ _ h (s9-t-router-create w st y h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i sc y) (cases hc (world-released w))
+  (simp only [hc]) (exact (s9-gate w _ _ h (s9-t-router-create-top w sc y h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i sc y v) (cases hc (world-released w))
+  (simp only [hc]) (exact (s9-gate w _ _ h (s9-t-router-sealed w y v h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i st y d dec v a) (cases hc (world-released w))
+  (simp only [hc]) (exact (s9-gate w _ _ h (s9-t-router-sub w st y d dec v a h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i y d s v) (cases hc (world-released w))
+  (simp only [hc]) (exact (s9-gate w _ _ h (s9-t-router-serve w y d s v h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i y tag v) (exact (s9-t-router-stage w y tag v h))
+  (rename_i y as) (exact (s9-t-router-ev w y as h)))
 
 (a/theorem i9-raw [w :- World, it :- Item]
   (=> (= (well-formed w) true) (= (inv-i9 w) true) (= (inv-i9 (:world (raw w it))) true))

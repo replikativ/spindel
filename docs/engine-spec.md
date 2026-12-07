@@ -828,7 +828,8 @@ t]`, `:pending` until the creation item moves it once, to `:published`
   (`[:router-create 0 0 0 0 0 S :running]`, the `Router` `:refused`);
   behind a seal `R` is created terminal, `[:failed ::sealed]`, `T` settled
   with tag 2, no worker and no obligation (`[:router-create 0 R 0 T 0 S
-  [:sealed o]]`).
+  [:sealed o]]`; the model inserts `R`'s row before `T`'s, as in the
+  ordinary creation).
 - **`sub(Router, topic)`**, a constructing composite on its `Router`
   (§5.0): the lexical finalizer domain (B8), then a `Router`
   (`::invalid :sub`); its family against the effective world `E`
@@ -840,12 +841,13 @@ t]`, `:pending` until the creation item moves it once, to `:published`
   once, a **read capability**: `deliver!` on it is refused `::invalid
   :reply` at the call (also while its item is queued), and an item that
   meets one refuses `:kind`; only the router settles it. The item
-  `[:router-sub R d decision]` decides on its own: `R` running,
-  `[:enqueue e]` appends `e = [topic d]` to `ctl` and `d` to the pending
-  FIFO; `R` terminal, `[:late a]` delivers a fresh alias `a` of `T`; behind
-  a seal, `[:sealed L o]` binds the reply to a fresh link `L` settled
-  `::sealed`; behind T21, or with `R` gone from `E.routers`, `[:router-sub
-  R 0 :refused]` refuses the reply. An admitted `sub` keeps its `Router`
+  `[:router-sub st R d decision]` (`st` the subscribing run's stamp, 0 on
+  the host) decides on its own: `R` running, `[:enqueue e]` appends
+  `e = [topic d]` to `ctl` and `d` to the pending FIFO; `R` terminal,
+  `[:late a]` delivers a fresh alias `a` of `T`; behind a seal,
+  `[:router-sub 0 R d [:sealed L o a]]` binds the reply to a fresh link `L`
+  settled `o = ::sealed`, through its alias `a`; behind T21, or with `R`
+  gone from `E.routers`, `[:router-sub 0 R 0 :refused]` refuses the reply. An admitted `sub` keeps its `Router`
   reachable until the item has decided.
 - **Serving.** The worker reads `ctl` and the source in one `await-any`.
   A control element `[topic d]` is served FIFO (`d` must be the pending
@@ -860,7 +862,9 @@ t]`, `:pending` until the creation item moves it once, to `:published`
   so a routing that fails part-way keeps what it routed.
 - **Outcome.** The worker's tagged catch stages `[:ended]` at the
   source's end and `[:failed o]` on a source error or a `topic-fn` throw
-  (a `nil` or `false` throw included), read by its T12.
+  (a `nil` or `false` throw included), read by its T12. The staging is one
+  item `[:router-stage R tag o]` (tag 0 or 2); after the transition it
+  does nothing.
 - **The close obligation**, once per world copy, inside the transition
   that triggers it (no item of its own): (a) the worker's T12; (b) its
   T14 (`:cancelled`, also T11's cut and the cancellation of a kept owner
@@ -1920,7 +1924,7 @@ formal model calls these parts "deferred within a step" (`formal/README.md`).
 
 | # | Invariant |
 |---|---|
-| I1 | **Ownership:** every non-root scope has an existing parent, except a computation run's scope and the run scope of a task owned by a computation, which have none (Z#26; `formal/docs/readings.md` R-T4-1). Every resource, non-detached task and non-detached source has an existing owner, or belongs to a cleanup entry. Every run belongs to an existing entity (possibly a tombstone in a cleanup entry). A detached source is closed; a detached task only finishes its cleanup (§3.3 step 2). |
+| I1 | **Ownership:** every non-root scope has an existing parent, except a computation run's scope and the run scope of a task owned by a computation, which have none (Z#26; `formal/docs/readings.md` R-T4-1). Every resource, non-detached task and non-detached source has an existing owner, or belongs to a cleanup entry; a router's control and topic streams (no scope's sources, §4.3) are held by its running row until its close obligation closes them, and router IDs are unique. Every run belongs to an existing entity (possibly a tombstone in a cleanup entry). A detached source is closed; a detached task only finishes its cleanup (§3.3 step 2). |
 | I2 | **Referential integrity:** every edge's creditor and debtor exist. Every activation's run and its unfilled member edges exist, and its `dep` members belong to the run's computation. Every `basis` member exists or is idle. Prefix candidate status adds no retention reference. |
 | I3 | **Liveness:** every row is in `live(W)`, in `storage(W)`, in a cleanup entry, or is admitted by §3.4. |
 | I4 | **Work is reachable:** every run with `act ≠ done` is in `live(W)`. Every run with `act = done` that is not retired has a cleanup entry. |
@@ -3114,7 +3118,8 @@ Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasi
      A refusal counts as divergence.
    - After each commit:
      - the projected engine state is compared with the model as id-keyed
-       sets;
+       sets, `routers` (state, control and topic streams, pending replies,
+       `T`, worker, scope, staged outcome, handles) included;
      - executable invariant checks (`inv-all`, `lit-all`, P10's
        `cur-open-ok`, I14's `i14-ordered`) run as tripwires. The proved `inv`
        itself is evaluated on every replayed world of samples 4, 5 and 13

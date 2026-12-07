@@ -1261,6 +1261,7 @@
       (exact (comp-facts-complete-raw _ r1 _ _ pre hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (comp-facts-run-cascade _ _ hp))))))
 
+(tree/restate! GD '[well-formed-oblig-done])
 (a/theorem comp-facts-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
   (=> (= (i10-current w) true) (= (comp-facts w) true) (= (comp-facts (:world (t12-complete w st tag v chg))) true))
   (intros hg h)
@@ -1269,7 +1270,8 @@
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
   (simp only [t12-complete ht hn accept])
-  (exact (comp-facts-complete-raw w r _ chg (comp-facts-u1-of-i10-current w r hg (And.left (tok-facts w st r ht))) h)))
+  (exact (comp-facts-oblig-done _ (:of r) (RunResult.mk tag v)
+           (comp-facts-complete-raw w r _ chg (comp-facts-u1-of-i10-current w r hg (And.left (tok-facts w st r ht))) h))))
 
 ;; ---- reactivation (done-epoch := epoch on an idle computation): no alive run (i7-idle's a7, threaded)
 (a/theorem comp-facts-noal-idle [w :- World, c :- CompRow]

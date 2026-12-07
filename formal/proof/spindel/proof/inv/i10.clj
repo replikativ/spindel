@@ -1676,15 +1676,16 @@
   (intros hj h) (exact (i10-current-exempt-cascade gxz gkz (cascade-fuel w js) w js hj h)))
 
 ;; T21: the wind-down's cascade runs in a released world, so every cancel job meets the job condition (ncr)
-(a/theorem wind-released [w :- World] (=> (= (well-formed w) true) (= (:released (wind-close w (wind-start w))) true))
+(a/theorem wind-released [w :- World] (=> (= (well-formed w) true) (= (:released (wind-close w (wind-start (set-winding w true)))) true))
   (intro hs)
-  (have r0 (= (stays-released true (revoke-roots w)) true)) (exact (stays-released-intro true _ (well-formed-revoke-roots w hs) (rfl)))
-  (have r1 (= (stays-released true (wind-start w)) true))
+  (have r0 (= (stays-released true (revoke-roots (set-winding w true))) true))
+  (exact (stays-released-intro true _ (well-formed-revoke-roots _ (well-formed-set-winding w true hs)) (rfl)))
+  (have r1 (= (stays-released true (wind-start (set-winding w true))) true))
   (exact (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ (stays-released-zero-handles true _ r0)))
   (have r2 := (stays-released-rest-of true _ (stays-released-wind-close true w _ r1)))
   (simp only [stays-released-rest Bool.not_true Bool.false_or] at r2) (exact r2))
 (a/theorem t21-jobs-ok [gxz :- (List Nat), gkz :- (List Nat), w :- World]
-  (=> (= (well-formed w) true) (= (tbl-all (job-ok gxz gkz (wind-close w (wind-start w))) (cancel-jobs (tbl-ids run-id (:runs w)))) true))
+  (=> (= (well-formed w) true) (= (tbl-all (job-ok gxz gkz (wind-close w (wind-start (set-winding w true)))) (cancel-jobs (tbl-ids run-id (:runs w)))) true))
   (intro hs) (rw [jl-cancel-jobs]) (exact (ncr-all-released gxz gkz _ _ (wind-released w hs))))
 (tree/restate! G10 '[well-formed-t16-close-scope well-formed-t15-resource-ack well-formed-t-slice-exit well-formed-t21-release-world])
 
@@ -2135,6 +2136,24 @@
                                (pred-pair gxz gkz w c r q k h mc hn hf mq mk))
            (fn [k :- CompRow, mk :- (List.Mem k (:comps w))] (Eq.refl true)))))
 
+;; §4.3 T11's cut: the cancelled router workers' runs are task runs (no current run of a computation)
+(a/theorem basis-workers-ncw [gxz :- (List Nat), gkz :- (List Nat), w :- World, xs :- (List Nat)]
+  (=> (= (i10-current-exempt gxz gkz w) true) (= (tbl-all (fn [x :- Nat] (ncw gxz gkz x w)) (basis-workers w xs)) true))
+  (intro h)
+  (have hs := (i10-current-exempt-well-formed gxz gkz w h))
+  (induction xs)
+  (case [nil] (simp only [basis-workers tbl-all]))
+  (case [cons hd t ih]
+    (simp only [basis-workers all-append ih Bool.and_true])
+    (simp only [worker-run-of])
+    (cases hf (router-of-worker hd (:routers w)))
+    (case [none] (simp only [hf tbl-all]))
+    (case [some x]
+      (simp only [hf nz])
+      (cases hz (Nat.beq (task-run-of w hd) 0))
+      (case [true] (simp only [hz tbl-all]))
+      (case [false] (simp only [hz tbl-all Bool.and_true]) (exact (task-run-ncw gxz gkz _ w hs (task-run-tasks gxz gkz w hd h)))))))
+
 (a/theorem i10-current-exempt-cancel-predecessor [gxz :- (List Nat), gkz :- (List Nat), w :- World, c :- CompRow]
   (=> (List.Mem c (:comps w)) (= (needs-run w c) true) (= (i10-current-exempt gxz gkz w) true) (= (i10-current-exempt gxz gkz (cancel-predecessor w c)) true))
   (intros mc hn h)
@@ -2156,8 +2175,8 @@
   (have cut := (i10-current-exempt-drop-edges gxz gkz (cancel-predecessor w c) (keep-completed-edge c) pre))
   (simp only [cancel-pred])
   (apply (i10-current-exempt-run-cascade gxz gkz _ _ _ cut))
-  (simp only [expired-jobs])
-  (exact (jl-cancel-jobs-ncw gxz gkz _ _ (task-runs-ncw gxz gkz _ _ cut))))
+  (simp only [worker-jobs expired-jobs all-append Bool.and_eq_true])
+  (exact (And.intro (jl-cancel-jobs-ncw gxz gkz _ _ (basis-workers-ncw gxz gkz _ _ cut)) (jl-cancel-jobs-ncw gxz gkz _ _ (task-runs-ncw gxz gkz _ _ cut)))))
 (a/theorem kc-r-m [gkz :- (List Nat), cid :- Nat, ep :- Nat, r :- RS10, k :- CS10]
   (=> (= (kc-r gkz cid ep r k) true) (= (kc-r gkz cid ep r (cs-step k)) true)) (intro h) (exact h))
 (a/theorem kc-c-m [cid :- Nat, ep :- Nat, k :- CS10] (=> (= (kc-c cid ep k) true) (= (kc-c cid ep (cs-step k)) true))

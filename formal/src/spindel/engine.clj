@@ -972,8 +972,9 @@
     (:of r)))
 
 (a/defn run-normal [r :- RunRow] Bool (Bool.and (run-alive r) (Nat.beq (:mode r) mode-normal)))
-;; §4.3 (a): a router's worker ended: its obligation runs first, with the outcome its tagged catch staged
-;; (Item.router-stage), else its own result (err v: failed v; ok: the end)
+;; §4.3 (a): a router's worker ended: its obligation runs with the outcome its tagged catch staged
+;; (Item.router-stage), else its own result (err v: failed v; ok: the end); after the run's completion (the worker
+;; has no handle, so its result reaches no one; the obligation reads only R's row)
 (a/defn done-tag [x :- RouterRow, res :- RunResult] Nat
   (if (Nat.beq (:staged x) 0) (if (Nat.beq (:tag res) res-err) rs-failed rs-ended) (:staged x)))
 (a/defn done-val [x :- RouterRow, res :- RunResult] Nat
@@ -983,7 +984,7 @@
 (a/defn t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (run-normal r) (accept (complete-raw (oblig-done w (:of r) (RunResult.mk tag v)) r (RunResult.mk tag v) chg)) (refuse w))))
+    (some r) (if (run-normal r) (accept (oblig-done (complete-raw w r (RunResult.mk tag v) chg) (:of r) (RunResult.mk tag v))) (refuse w))))
 
 ;; ===========================================================================
 ;; Part F. T6 await(R, ds, mode) (X#4, Z#7, Z#28), T22 host-await (Z#27), T8 with validation,
@@ -1980,11 +1981,12 @@
   (if (Bool.and (Nat.beq x (:next-id w)) (scope-open-at w scope))
       (accept (router-rows w scope scope (spawn-loc w scope false)))
       (refuse w)))
-;; behind a seal: R = x terminal, failed v, its T = x+1 settled with v; no worker, no obligation
+;; behind a seal: R = x terminal, failed v, its T = x+1 settled with v; no worker, no obligation (R's row
+;; first, as in router-rows)
 (a/defn t-router-sealed [w :- World, x :- Nat, v :- Nat] Outcome
   (if (Nat.beq x (:next-id w))
-      (accept (router-ins (end-link (terminal-link (bump w)) (+ x 1) true v)
-                          (RouterRow.mk x rs-failed 0 (List.nil Nat) (List.nil Nat) (+ x 1) 0 0 0 0 1)))
+      (accept (end-link (terminal-link (router-ins (bump w) (RouterRow.mk x rs-failed 0 (List.nil Nat) (List.nil Nat) (+ x 1) 0 0 0 0 1)))
+                        (+ x 1) true v))
       (refuse w)))
 ;; sub: the reply d = next-id, a deferred of the root scope (the caller's handle)
 (a/defn reply-rows [w :- World] World (bump (source-ins w (new-source (:next-id w) root-scope-id sk-deferred 0))))

@@ -110,7 +110,8 @@
 
 ;; ---- T14's local part (cancel): the run is done, its task gets err ::cancelled
 
-(tree/restate! GL '[well-formed-fire-task-cancelled well-formed-clear-rtasks well-formed-invalidate-dependents well-formed-fire-waits-cancelled])
+(tree/restate! GL '[well-formed-fire-task-cancelled well-formed-clear-rtasks well-formed-invalidate-dependents well-formed-fire-waits-cancelled
+                    well-formed-oblig-worker])
 
 (a/theorem i10-task-cancel-run-local-hand [w :- World, r :- RunRow, rep :- Bool]
   (=> (List.Mem r (:runs w)) (= (i10-task w) true) (= (i10-task (cancel-run-local w r rep)) true))
@@ -132,8 +133,8 @@
     (cases hf (comp-find (cancel-mid w r) (:of r)))
     (case [none]
       (simp only [debtor-side hf])
-      (exact (i10-task-clear-rtasks _ (:of r) (i10-task-fire-task-cancelled _ (:of r)
-               (i10-task-task-done-x _ (:of r) task-cancel-result task-cancel-result-id task-key-cancel-result hms hx)))))
+      (exact (i10-task-oblig-worker _ (:of r) _ _ (i10-task-clear-rtasks _ (:of r) (i10-task-fire-task-cancelled _ (:of r)
+               (i10-task-task-done-x _ (:of r) task-cancel-result task-cancel-result-id task-key-cancel-result hms hx))))))
     (case [some c]
       (have hg := (i10-task-of-i10-task-exempt-comp _ (:of r) hms hx (tbl-find-has CompRow comp-id (:of r) c _ hf)))
       (cases he (Nat.beq (:epoch r) (:epoch c)))

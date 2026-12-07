@@ -451,7 +451,7 @@
   (intros e me pe)
   (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right k))) me))
   (simp only [is-observe] at pe) (simp [not-host pe] at t)
-  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne
+  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne (quiet-no-router-root w y h)
               nz Nat.beq_refl tbl-scan reach-mem Bool.or_false Bool.false_or] at hm)
   (cases hm1 (reach-mem y (tbl-scan scope-id is-root-scope (:scopes w))))
   (case [true] (exact (scan-scope w is-root-scope y hm1)))
@@ -677,7 +677,7 @@
   (intros e me pe)
   (have t := (tbl-all-mem EdgeRow not-host e (:edges w) (And.left (And.right (And.right k))) me))
   (simp only [is-observe] at pe) (simp [not-host pe] at t)
-  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne
+  (simp only [roots reach-mem-append (And.left (And.right k)) (And.left k) (quiet-no-armed-pub w y h) ne (quiet-no-router-root w y h)
               nz Nat.beq_refl tbl-scan reach-mem Bool.or_false Bool.false_or] at hm)
   (have g := (chain-to-marks-waiting-root-scope-reserved w (And.left qi)))
   (simp only [root-scope-reserved-rest root-scope-reserved-keys-ok Bool.and_eq_true] at g)
@@ -835,13 +835,13 @@
   (case [true] (exact (step-released w Item.release-world chain released)))
   (case [false]
     (have wf := (acts-parked-well-formed w (And.left (chain-start-parts w chain))))
-    (have zero (= (stays-released true (zero-handles (revoke-roots w))) true))
-    (apply (stays-released-intro true _ (well-formed-zero-handles _ (well-formed-revoke-roots w wf))))
+    (have zero (= (stays-released true (zero-handles (revoke-roots (set-winding w true)))) true))
+    (apply (stays-released-intro true _ (well-formed-zero-handles _ (well-formed-revoke-roots _ (well-formed-set-winding w true wf)))))
     (simp only [stays-released-rest zero-handles-rel revoke-roots set-base set-pending-act set-pins set-released Bool.or_true])
     (have closing (= (stays-released true (release-world-raw w)) true))
     (simp only [release-world-raw])
-    (exact (stays-released-run-cascade true _ _ (stays-released-wind-close true w _
-             (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ zero))))
+    (exact (stays-released-set-winding true _ false (stays-released-run-cascade true _ _ (stays-released-wind-close true w _
+             (stays-released-nat-fold true done-res-cancel (stays-released-done-res-cancel true) (tbl-ids run-id (:runs w)) _ zero)))))
     (have basic := (host-guarded-transition-non-host w Item.release-world (rfl)))
     (have accepted (= (:accepted (raw w Item.release-world)) true))
     (simp only [raw basic transition t21-release-world released then-cancel-losers accept])

@@ -485,6 +485,69 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 
 ---
 
+### §4.3 router readings (PR 10(b))
+
+**R-RT-1. A router is retained through roots, not through `retain-succ` edges.**
+- Design (pr10b §8): "router edges in `retain-succ`".
+- Model: a router row R has no node in the id space (`all-ids`), so nothing can point at it. A kept R
+  (running, or `held` through `handles`) contributes its control stream, topic streams, pending replies
+  and T as roots (`router-roots`, `formal/src/spindel/retain.clj:219-228`), and the Rule R filter keeps
+  exactly the kept routers (`tbl-filter (router-kept ...)`, :347).
+- Engine: R is held by its `Router` handles and by its registered obligation (`ref-inc!` on the
+  obligation's edge, `src/org/replikativ/spindel/impl/engine.cljc:8282`). No row stores R's id as a
+  successor.
+- Assessment: **sound**. The reachable set is the same as with R as a node whose only predecessors are
+  those two roots. Edges into R would need a model node that no row can name.
+
+**R-RT-2. In T12 and in the cancelled debtor side, the obligation follows the worker's completion.**
+- Engine: the worker's end calls `router-transition!` before `finish-task!` and `retire-check!`
+  (`engine.cljc:2580-2586`); cancellation calls it before `finish-task!` (:2368-2370).
+- Model: `t12-complete` is `oblig-done (complete-raw ...)` (`formal/src/spindel/engine.clj:984-987`),
+  and the `debtor-side` of a task is `oblig-worker (clear-rtasks (fire-task-cancelled ...))`
+  (`formal/src/spindel/rule.clj:417-419`).
+- The two orders touch disjoint rows. The worker has no handle and no await edge (B2), so its
+  completion settles nothing that the obligation reads. The obligation reads only R's row, its
+  streams, T and its pending replies, none of which the completion changes.
+- Assessment: **sound** (the strict replay of `log-sample-router.edn` and the router pool agree).
+
+**R-RT-3. A sealed creation inserts R before T.**
+- `t-router-sealed` (`formal/src/spindel/engine.clj:1986-1990`) inserts R's row (id x, `:failed`), then
+  T (x + 1) by `terminal-link`, then ends T with `::sealed`. This is the engine's id order: R's id is
+  allocated before T's.
+- Assessment: **sound**. The ids and the journal are unchanged. In the reordered form, the proofs can
+  use T's freshness after R's bump.
+
+**R-RT-4. T28's fork-local obligations run after the retired runs.**
+- Model: `t28-retire-local` folds `oblig-local` over the routers after the `retire-one` fold
+  (`formal/src/spindel/engine.clj:1932-1942`). A router whose worker is fork-local runs `:cancelled`
+  in phase `:live`.
+- Engine: T16's backstop runs as the fork-local scopes close inside `[:retire-local]`
+  (`engine.cljc:8197-8202`). The supply sits on that `[:retire-local]` item (`router-test`
+  `retire-local-carries-the-supply-of-a-fork-local-router`).
+- Assessment: **sound** for the outermost-item supply rule (pr10b §8). Within the item, the order is
+  the model's. The obligation's rows are disjoint from the retired runs' rows (R-RT-2).
+
+**R-RT-5. I1's closed half allows a running router's streams.**
+- A source with owner 0 is closed, or it is a stream of a router that holds it (`src0-ok`,
+  `formal/src/spindel/inv/i1_owners.clj:53-55`). The router's close obligation closes it.
+- I1's rest part also carries `routers-ok`: router ids are below the allocator and distinct (:58-62).
+  Without that, the obligation's `router-upd` would not name exactly one router.
+- Assessment: **sound**. The spec states I1 for sources owned by a scope. §4.3 gives a router's streams
+  owner 0 and makes R responsible for them. `docs/engine-spec.md` I1 has the router clause.
+
+**R-RT-6. A released world counts no alias allowance.**
+- Model: `alias-count` adds T's +1 handle only on a world that is not released
+  (`formal/src/spindel/rule.clj`, `alias-count`). The engine's `fresh-alias!` has no such test
+  (`engine.cljc:8103-8115`).
+- The engine path is unreachable. A late or sealed `sub` is refused once the world is released
+  (transition's `world-released`). In phase `:release`, an obligation delivers no aliases. After T21's
+  wind-down no router runs, because the wind-down cancels every worker (pr10b §4.1, `W-PHASE`).
+- The model cannot yet derive that from its invariants. "A running router has a live worker" is one of
+  the router invariants deferred to the follow-up PR (pr10b §8). GK (`host-roots-revoked`: every count
+  is 0 once released) is a per-step invariant, so it needs the guard.
+- Assessment: **needs sign-off**. The guard changes no reachable state: the oracle's replays agree.
+  It can go once the follow-up proves that no router is running after T21.
+
 ## §6 Invariants and temporal laws
 
 This section covers the readings where the model's predicate differs from the §6 wording. The full

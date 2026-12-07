@@ -763,6 +763,13 @@
   (simp only [complete-raw])
   (exact (well-formed-finalize-if-final _ (:of r) (well-formed-run-cascade _ _ (well-formed-retire-after _ (:id r) (well-formed-complete-body _ r res chg h0))))))
 
+;; §4.3 (a): the worker's obligation, after its run's completion
+(a/theorem well-formed-oblig-done [w :- World, k :- Nat, res :- RunResult]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-done w k res)) true))
+  (intro h)
+  (cases hf (router-of-worker k (:routers w))) (case' [some x]) (case' [none])
+  (simp only [oblig-done hf]) (exact h)
+  (simp only [oblig-done hf]) (exact (well-formed-oblig-run w x _ _ h)))
 (a/theorem well-formed-t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
   (=> (= (well-formed w) true) (= (well-formed (:world (t12-complete w st tag v chg))) true))
   (intro h)
@@ -770,7 +777,7 @@
   (simp only [t12-complete ht refuse]) (exact h)
   (cases hn (run-normal r))
   (simp only [t12-complete ht hn refuse]) (exact h)
-  (simp only [t12-complete ht hn accept]) (exact (well-formed-complete-raw w r _ chg h)))
+  (simp only [t12-complete ht hn accept]) (exact (well-formed-oblig-done _ (:of r) _ (well-formed-complete-raw w r _ chg h))))
 
 (a/theorem t12-complete-refuse [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool]
   (=> (= (:accepted (t12-complete w st tag v chg)) false) (= (:world (t12-complete w st tag v chg)) w))
@@ -1511,9 +1518,11 @@
   (intros w2 x h2) (exact (well-formed-source-upd w2 x source-no-handles source-no-handles-id h2))
   (have hp (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (pub-zero-handles w x)) true))))
   (intros w2 x h2) (exact (well-formed-pub-upd w2 x pub-no-handles pub-no-handles-id h2))
+  (have hr (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (router-zero-handles w x)) true))))
+  (intros w2 x h2) (exact (well-formed-router-upd w2 x router-no-handles h2))
   (simp only [zero-handles])
-  (exact (well-formed-nat-fold pub-zero-handles hp _ _ (well-formed-nat-fold source-zero-handles hs _ _
-           (well-formed-nat-fold task-zero-handles ht _ _ (well-formed-nat-fold comp-zero-handles hc _ _ h))))))
+  (exact (well-formed-nat-fold router-zero-handles hr _ _ (well-formed-nat-fold pub-zero-handles hp _ _ (well-formed-nat-fold source-zero-handles hs _ _
+           (well-formed-nat-fold task-zero-handles ht _ _ (well-formed-nat-fold comp-zero-handles hc _ _ h)))))))
 
 (a/theorem well-formed-revoke-roots [w :- World]
   (=> (= (well-formed w) true) (= (well-formed (revoke-roots w)) true))
@@ -1553,7 +1562,7 @@
   (intro h)
   (cases hr (:released w))
   (simp only [t21-release-world hr accept release-world-raw])
-  (exact (well-formed-run-cascade _ _ (well-formed-wind-close w _ (well-formed-wind-start w h))))
+  (exact (well-formed-set-winding _ false (well-formed-run-cascade _ _ (well-formed-wind-close w _ (well-formed-wind-start _ (well-formed-set-winding w true h))))))
   (simp only [t21-release-world hr refuse]) (exact h))
 
 (a/theorem t21-release-world-refuse [w :- World]
@@ -1571,9 +1580,11 @@
   (intros w2 x h2) (exact (well-formed-task-upd w2 x task-no-handles task-no-handles-id h2))
   (have hs (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (source-zero-handles w x)) true))))
   (intros w2 x h2) (exact (well-formed-source-upd w2 x source-no-handles source-no-handles-id h2))
+  (have hr (forall [w :- World, x :- Nat] (=> (= (well-formed w) true) (= (well-formed (router-zero-handles w x)) true))))
+  (intros w2 x h2) (exact (well-formed-router-upd w2 x router-no-handles h2))
   (simp only [inherit-zero])
-  (exact (well-formed-nat-fold source-zero-handles hs _ _
-           (well-formed-nat-fold task-zero-handles ht _ _ (well-formed-nat-fold comp-zero-handles hc _ _ h)))))
+  (exact (well-formed-nat-fold router-zero-handles hr _ _ (well-formed-nat-fold source-zero-handles hs _ _
+           (well-formed-nat-fold task-zero-handles ht _ _ (well-formed-nat-fold comp-zero-handles hc _ _ h))))))
 (a/theorem well-formed-inherit-raw [w :- World, z :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (inherit-raw w z)) true))
   (intro h) (simp only [inherit-raw]) (exact (well-formed-set-pending-act _ z (well-formed-set-pubs _ _ (well-formed-inherit-zero w h)))))
@@ -2059,13 +2070,25 @@
       (cases ha (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1)))
       (case [true] (simp only [retire-one hf hf1 ha]) (exact (well-formed-complete-raw _ r1 _ _ hp)))
       (case [false] (simp only [retire-one hf hf1 ha t13-retire]) (exact (well-formed-run-cascade _ _ hp))))))
+;; §4.3: the obligations of the fork-local workers, once the runs are retired
+(a/theorem well-formed-oblig-local [w :- World, x :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-local w x)) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [oblig-local hf]) (exact h)
+  (cases hl (local-worker w rx))
+  (simp only [oblig-local hf hl]) (exact h)
+  (simp only [oblig-local hf hl]) (exact (well-formed-oblig-run w rx _ _ h)))
+(a/theorem well-formed-oblig-locals [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (oblig-locals w)) true))
+  (intro h) (simp only [oblig-locals]) (exact (well-formed-nat-fold oblig-local well-formed-oblig-local _ w h)))
 (a/theorem well-formed-t28-retire-local [w :- World, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (:world (t28-retire-local w v))) true))
   (intro h)
   (cases hm (tbl-any (run-of-local w) (:runs w)))
   (case [false] (simp only [t28-retire-local hm refuse]) (exact h))
   (case [true] (simp only [t28-retire-local hm accept])
-    (exact (well-formed-nat-fold (retire-one v) (well-formed-retire-one v) (local-order w) w h))))
+    (exact (well-formed-oblig-locals _ (well-formed-nat-fold (retire-one v) (well-formed-retire-one v) (local-order w) w h)))))
 (a/theorem t28-retire-local-refuse [w :- World, v :- Nat]
   (=> (= (:accepted (t28-retire-local w v)) false) (= (:world (t28-retire-local w v)) w))
   (intro ha)
@@ -2103,6 +2126,241 @@
   (intro hi) (apply And.intro)
   (simp only [t-handle-drop hi refuse])
   (simp only [t-handle-new-own hi refuse]))
+
+;; §4.3 routers (PR 10(b))
+(a/theorem well-formed-router-stream-rows [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (router-stream-rows w)) true))
+  (intro h) (simp only [router-stream-rows])
+  (exact (well-formed-source-upd _ (:next-id w) source-no-handles source-no-handles-id (well-formed-stream-rows w 0 0 h))))
+(a/theorem well-formed-terminal-link [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (terminal-link w)) true))
+  (intro h) (simp only [terminal-link])
+  (exact (well-formed-source-upd _ (:next-id w) source-no-handles source-no-handles-id
+           (well-formed-source-ins-fresh w (new-link (:next-id w) root-scope-id 0) (rfl) h))))
+(a/theorem well-formed-router-rows [w :- World, owner :- Nat, scope :- Nat, loc :- Bool]
+  (=> (= (well-formed w) true) (= (well-formed (router-rows w owner scope loc)) true))
+  (intro h) (simp only [router-rows])
+  (exact (well-formed-task-upd _ (+ (:next-id w) 4) task-no-handles task-no-handles-id
+           (well-formed-spawn-rows _ owner (List.nil Nat) loc
+             (well-formed-terminal-link _ (well-formed-router-stream-rows _ (well-formed-router-ins _ _ (well-formed-bump w h))))))))
+(a/theorem well-formed-t-router-create [w :- World, st :- Nat, x :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-create w st x))) true))
+  (intro h)
+  (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+  (simp only [t-router-create ht refuse]) (exact h)
+  (cases hx (Nat.beq x (:next-id w)))
+  (simp only [t-router-create ht hx refuse]) (exact h)
+  (simp only [t-router-create ht hx accept])
+  (exact (well-formed-run-upd _ (:id r) run-tick run-tick-run-id
+           (well-formed-record-basis _ r (+ x 4) (well-formed-router-rows w (spawn-owner w r) (router-scope w r) _ h)))))
+(a/theorem t-router-create-refuse [w :- World, st :- Nat, x :- Nat]
+  (=> (= (:accepted (t-router-create w st x)) false) (= (:world (t-router-create w st x)) w))
+  (intro ha)
+  (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+  (simp only [t-router-create ht refuse])
+  (cases hx (Nat.beq x (:next-id w)))
+  (simp only [t-router-create ht hx refuse])
+  (simp [t-router-create ht hx accept] at ha))
+(a/theorem well-formed-t-router-create-top [w :- World, scope :- Nat, x :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-create-top w scope x))) true))
+  (intro h)
+  (cases hg (Bool.and (Nat.beq x (:next-id w)) (scope-open-at w scope)))
+  (simp only [t-router-create-top hg refuse]) (exact h)
+  (simp only [t-router-create-top hg accept]) (exact (well-formed-router-rows w scope scope _ h)))
+(a/theorem t-router-create-top-refuse [w :- World, scope :- Nat, x :- Nat]
+  (=> (= (:accepted (t-router-create-top w scope x)) false) (= (:world (t-router-create-top w scope x)) w))
+  (intro ha)
+  (cases hg (Bool.and (Nat.beq x (:next-id w)) (scope-open-at w scope)))
+  (simp only [t-router-create-top hg refuse])
+  (simp [t-router-create-top hg accept] at ha))
+(a/theorem well-formed-t-router-sealed [w :- World, x :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-sealed w x v))) true))
+  (intro h)
+  (cases hx (Nat.beq x (:next-id w)))
+  (simp only [t-router-sealed hx refuse]) (exact h)
+  (simp only [t-router-sealed hx accept])
+  (exact (well-formed-end-link _ (+ x 1) true v (well-formed-terminal-link _ (well-formed-router-ins _ _ (well-formed-bump w h))))))
+(a/theorem t-router-sealed-refuse [w :- World, x :- Nat, v :- Nat]
+  (=> (= (:accepted (t-router-sealed w x v)) false) (= (:world (t-router-sealed w x v)) w))
+  (intro ha)
+  (cases hx (Nat.beq x (:next-id w)))
+  (simp only [t-router-sealed hx refuse])
+  (simp [t-router-sealed hx accept] at ha))
+(a/theorem well-formed-reply-rows [w :- World]
+  (=> (= (well-formed w) true) (= (well-formed (reply-rows w)) true))
+  (intro h) (simp only [reply-rows])
+  (exact (well-formed-source-ins-fresh w (new-source (:next-id w) root-scope-id sk-deferred 0) (rfl) h)))
+;; the control stream's row survives the reply's allocation (its id is below next-id); its kind is the guard's
+(a/theorem source-find-reply-rows [w :- World, y :- Nat, c :- SourceRow]
+  (=> (= (well-formed w) true) (= (source-find w y) (Option.some SourceRow c)) (= (source-find (reply-rows w) y) (Option.some SourceRow c)))
+  (intros h hf)
+  (cases hy (Nat.beq (:next-id w) y))
+  (case [false]
+    (simp only [source-find] at hf)
+    (simp only [reply-rows bump source-find source-ins tbl-ins set-next-id set-sources tbl-find new-source source-id hy])
+    (exact hf))
+  (case [true]
+    (have e (= (:next-id w) y)) (exact (Nat.eq_of_beq_eq_true hy))
+    (have hi := (And.right (And.right (well-formed-parts w h))))
+    (simp only [ids-ok ids-below all-ids tbl-all-nat-app Bool.and_eq_true] at hi)
+    (have rs := (And.left (And.right (And.right (And.right (And.right (And.right (And.right hi))))))))
+    (have rn := (range-not-mem _ _ rs))
+    (have hm := (tbl-find-has SourceRow source-id y c (:sources w) hf))
+    (rw [← nat-mem-ids] at hm) (rw [e] at rn) (rw [hm] at rn) (cases rn)))
+(a/theorem open-kind-and-kind [k :- Nat, c :- SourceRow, b :- Bool]
+  (=> (= (Bool.and (open-kind k c) b) true) (= (Nat.beq (:kind c) k) true))
+  (intro h) (simp only [open-kind Bool.and_eq_true] at h) (exact (And.left (And.left h))))
+(a/theorem well-formed-sub-enqueue [w :- World, x :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (sub-enqueue w x d e))) true))
+  (intro h)
+  (cases hf (source-find w (:ctl x))) (case' [some c]) (case' [none])
+  (simp only [sub-enqueue hf refuse]) (exact h)
+  (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+  (simp only [sub-enqueue hf hg refuse]) (exact h)
+  (simp only [sub-enqueue hf hg accept])
+  (exact (well-formed-router-upd _ (:id x) (router-enqueue-row d) (well-formed-append-raw _ (:ctl x) e (:tail c) (well-formed-reply-rows w h)))))
+(a/theorem sub-enqueue-refuse [w :- World, x :- RouterRow, d :- Nat, e :- Nat]
+  (=> (= (:accepted (sub-enqueue w x d e)) false) (= (:world (sub-enqueue w x d e)) w))
+  (intro ha)
+  (cases hf (source-find w (:ctl x))) (case' [some c]) (case' [none])
+  (simp only [sub-enqueue hf refuse])
+  (cases hg (Bool.and (open-kind sk-stream c) (link-pending w (:tail c))))
+  (simp only [sub-enqueue hf hg refuse])
+  (simp [sub-enqueue hf hg accept] at ha))
+(a/theorem well-formed-sub-sealed [w :- World, v :- Nat, a :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (sub-sealed w v a)) true))
+  (intro h) (simp only [sub-sealed])
+  (exact (well-formed-alias-count _ _ (well-formed-settle-reply _ _ a (well-formed-reply-rows _ (well-formed-end-link _ (:next-id w) true v (well-formed-terminal-link w h)))))))
+(a/theorem well-formed-router-sub-raw [w :- World, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (router-sub-raw w x d dec v a))) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [router-sub-raw hf refuse]) (exact h)
+  (cases h2 (Nat.beq dec 2))
+  (case [true]
+    (cases hd (Nat.beq d (+ (:next-id w) 1)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+    (case [true] (simp only [router-sub-raw hf h2 hd accept]) (exact (well-formed-sub-sealed w v a h))))
+  (case [false]
+    (cases hd (Nat.beq d (:next-id w)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]) (exact h))
+    (case [true]
+      (cases h0 (Nat.beq dec 0))
+      (case [true]
+        (cases hs (Nat.beq (:state rx) rs-running))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 hs refuse]) (exact h))
+        (case [true] (simp only [router-sub-raw hf h2 hd h0 hs]) (exact (well-formed-sub-enqueue w rx d v h))))
+      (case [false]
+        (cases h1 (Nat.beq dec 1))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 refuse]) (exact h))
+        (case [true]
+          (cases hs (Nat.beq (:state rx) rs-running))
+          (case [true] (simp only [router-sub-raw hf h2 hd h0 h1 hs refuse]) (exact h))
+          (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 hs accept])
+            (exact (well-formed-alias-count _ (:t rx) (well-formed-settle-reply _ d v (well-formed-reply-rows w h))))))))))
+(a/theorem router-sub-raw-refuse [w :- World, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (:accepted (router-sub-raw w x d dec v a)) false) (= (:world (router-sub-raw w x d dec v a)) w))
+  (intro ha)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [router-sub-raw hf refuse])
+  (cases h2 (Nat.beq dec 2))
+  (case [true]
+    (cases hd (Nat.beq d (+ (:next-id w) 1)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]))
+    (case [true] (simp [router-sub-raw hf h2 hd accept] at ha)))
+  (case [false]
+    (cases hd (Nat.beq d (:next-id w)))
+    (case [false] (simp only [router-sub-raw hf h2 hd refuse]))
+    (case [true]
+      (cases h0 (Nat.beq dec 0))
+      (case [true]
+        (cases hs (Nat.beq (:state rx) rs-running))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 hs refuse]))
+        (case [true] (simp only [router-sub-raw hf h2 hd h0 hs] at ha) (simp only [router-sub-raw hf h2 hd h0 hs])
+          (exact (sub-enqueue-refuse w rx d v ha))))
+      (case [false]
+        (cases h1 (Nat.beq dec 1))
+        (case [false] (simp only [router-sub-raw hf h2 hd h0 h1 refuse]))
+        (case [true]
+          (cases hs (Nat.beq (:state rx) rs-running))
+          (case [true] (simp only [router-sub-raw hf h2 hd h0 h1 hs refuse]))
+          (case [false] (simp [router-sub-raw hf h2 hd h0 h1 hs accept] at ha)))))))
+(a/theorem well-formed-tick-if [o :- Outcome, rid :- Nat]
+  (=> (= (well-formed (:world o)) true) (= (well-formed (:world (tick-if o rid))) true))
+  (intro h)
+  (cases ha (:accepted o))
+  (simp only [tick-if ha]) (exact h)
+  (simp only [tick-if ha accept]) (exact (well-formed-run-upd _ rid run-tick run-tick-run-id h)))
+(a/theorem well-formed-t-router-sub [w :- World, st :- Nat, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-sub w st x d dec v a))) true))
+  (intro h)
+  (cases h0 (Nat.beq st 0))
+  (case [true] (simp only [t-router-sub h0]) (exact (well-formed-router-sub-raw w x d dec v a h)))
+  (case [false]
+    (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+    (simp only [t-router-sub h0 ht refuse]) (exact h)
+    (simp only [t-router-sub h0 ht]) (exact (well-formed-tick-if _ (:id r) (well-formed-router-sub-raw w x d dec v a h)))))
+(a/theorem t-router-sub-refuse [w :- World, st :- Nat, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat]
+  (=> (= (:accepted (t-router-sub w st x d dec v a)) false) (= (:world (t-router-sub w st x d dec v a)) w))
+  (intro ha)
+  (cases h0 (Nat.beq st 0))
+  (case [true] (simp only [t-router-sub h0] at ha) (simp only [t-router-sub h0]) (exact (router-sub-raw-refuse w x d dec v a ha)))
+  (case [false]
+    (cases ht (tok-run w st)) (case' [some r]) (case' [none])
+    (simp only [t-router-sub h0 ht refuse])
+    (cases hb (:accepted (router-sub-raw w x d dec v a)))
+    (case [false] (simp only [t-router-sub h0 ht tick-if hb]) (exact (router-sub-raw-refuse w x d dec v a hb)))
+    (case [true] (simp [t-router-sub h0 ht tick-if hb accept] at ha))))
+(a/theorem well-formed-t-router-serve [w :- World, x :- Nat, d :- Nat, s :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-serve w x d s v))) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-serve hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d))))
+  (simp only [t-router-serve hf hg refuse]) (exact h)
+  (cases hs (Nat.beq s (:next-id w)))
+  (case [true] (simp only [t-router-serve hf hg hs accept])
+    (exact (well-formed-settle-reply _ d v (well-formed-router-stream-rows _ (well-formed-router-upd w x (router-served-row s true) h)))))
+  (case [false]
+    (cases hm (reach-mem s (:streams rx)))
+    (case [false] (simp only [t-router-serve hf hg hs hm refuse]) (exact h))
+    (case [true] (simp only [t-router-serve hf hg hs hm accept])
+      (exact (well-formed-router-upd _ x (router-served-row s false) (well-formed-settle-reply w d v h))))))
+(a/theorem t-router-serve-refuse [w :- World, x :- Nat, d :- Nat, s :- Nat, v :- Nat]
+  (=> (= (:accepted (t-router-serve w x d s v)) false) (= (:world (t-router-serve w x d s v)) w))
+  (intro ha)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-serve hf refuse])
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d))))
+  (simp only [t-router-serve hf hg refuse])
+  (cases hs (Nat.beq s (:next-id w)))
+  (case [true] (simp [t-router-serve hf hg hs accept] at ha))
+  (case [false]
+    (cases hm (reach-mem s (:streams rx)))
+    (case [false] (simp only [t-router-serve hf hg hs hm refuse]))
+    (case [true] (simp [t-router-serve hf hg hs hm accept] at ha))))
+(a/theorem well-formed-t-router-stage [w :- World, x :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-stage w x tag v))) true))
+  (intro h)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-stage hf refuse]) (exact h)
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed))))
+  (simp only [t-router-stage hf hg refuse]) (exact h)
+  (simp only [t-router-stage hf hg accept]) (exact (well-formed-router-upd w x (router-stage-row tag v) h)))
+(a/theorem t-router-stage-refuse [w :- World, x :- Nat, tag :- Nat, v :- Nat]
+  (=> (= (:accepted (t-router-stage w x tag v)) false) (= (:world (t-router-stage w x tag v)) w))
+  (intro ha)
+  (cases hf (router-find w x)) (case' [some rx]) (case' [none])
+  (simp only [t-router-stage hf refuse])
+  (cases hg (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed))))
+  (simp only [t-router-stage hf hg refuse])
+  (simp [t-router-stage hf hg accept] at ha))
+(a/theorem well-formed-t-router-ev [w :- World, x :- Nat, as :- (List Nat)]
+  (=> (= (well-formed w) true) (= (well-formed (:world (t-router-ev w x as))) true))
+  (intro h) (simp only [t-router-ev accept]) (exact (well-formed-set-ev w _ h)))
+(a/theorem t-router-ev-refuse [w :- World, x :- Nat, as :- (List Nat)]
+  (=> (= (:accepted (t-router-ev w x as)) false) (= (:world (t-router-ev w x as)) w))
+  (intro ha) (simp [t-router-ev accept] at ha))
 
 (a/theorem well-formed-transition [w :- World, it :- Item]
   (=> (= (well-formed w) true) (= (well-formed (:world (transition w it))) true))
@@ -2204,7 +2462,24 @@
   (exact (well-formed-t28-retire-local w _ h))
   (exact (well-formed-t-reject w _ _ h))
   (exact (well-formed-t27-rerun w _ h))
-  (exact (well-formed-t-inherit w _ h)))
+  (exact (well-formed-t-inherit w _ h))
+  (rename_i st x) (cases hc (create-in-scope-refused w st))
+  (simp only [hc]) (exact (well-formed-require-root-open w _ _ h (well-formed-t-router-create w st x h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i sc x) (cases hc (world-released w))
+  (simp only [hc]) (exact (well-formed-require-root-open w _ _ h (well-formed-t-router-create-top w sc x h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i sc x v) (cases hc (world-released w))
+  (simp only [hc]) (exact (well-formed-require-root-open w _ _ h (well-formed-t-router-sealed w x v h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i st x d dec v a) (cases hc (world-released w))
+  (simp only [hc]) (exact (well-formed-require-root-open w _ _ h (well-formed-t-router-sub w st x d dec v a h)))
+  (simp only [hc refuse]) (exact h)
+  (rename_i x d s v) (cases hc (world-released w))
+  (simp only [hc]) (exact (well-formed-require-root-open w _ _ h (well-formed-t-router-serve w x d s v h)))
+  (simp only [hc refuse]) (exact h)
+  (exact (well-formed-t-router-stage w _ _ _ h))
+  (exact (well-formed-t-router-ev w _ _ h)))
 
 (a/theorem transition-refuse [w :- World, it :- Item]
   (=> (= (:accepted (transition w it)) false) (= (:world (transition w it)) w))
@@ -2307,7 +2582,24 @@
   (exact (t28-retire-local-refuse w _ ha))
   (exact (t-reject-refuse w _ _ ha))
   (exact (t27-rerun-refuse w _ ha))
-  (exact (t-inherit-refuse w _ ha)))
+  (exact (t-inherit-refuse w _ ha))
+  (rename_i st x) (cases hc (create-in-scope-refused w st))
+  (simp only [hc] at ha) (simp only [hc]) (exact (require-root-open-refuse w _ _ ha (t-router-create-refuse w st x)))
+  (simp only [hc refuse])
+  (rename_i sc x) (cases hc (world-released w))
+  (simp only [hc] at ha) (simp only [hc]) (exact (require-root-open-refuse w _ _ ha (t-router-create-top-refuse w sc x)))
+  (simp only [hc refuse])
+  (rename_i sc x v) (cases hc (world-released w))
+  (simp only [hc] at ha) (simp only [hc]) (exact (require-root-open-refuse w _ _ ha (t-router-sealed-refuse w x v)))
+  (simp only [hc refuse])
+  (rename_i st x d dec v a) (cases hc (world-released w))
+  (simp only [hc] at ha) (simp only [hc]) (exact (require-root-open-refuse w _ _ ha (t-router-sub-refuse w st x d dec v a)))
+  (simp only [hc refuse])
+  (rename_i x d s v) (cases hc (world-released w))
+  (simp only [hc] at ha) (simp only [hc]) (exact (require-root-open-refuse w _ _ ha (t-router-serve-refuse w x d s v)))
+  (simp only [hc refuse])
+  (exact (t-router-stage-refuse w _ _ _ ha))
+  (exact (t-router-ev-refuse w _ _ ha)))
 
 (a/theorem well-formed-cancel-losers [w0 :- World, w1 :- World]
   (=> (= (well-formed w1) true) (= (well-formed (cancel-losers w0 w1)) true))
@@ -2418,6 +2710,22 @@
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp only [transition t-reject (run-tok-none w _ hg) refuse])
+  (simp [item-token-ok] at hg)
+  (simp [item-token-ok] at hg)
+  (rename_i st x) (cases hc (create-in-scope-refused w st))
+  (simp only [transition hc]) (apply require-root-open-l4)
+  (simp only [t-router-create (run-tok-none w _ hg) refuse])
+  (simp only [transition hc refuse])
+  (simp [item-token-ok] at hg)
+  (simp [item-token-ok] at hg)
+  (rename_i st x d dec v a) (cases h0 (Nat.beq st 0))
+  (simp only [item-token-ok h0] at hg)
+  (cases hrs (world-released w))
+  (simp only [transition hrs]) (apply require-root-open-l4)
+  (simp only [t-router-sub h0 (run-tok-none w _ hg) refuse])
+  (simp only [transition hrs refuse])
+  (simp [item-token-ok h0] at hg)
+  (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg)
   (simp [item-token-ok] at hg))
 
