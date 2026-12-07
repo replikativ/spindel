@@ -332,35 +332,76 @@
            "a parent row created after the fork does not resolve in the child")))))
 
 (deftest every-handle-derived-from-a-pending-creation-is-bound
-  ;; refs and aliases taken while a creation is queued (S5) are bound by its
-  ;; commit, also those derived from an alias: each reaches the row, joins
-  ;; the creation's generation and delivers
-  (let [q (atom clojure.lang.PersistentQueue/EMPTY)
-        ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))
-        pump! #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
-        c (core/world {:inline? false :executor ex})
-        s (core/with-world c (core/signal 0))
-        a (core/resolve-ref c (core/world-ref s))
-        derived [["the alias of a ref of the creation" a]
-                 ["the in-world of the creation" (core/in-world c s)]
-                 ["the in-world of an alias" (core/in-world c a)]
-                 ["the alias of a ref of an alias" (core/resolve-ref c (core/world-ref a))]
-                 ["the in-world of the in-world of an alias" (core/in-world c (core/in-world c a))]]
-        r (core/world-ref a)
-        cell #(.-cell ^org.replikativ.spindel.impl.engine.Handle %)
-        gen #(some-> (aget ^objects (cell %) 3) (#'engine/carrier-gen))]
-    (pump!)
-    (doseq [[what h] derived
-            :let [seen (atom nil)]]
-      (is (= :signal (engine/handle-kind h)) what)
-      (is (some? (gen s)))
-      (is (identical? (gen s) (gen h)) (str what ": the creation's generation"))
-      (core/observe! h (fn [v _] (reset! seen v)))
-      (pump!)
-      (is (= 0 @seen) (str what ": delivers")))
-    (is (some? (aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref r) 0)) "a ref of an alias")
-    (core/release-world! c)
-    (pump!)))
+  ;; refs and aliases taken while a creation is queued (S5) register with
+  ;; the creation itself, at any depth: its commit binds each into its
+  ;; generation, whatever became of the handles they were derived from
+  (let [cell #(.-cell ^org.replikativ.spindel.impl.engine.Handle %)
+        ref-row #(aget ^objects (.-cell ^org.replikativ.spindel.impl.engine.Ref %) 0)
+        gen #(some-> (aget ^objects (cell %) 3) (#'engine/carrier-gen))
+        publish @#'engine/publish-pending!
+        ;; (world-ref a) from another thread, while the drainer publishes
+        ref-during (fn [order c pump!]
+                     (let [d (core/with-world c (core/deferred))
+                           a (core/resolve-ref c (core/world-ref d))
+                           r (atom nil)
+                           take! #(reset! r (deref (future (core/world-ref a)) 2000 ::timeout))]
+                       (with-redefs-fn {#'engine/publish-pending!
+                                        (fn [reg row]
+                                          (when (= order :before) (take!))
+                                          (let [as (publish reg row)]
+                                            (when (= order :after)
+                                              (assert (nil? (aget ^objects (cell a) 0)) "a is not bound yet")
+                                              (take!))
+                                            as))}
+                         pump!)
+                       [d [a (core/resolve-ref c @r)] [@r]]))
+        rows [["refs and aliases of the creation and of its aliases"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       a (core/resolve-ref c (core/world-ref s))
+                       hs [a (core/in-world c s) (core/in-world c a) (core/resolve-ref c (core/world-ref a))
+                           (core/in-world c (core/in-world c a))]
+                       r (core/world-ref a)]
+                   (pump!)
+                   [s (conj hs (core/resolve-ref c r)) [r]]))]
+              ["a leaf whose intermediate alias was collected before the commit"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       [leaf ^java.lang.ref.WeakReference mid]
+                       (let [mid (core/in-world c s)] [(core/in-world c mid) (java.lang.ref.WeakReference. mid)])]
+                   (is (loop [n 0] (cond (nil? (.get mid)) true (> n 50) false
+                                         :else (do (System/gc) (Thread/sleep 10) (recur (inc n))))))
+                   (pump!)
+                   [s [leaf] []]))]
+              ["a chain of 100000 in-world aliases"
+               (fn [c pump!]
+                 (let [s (core/with-world c (core/signal 0))
+                       hs (loop [i 0 acc (transient []) h s]
+                            (if (= i 100000) (persistent! acc) (let [h (core/in-world c h)] (recur (inc i) (conj! acc h) h))))]
+                   (pump!)
+                   [s hs []]))]
+              ["a ref of a pending alias taken just before the publication" (partial ref-during :before)]
+              ["a ref of a pending alias taken after the publication, before the alias is bound"
+               (partial ref-during :after)]]]
+    (doseq [[what setup] rows]
+      (let [q (atom clojure.lang.PersistentQueue/EMPTY)
+            ex (reify java.util.concurrent.Executor (execute [_ f] (swap! q conj f)))
+            pump! #(loop [] (when-let [^Runnable f (peek @q)] (swap! q pop) (.run f) (recur)))
+            c (core/world {:inline? false :executor ex})
+            [creation hs refs] (setup c pump!)
+            kind (engine/handle-kind creation)]
+        (testing what
+          (is (some? (gen creation)))
+          (is (every? #(and (= kind (engine/handle-kind %)) (identical? (gen creation) (gen %))) hs)
+              "bound, in the creation's generation")
+          (is (every? some? (map ref-row refs)) "refs receive the row")
+          (when (and (= :signal kind) (< (count hs) 10))
+            (doseq [h hs :let [seen (atom nil)]]
+              (core/observe! h (fn [v _] (reset! seen v)))
+              (pump!)
+              (is (= 0 @seen) "delivers"))))
+        (core/release-world! c)
+        (pump!)))))
 
 (deftest atoms-reject-colliding-ids-in-unrelated-families
   (checked
