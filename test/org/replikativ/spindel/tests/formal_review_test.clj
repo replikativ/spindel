@@ -8,6 +8,7 @@
             [org.replikativ.spindel.core :as core :refer [spin task await track]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -47,21 +48,24 @@
   (checked
    (let [w (vworld)
          s (core/with-world w (core/signal 1))
-         lk (aget ^objects w rw/W-LOCK)
-         ran (atom false)]
-     (hs/lock! lk)
-     (let [queued #(count (seq (aget ^objects w rw/W-INGRESS)))
-           op1 (future (core/write! s 2))
-           _ (is (wait-until #(= 1 (queued))))
-           op2 (future (core/with-world w (task (reset! ran true) :ran)))
-           _ (is (wait-until #(= 2 (queued))))
-           drop (future (core/release! s))]
-       (is (nil? (deref drop 1000 ::timeout)))
-       (is (= 3 (queued)))
-       (core/release-world! w)                  ; T21 first
-       (hs/unlock! lk)
-       (is (nil? (try (#'engine/process! w) nil (catch Throwable t t))))
-       (run! #(deref % 1000 ::timeout) [op1 op2])
+         ran (atom false)
+         queued #(count (seq (aget ^objects w rw/W-INGRESS)))
+         ops (promise)]
+     ;; the turn after the release is this thread's: it gets no refusal
+     (is (nil? (try (with-held-gate [w :turn]
+                      (let [op1 (future (core/write! s 2))
+                            _ (is (wait-until #(= 1 (queued))))
+                            op2 (future (core/with-world w (task (reset! ran true) :ran)))
+                            _ (is (wait-until #(= 2 (queued))))
+                            drop (future (core/release! s))]
+                        (deliver ops [op1 op2])
+                        (is (nil? (deref drop 1000 ::timeout)))
+                        (is (= 3 (queued)))
+                        (core/release-world! w)))  ; T21 first
+                    nil
+                    (catch Throwable t t))))
+     (do
+       (run! #(deref % 1000 ::timeout) @ops)
        (is (true? (core/await-complete w 2000 ::timeout)))
        (is (false? @ran) "no task body runs in a released world")
        ;; §4.4: the world-shut check comes first, so the write (through the
@@ -158,17 +162,20 @@
   ;; samples, root-shut): refused like every other host item
   (checked
    (let [w (vworld)
-         lk (aget ^objects w rw/W-LOCK)
-         queued #(count (seq (aget ^objects w rw/W-INGRESS)))]
-     (hs/lock! lk)
-     (let [a (future (core/with-world w (core/signal 3)))
-           _ (is (wait-until #(= 1 (queued))))
-           b (future (core/with-world w (core/aseq [k 0] (when (< k 1) [k (inc k)]))))
-           _ (is (wait-until #(= 2 (queued))))]
-       (core/release-world! w)
-       (hs/unlock! lk)
-       (is (nil? (try (#'engine/process! w) nil (catch Throwable t t))))
-       (deref a 1000 nil) (deref b 1000 nil)
+         queued #(count (seq (aget ^objects w rw/W-INGRESS)))
+         creations (promise)]
+     ;; the turn after the release is this thread's: it gets no refusal
+     (is (nil? (try (with-held-gate [w :turn]
+                      (let [a (future (core/with-world w (core/signal 3)))
+                            _ (is (wait-until #(= 1 (queued))))
+                            b (future (core/with-world w (core/aseq [k 0] (when (< k 1) [k (inc k)]))))
+                            _ (is (wait-until #(= 2 (queued))))]
+                        (deliver creations [a b])
+                        (core/release-world! w)))
+                    nil
+                    (catch Throwable t t))))
+     (do
+       (run! #(deref % 1000 nil) @creations)
        (is (= [[:release-world true] [:create-source-top false] [:create-link-top false]]
               (mapv (juxt (comp first :item) :accepted)
                     (drop-while #(not= :release-world (first (:item %))) (verify/log w)))))

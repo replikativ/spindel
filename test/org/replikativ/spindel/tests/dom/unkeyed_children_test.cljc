@@ -44,7 +44,7 @@
                     (el/p {:class "helper"} (for [t ts] (chip t)))
                     (el/p {:class "when"} (when (seq ts) (for [t ts] (el/span {:class "c"} t))))
                     (el/p {:class "let"} (let [n (count ts)] (for [i (range n)] (el/span {:class "c"} (nth ts i))))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            first-span (fn [] (-> (mock/children discharge :container) first
                                  (->> (mock/children discharge)) first
@@ -58,7 +58,7 @@
              (is (= before (first-span)) (str "the first item's element is patched in place, after " ts)))))
        (is (empty? (fx/violations)) "the items of a for have distinct addresses")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest unkeyed-ifor-each-items-are-removed-and-emptied
   (fx/each-world
@@ -68,7 +68,7 @@
                         (el/div
                          (el/p {:class "nokey"} (ifor-each identity ts (fn [t] (el/span {:class "c"} t))))
                          (el/p {:class "nokey-nested"} (ifor-each identity ts (fn [t] (el/span {:class "c"} (el/i t))))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            expected (fn [ts] [[:div {}
                                (into [:p {:class "nokey"}] (spans ts))
@@ -79,7 +79,7 @@
          (is (= (expected ts) (mock/dom discharge :container)) (str "after " ts)))
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- shapes-expected [ts]
   (let [none (fn [cls] [:p {:class cls} "none"])
@@ -107,7 +107,7 @@
                     (el/p {:class "if-some"} (if-some [_ (first ts)] (for [t ts] (el/span {:class "c"} t)) "none"))
                     (el/p {:class "cond"} (cond (empty? ts) "none" :else (for [t ts] (el/span {:class "c"} t))))
                     (el/p {:class "case"} (case (count ts) 0 "none" (for [t ts] (el/span {:class "c"} t)))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)]
        (is (= (shapes-expected ["a"]) (mock/dom discharge :container)))
        (doseq [ts steps]
@@ -115,7 +115,7 @@
          (is (= (shapes-expected ts) (mock/dom discharge :container)) (str "after " ts)))
        (is (empty? (fx/violations)) "every shape places its for by position")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- keyed-expected [ts]
   [[:div {}
@@ -131,10 +131,10 @@
                    (el/div
                     (el/p {:class "keyed"} (for [t ts] (el/span {:class "c" :key t} t)))
                     (el/p {:class "keyed-sib"} (for [t ts] (el/span {:class "c" :key t} t)) (el/span {:class "s"} "tail")))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            item-addrs (fn [] (mapv (fn [p] (mapv :addr (filter :key (:children p))))
-                                   (:children (render/committed state))))
+                                   (:children (render/committed ctl))))
            first-els (fn [] (mapv #(first (mock/children discharge %))
                                   (mock/children discharge (first (mock/children discharge :container)))))]
        (is (= (keyed-expected ["a" "b"]) (mock/dom discharge :container)))
@@ -150,7 +150,7 @@
              (is (= els (first-els)) (str "and its element, after " ts)))))
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- rows [ts] (mapv (fn [t] (el/span {:class "c"} t)) ts))
 
@@ -165,14 +165,14 @@
                     (el/p {:class "into"} (into [] (map chip) ts))
                     (el/p {:class "helper"} (rows ts))
                     (el/p {:class "do"} (do (chip "h") (chip (str (count ts))))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            expected (fn [ts] [[:div {}
                                (into [:p {:class "mapv"}] (spans ts))
                                (into [:p {:class "into"}] (spans ts))
                                (into [:p {:class "helper"}] (spans ts))
                                [:p {:class "do"} [:span {:class "c"} (str (count ts))]]]])
-           addrs (fn [] (mapv #(mapv :addr (:children %)) (:children (render/committed state))))
+           addrs (fn [] (mapv #(mapv :addr (:children %)) (:children (render/committed ctl))))
            first-span (fn [] (-> (mock/children discharge :container) first
                                  (->> (mock/children discharge)) first
                                  (->> (mock/children discharge)) first))]
@@ -188,7 +188,7 @@
                  (str "a rerun reads the same contexts, after " ts)))))
        (is (empty? (fx/violations)) "the roots of one eager call have distinct addresses")
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- keyed-chip [t] (el/span {:class "c" :key t} t))
 
@@ -198,10 +198,10 @@
      (let [texts (core/signal ["a" "b"])
            root (spin (let [ts (iv/get-new (track texts))]
                         (el/div (el/p (mapv keyed-chip ts)))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            by-key (atom {})
-           record! (fn [] (doseq [c (-> (render/committed state) :children first :children)]
+           record! (fn [] (doseq [c (-> (render/committed ctl) :children first :children)]
                             (swap! by-key update (:key c) (fnil conj #{}) (:addr c))))]
        (record!)
        (doseq [ts [["b"] ["b" "a"] ["c" "a" "b"] ["a"] []]]
@@ -211,7 +211,7 @@
        (is (every? #(= 1 (count %)) (vals @by-key)) "a keyed root's address follows its key, not its order")
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- keyed-components [ks]
   (mapv #(core/with-key % (el/component (el/li (str %)))) ks))
@@ -222,10 +222,10 @@
      (let [ids (core/signal [1 2])
            root (spin (let [ks (iv/get-new (track ids))]
                         (el/div (el/ul (core/await-all (keyed-components ks))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            by-text (atom {})
-           record! (fn [] (let [lis (-> (render/committed state) :children first :children)]
+           record! (fn [] (let [lis (-> (render/committed ctl) :children first :children)]
                             (is (= (count lis) (count (into #{} (map :addr) lis))) "distinct addresses")
                             (doseq [li lis]
                               (swap! by-text update (get-in li [:children 0 :content]) (fnil conj #{}) (:addr li)))))]
@@ -238,7 +238,7 @@
        (is (every? #(= 1 (count %)) (vals @by-text)) "a keyed component keeps its address in any order")
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest computations-in-placed-items-are-adopted
   ;; an item's slot is a scalar, so a computation that captures it is
@@ -257,7 +257,7 @@
                                 (el/ol (core/await-all (mapv #(core/with-key % (el/component (swap! runs update [:key %] (fnil inc 0))
                                                                                              (el/li (str %))))
                                                              v))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)]
        (fx/write! env tick 1)
        (fx/write! env tick 2)
@@ -265,7 +265,7 @@
        (is (= [[:div {:data-t 2} [:ul {} [:li {} "1"] [:li {} "2"]] [:ol {} [:li {} "1"] [:li {} "2"]]]]
               (mock/dom discharge :container)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (defn- awaiting-chip [d t]
   (el/component (let [v (core/await d)] (el/span {:class "c"} (str t v)))))
@@ -277,7 +277,7 @@
            d (core/deferred)
            root (spin (let [ts (iv/get-new (track texts))]
                         (el/div (el/p (core/await-all (mapv #(awaiting-chip d %) ts))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            expected (fn [ts] [[:div {} (into [:p {}] (map (fn [t] [:span {:class "c"} (str t "!")])) ts)]])]
        (core/deliver! d "!")
@@ -289,4 +289,4 @@
          (is (= (expected ts) (mock/dom discharge :container)) (str "after " ts)))
        (is (empty? (fx/violations)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

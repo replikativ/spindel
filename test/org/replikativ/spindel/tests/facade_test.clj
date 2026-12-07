@@ -69,7 +69,7 @@
       meta-tag nav ol option p pre script section select small source span strong style sub summary
       sup svg table tbody td textarea tfoot th thead title tr u ul video}
     org.replikativ.spindel.dom.foreach #{ifor-each}
-    org.replikativ.spindel.dom.render #{render! batch phase error revision on-revision}
+    org.replikativ.spindel.dom.render #{render! batch stop! unmount! phase error revision on-revision}
     org.replikativ.spindel.dom.ssr #{render-to-string render-to-string-fragment}})
 
 (def ^:private unpinned-namespaces

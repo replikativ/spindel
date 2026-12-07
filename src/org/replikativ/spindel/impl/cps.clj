@@ -139,25 +139,39 @@
   (when-let [cenv @(requiring-resolve 'cljs.env/*compiler*)]
     (get-in @cenv [:cljs.analyzer/namespaces (symbol (namespace sym)) :defs (symbol (name sym))])))
 
+(defmacro ^:no-doc fn-info!
+  "Merges the CLJS analyzer's fn information on each `[name target]` var into
+   the facade's analyzed def `name`, so a facade call is a direct arity call,
+   as a call of the implementation's var is. It runs after the defs: on a
+   def's own symbol the analyzer records it before analyzing the init, then
+   finds a fn var whose init is no fn and warns that it is no longer one."
+  [pairs]
+  (let [cenv @(requiring-resolve 'cljs.env/*compiler*)
+        ns (-> &env :ns :name)]
+    (doseq [[n target] pairs]
+      (swap! cenv update-in [:cljs.analyzer/namespaces ns :defs n]
+             merge (select-keys (cljs-def-info target) cljs-fn-info)))
+    nil))
+
 (defmacro ^:no-doc export-api
   "The facade's definitions: per export a `def` of the implementation's var
    value (its doc and arglists copied, never `:inline`), or on the JVM side a
    forwarding macro. On ClojureScript only the vars the implementation
-   defines there."
+   defines there, followed by their fn information (`fn-info!`)."
   []
-  (let [cljs? (some? (:ns &env))]
-    `(do ~@(for [[impl names] exports n names
-                 :let [target (symbol (name impl) (name n))
-                       m (some-> (find-var target) meta)
-                       info (when cljs? (cljs-def-info target))]
-                 :when (if cljs? (and info (not (:macro m))) m)]
-             (cond
+  (let [cljs? (some? (:ns &env))
+        defs (for [[impl names] exports n names
+                   :let [target (symbol (name impl) (name n))
+                         m (some-> (find-var target) meta)
+                         info (when cljs? (cljs-def-info target))]
+                   :when (if cljs? (and info (not (:macro m))) m)]
+               [n target m info])]
+    `(do ~@(for [[n target m info] defs]
+             (if (:macro m)
                ;; defmacro's own arglists would win over the name's: an attr-map
-               (:macro m) `(defmacro ~n ~(quoted-meta m) [~'& args#] (forward ~'&form '~target))
-               ;; the analyzer's fn information makes a facade call a direct
-               ;; arity call, as a call of the implementation's var is
-               cljs? `(def ~(with-meta n (merge (select-keys info cljs-fn-info) (quoted-meta (or m info)))) ~target)
-               :else `(def ~(with-meta n (quoted-meta m)) ~target))))))
+               `(defmacro ~n ~(quoted-meta m) [~'& args#] (forward ~'&form '~target))
+               `(def ~(with-meta n (quoted-meta (or m info))) ~target)))
+         ~@(when cljs? [`(fn-info! ~(vec (for [[n target] defs] [n target])))]))))
 
 (defn ^:no-doc macro-meta
   "The var metadata of the macro `h` names in `env`, or nil."

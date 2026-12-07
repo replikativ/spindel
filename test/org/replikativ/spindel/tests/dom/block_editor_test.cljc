@@ -53,4 +53,4 @@
              (is (= tree (fresh-tree blocks)))
              (when (= step :edit) (is (= "revised" (last (second rows))))))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))

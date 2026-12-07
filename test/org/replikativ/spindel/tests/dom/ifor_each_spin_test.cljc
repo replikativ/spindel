@@ -27,4 +27,4 @@
        (is (= [[:main {} [:div {} [:span {} "first"]] [:div {} [:span {} "second"]]]]
               (mock/dom d :container)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))

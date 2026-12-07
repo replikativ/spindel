@@ -36,16 +36,16 @@
            runs (atom {})
            root (spin (el/ul (ifor-each :id (track xs)
                                         (fn [x] (swap! runs update (:id x) (fnil inc 0)) (el/li (:v x))))))
-           {:keys [state unmount!]} (render/render! :container root d)
+           ctl (render/render! :container root d)
            lis #(mock/children d (first (mock/children d :container)))
            texts #(mapv last (drop 2 (first (mock/dom d :container))))
            reversed (vec (reverse xs0))
            steps [["reverse" reversed]
                   ["rotate left by 3" (rotate reversed 3)]
                   ["rotate right by 1" (rotate (rotate reversed 3) 11)]]]
-       (swap! (:cleanups env) conj #(fx/call! env unmount!))
+       (swap! (:cleanups env) conj #(fx/call! env (fn [] (render/unmount! ctl))))
        (fx/on-revision
-        env state 1
+        env ctl 1
         (fn [x]
           (is (= :ok x))
           (fx/after-turns env
@@ -56,14 +56,14 @@
                               ((fn step [rev [[label order] & more]]
                                  (if-not label
                                    (do (is (fx/idle! env) "nothing stranded: the world is idle")
-                                       (fx/call! env unmount!)
-                                       (is (empty? (fx/leftovers {:mock m} state)))
+                                       (fx/call! env #(render/unmount! ctl))
+                                       (is (empty? (fx/leftovers {:mock m} ctl)))
                                        (done))
                                    (let [before @runs]
                                      (reset! log [])
                                      (core/write! xs order)
                                      (fx/on-revision
-                                      env state (inc rev)
+                                      env ctl (inc rev)
                                       (fn [x]
                                         (is (= :ok x))
                                         (fx/after-turns env
@@ -73,7 +73,7 @@
                                                             (is (= {} (delta @runs before)) "no item reruns")
                                                             (is (= (mapv (comp el-of :id) order) (lis)) "each li element moves with its key")
                                                             (is (empty? (filter #(= :create-element (:op %)) @log)) "no element is created")
-                                                            (is (= (inc rev) (render/revision state)) "one commit for the write"))
+                                                            (is (= (inc rev) (render/revision ctl)) "one commit for the write"))
                                                           (step (inc rev) more))))))))
                                1 steps))))))))))
 

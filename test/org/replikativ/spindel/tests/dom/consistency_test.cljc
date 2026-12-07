@@ -41,12 +41,12 @@
                fresh-ctl (fx/render! fresh fresh-root)]
            (fx/read! fresh fresh-root)
            (fx/settle! fresh)
-           (is (pos? (render/revision (:state fresh-ctl))) (str (render/error (:state fresh-ctl))))
+           (is (pos? (render/revision fresh-ctl)) (str (render/error fresh-ctl)))
            (is (= (dom fresh) (dom env)))
            (fx/unmount! fresh fresh-ctl)
-           (is (empty? (fx/leftovers fresh (:state fresh-ctl))))))
+           (is (empty? (fx/leftovers fresh fresh-ctl)))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest superseded-child-cannot-overwrite-a-newer-commit
   (fx/each-world
@@ -73,7 +73,7 @@
        (is (= (frame 2) (dom env)))
        (is (= children (mock/children d parent)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest repeatedly-removing-a-keyed-list-retires-its-cache
   (fx/each-world
@@ -84,7 +84,7 @@
                         (await (list-view rows))
                         (el/aside "hidden")))
            ctl (fx/render! env root)
-           store (render/store (:state ctl))
+           store (render/store ctl)
            sizes (fn [] (into {} (map (fn [[k entries]] [k (count entries)])) @store))
            initial (sizes)]
        (is (pos? (:keyed initial)))
@@ -97,7 +97,7 @@
          (is (= [[:main {} [:h1 {} "Items"] [:ul {} [:li {:class "idle"} [:span {} (str i)]]]]] (dom env)))
          (is (= initial (sizes))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest independently-awaited-siblings-keep-their-order-and-identity
   (fx/each-world
@@ -119,4 +119,4 @@
          (is (= ids (mock/children d main)))
          (is (= 1 @nav-runs)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env (:state ctl))))))))
+       (is (empty? (fx/leftovers env ctl)))))))

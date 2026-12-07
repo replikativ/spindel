@@ -211,9 +211,9 @@
     (hs/weak p)))
 
 (deftest a-merge-batch-does-not-retain-its-parent
-  ;; §3.1: the thread's merge batches and installations (context slots 8
-  ;; and 9) end as they began
-  (let [slots #(let [^objects c (#'engine/ctx)] [(aget c 8) (aget c 9)])
+  ;; §3.1: the thread's merge batches and installations (context slots
+  ;; `ctx-batches` and `ctx-installs`) end as they began
+  (let [slots #(let [^objects c (#'engine/ctx)] [(aget c @#'engine/ctx-batches) (aget c @#'engine/ctx-installs)])
         before (slots)
         wp (merged-and-released)]
     (let [w (core/world)] (engine/install-handlers! w {:k identity}) (core/release-world! w))

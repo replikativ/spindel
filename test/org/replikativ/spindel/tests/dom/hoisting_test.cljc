@@ -63,13 +63,13 @@
            root (spin
                  (el/div (el/aside (el/b "a static sibling"))
                          (el/p (iv/get-new (track signal)))))
-           {:keys [state] :as ctl} (fx/render! env root)
-           first-tree (render/committed state)]
+           ctl (fx/render! env root)
+           first-tree (render/committed ctl)]
        (fx/write! env signal "after")
-       (let [next-tree (render/committed state)]
+       (let [next-tree (render/committed ctl)]
          (is (identical? (get-in first-tree [:children 0]) (get-in next-tree [:children 0])))
          (is (not (identical? (get-in first-tree [:children 1]) (get-in next-tree [:children 1]))))
          (is (= "<div><aside><b>a static sibling</b></aside><p>after</p></div>"
                 (ssr/render-to-string next-tree))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

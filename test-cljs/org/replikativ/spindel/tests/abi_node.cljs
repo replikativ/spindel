@@ -6,6 +6,7 @@
   (:require [abi-consumer.facade :as facade]
             [abi-consumer.fixture :as fixture]
             [org.replikativ.spindel.core :as core]
+            [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.testing.dom :as tdom]))
 
 (def ^:private failed (atom false))
@@ -24,13 +25,13 @@
         done! (fn []
                 (when (zero? (swap! left dec))
                   (js/clearTimeout deadline)
-                  (let [[mock _rows {:keys [unmount!]}] (fixture/view w)]
+                  (let [[mock _rows mount] (fixture/view w)]
                     (js/setTimeout
                      (fn []
                        (let [page (tdom/dom (:discharge mock) :container)]
                          (when-not (= [:div {:class "app"} [:h1 {} "title"]] (subvec (first page) 0 3))
                            (fail! "dom" (pr-str page))))
-                       (unmount!)
+                       (render/unmount! mount)
                        (when-not (= "<div id=\"x\"><b>static</b></div>" (fixture/static-html))
                          (fail! "ssr"))
                        (core/release-world! w)

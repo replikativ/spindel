@@ -591,6 +591,6 @@
                         (doseq [[event handler capture?] listeners]
                           (.removeEventListener container event handler capture?))
                         (remove-watch blocks ::render)
-                        ((:unmount! ctl))
+                        (render/unmount! ctl)
                         (reset! blocks (d/deltaable-vector []))
                         (core/release-world! world))))))

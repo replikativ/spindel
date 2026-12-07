@@ -23,9 +23,9 @@
            ids (core/signal ["a" "b"])
            root (spin (el/main (when (iv/get-new (track show?)) (el/span "sibling"))
                                (el/ul (ifor-each identity (track ids) (fn [id] (el/li id))))))
-           {:keys [state] :as ctl} (fx/render! env root)
-           store (render/store state)
-           fragment (-> (render/committed state) :children second :slots first :value)
+           ctl (fx/render! env root)
+           store (render/store ctl)
+           fragment (-> (render/committed ctl) :children second :slots first :value)
            before (cache/get-keyed-cache store (:addr fragment))]
        (is (= ["a" "b"] (:order before)))
        (fx/write! env show? false)
@@ -33,7 +33,7 @@
        (fx/write! env ids ["b" "a"])
        (is (= ["b" "a"] (:order (cache/get-keyed-cache store (:addr fragment)))))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest root-swaps-retire-addresses-and-call-legacy-refs-with-nil
   (fx/each-world
@@ -44,14 +44,14 @@
            root (spin (if (iv/get-new (track branch))
                         (el/main {:ref ref} (el/p "loading"))
                         (el/aside {:ref ref} (el/p "loaded"))))
-           {:keys [state] :as ctl} (fx/render! env root)
-           store (render/store state)
+           ctl (fx/render! env root)
+           store (render/store ctl)
            {:keys [discharge elements]} (:mock env)
            sizes (mapv count (vals @store))]
        (doseq [show? (take 10 (cycle [false true]))]
-         (let [old (:addr (render/committed state))]
+         (let [old (:addr (render/committed ctl))]
            (fx/write! env branch show?)
-           (let [address (:addr (render/committed state))]
+           (let [address (:addr (render/committed ctl))]
              (is (not= old address))
              (is (nil? (disch/get-element discharge old)))
              (is (= (disch/get-element discharge address) (peek @calls)))
@@ -61,7 +61,7 @@
        (is (= 21 (count @calls)))
        (fx/unmount! env ctl)
        (is (nil? (peek @calls)))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest component-local-state-and-addresses-survive-reactive-await
   (fx/each-world
@@ -79,7 +79,7 @@
            root (spin (let [x (iv/get-new (track input))]
                         (reset! root-context (addr/current))
                         (el/main (await (component x)))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge elements]} (:mock env)
            before @elements]
        (is (= [nil nil] @root-context))
@@ -94,7 +94,7 @@
        (is (= before @elements) "every shared address still resolves to its first node")
        (is (= "2:42" (get-in (mock/dom discharge :container) [0 2 3 2])))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest addressed-keyed-fragments-keep-the-shared-value-contract
   (let [items [(el/li {:key :one} "One") (el/li {:key :two} "Two")]
@@ -114,7 +114,7 @@
            root (spin (let [n (iv/get-new (track s))]
                         (el/div (el/span {:data-n n
                                           :ref (fn [node] (swap! events conj [n node]) nil)}))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            {:keys [discharge]} (:mock env)
            node (second (first @events))]
        (is (some? node))
@@ -123,7 +123,7 @@
        (is (= 50 (:data-n (mock/attrs-of discharge node))))
        (fx/unmount! env ctl)
        (is (= [[0 node] [0 nil]] @events))
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))
 
 (deftest recorded-vector-edits-are-visible-in-render-track
   (fx/each-world
@@ -135,7 +135,7 @@
                         (reset! seen interval)
                         (el/ul (ifor-each :id interval
                                           (fn [row] (el/li (or (:label row) (:id row))))))))
-           {:keys [state] :as ctl} (fx/render! env root)
+           ctl (fx/render! env root)
            edit! (fn [f & args] (fx/call! env #(apply inc/swap-recording-deltas! items f args)))
            ops (fn [] (mapv (juxt :delta :path :old-value) (iv/get-deltas @seen)))]
        (is (empty? (iv/get-deltas @seen)))
@@ -151,6 +151,6 @@
        (edit! #(d/filter-vec (complement :done) %))
        (is (= #{b e} (set (map :old-value (iv/get-deltas @seen)))))
        (is (= [:remove :remove] (mapv :delta (iv/get-deltas @seen))))
-       (is (= 7 (render/revision state)))
+       (is (= 7 (render/revision ctl)))
        (fx/unmount! env ctl)
-       (is (empty? (fx/leftovers env state)))))))
+       (is (empty? (fx/leftovers env ctl)))))))

@@ -11,7 +11,7 @@
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [spin task await]]
             [org.replikativ.spindel.diagnostics :as diag]
-            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]))
@@ -27,14 +27,11 @@
   "Holds `w`'s gate while `(submit)` starts producers that enqueue `n`
    items; then releases it and drains. Returns the producers' results."
   [w n submit]
-  (let [lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (let [r (try (let [r (submit)]
-                   (is (wait-until #(= n (queued w))) "the items are queued")
-                   r)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
-      (mapv #(if (future? %) (deref % 2000 ::timeout) %) r))))
+  (let [r (with-held-gate [w :turn]
+            (let [r (submit)]
+              (is (wait-until #(= n (queued w))) "the items are queued")
+              r))]
+    (mapv #(if (future? %) (deref % 2000 ::timeout) %) r)))
 
 (defn- snapshot
   "[value version] of `h` in `w`, read-only (no copy-on-write image)."
