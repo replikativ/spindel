@@ -26,13 +26,20 @@
   ([src topic-fn] (pub src topic-fn {}))
   ([src topic-fn opts]
    (let [{:keys [multi?]} (engine/options :pub #{:multi?} opts)
-         _ (engine/preflight-operands! :pub [src])
-         ;; §5.0: the control stream is made and its position read in one
-         ;; synchronous item of the creation world, so a turn that misses it
-         ;; commits nothing. The router starts where `pub` returns: a sub
-         ;; issued before its first slice is not missed
-         [ctl ctl-pos] (let [mk #(let [ctl (engine/stream)] [ctl (engine/position ctl)])]
-                         (if-let [w (engine/current-world)] (engine/host-call! w mk) (mk)))
+         ;; §5.0: the source checked, waited for and its kind checked
+         ;; (a position) before anything is made
+         _ (let [[k] (engine/preflight-operands! :pub [src])]
+             (when (and k (not= :link k))
+               (throw (engine/invalid-ex :pub (str "pub expects a position, got " (name k))
+                                         {:expected :link :actual k}))))
+         ;; the control stream is made and its position read in one
+         ;; synchronous item of the creation world, captured here and named
+         ;; explicitly (never the draining thread's binding), so a turn that
+         ;; misses it commits nothing. The router starts where `pub`
+         ;; returns: a sub issued before its first slice is not missed
+         w (engine/current-world)
+         [ctl ctl-pos] (let [mk #(let [ctl (engine/stream w)] [ctl (engine/position ctl)])]
+                         (if w (engine/host-call! w mk) (mk)))
          router (task
                  (loop [sp (tagged :src src) cp (tagged :ctl ctl-pos) topics {}]
                    (if (and (nil? sp) (nil? cp))

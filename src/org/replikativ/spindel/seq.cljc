@@ -566,13 +566,15 @@
    `sp/filter`, … with one argument, composed with `sp/comp`), one element
    per read: an expansion is consumed lazily, one item at a time."
   ([src]
-   ;; §5.0: an alias of a pending reference (kind unknown) is waited for
-   ;; in the world selected, else its home, then taken by its actual kind;
-   ;; a position, also a queued one, is itself
-   (when (and (engine/handle? src) (nil? (engine/handle-kind src)))
-     (engine/preflight-operands! :sequence (or (engine/current-world) (engine/anchor-world src)
-                                               (throw (engine/released-ex)))
-                                 [src]))
+   ;; §5.0: admitted before its kind is read (a refused creation is
+   ;; released, a body on a pending alias :unbound); an alias of a pending
+   ;; reference (kind unknown) is waited for in the world selected, else
+   ;; its home, then taken by its actual kind; a position, also a queued
+   ;; one, is itself
+   (when (engine/handle? src)
+     (engine/admit-sequence-operand! (or (engine/current-world) (engine/anchor-world src)
+                                         (throw (engine/released-ex)))
+                                     src))
    (seq-source src))
   ([xf src]
    (let [ops (stage-ops xf)]

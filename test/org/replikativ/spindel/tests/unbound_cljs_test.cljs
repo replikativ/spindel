@@ -160,3 +160,31 @@
         (core/send-world! w (fn [] (core/release-world! w)))
         (is (= [:threw [:released nil]] (outcome #(router/start! r))))
         (is (zero? @added))))))
+
+(deftest start-admits-its-operand-at-entry
+  ;; checks 1-5 before the world's synchronous item
+  (testing "a released router signal in a live world that is not inline: released (59a94eaa: :not-synchronous)"
+    (with-window
+      (fn [_ added]
+        (let [w (core/world {:inline? false})
+              r (router/router routes {:world w})]
+          (core/release! (:signal r))
+          (is (= [:threw [:released nil]] (outcome #(router/start! r))))
+          (is (zero? @added))
+          (core/release-world! w))))))
+
+(deftest start-in-an-unrelated-body-is-lineage
+  ;; a pending router signal of another family, from a body: the family
+  ;; check comes first (59a94eaa: :unbound)
+  (async done
+         (let [[added restore!] (install-window!)
+               w (core/world {:inline? false})
+               b (core/world)
+               r (router/router routes {:world w})
+               t (core/with-world b (core/task (try (router/start! r) :started
+                                                    (catch :default e (:reason (ex-data e))))))]
+           (is (pending? (:signal r)))
+           (core/value-async t (fn [v _]
+                                 (is (= :lineage v))
+                                 (is (zero? @added))
+                                 (js/setTimeout (fn [] (restore!) (core/release-world! w) (core/release-world! b) (done)) 0))))))

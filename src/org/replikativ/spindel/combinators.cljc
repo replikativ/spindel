@@ -10,11 +10,29 @@
   (:require [org.replikativ.spindel.impl.engine :as engine :refer [spin task await await-all await-any]])
   #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [spin task]])))
 
+;; §5.0: a constructor's operand kinds, as the preflight resolved them
+;; (after any wait for a pending creation), against what its body accepts,
+;; before anything is created
+(def ^:private group-refused #{:stream :mailbox :semaphore})
+(def ^:private await-refused #{:stream :semaphore})
+(def ^:private track-kinds #{:signal :cell})
+
+(defn- admit-kinds!
+  "Refuses the first operand whose kind is in `refused`, or, with `accepted`,
+   not in it (`expected` names it): :org.replikativ.spindel.core/invalid
+   with reason `op`."
+  ([op kinds refused] (admit-kinds! op kinds refused nil :awaitable))
+  ([op kinds refused accepted expected]
+   (doseq [k kinds]
+     (when (and k (or (contains? refused k) (and accepted (not (contains? accepted k)))))
+       (throw (engine/invalid-ex op (str (name op) " expects " (name expected) ", got " (name k))
+                                 {:expected expected :actual k}))))))
+
 (defn ^:no-doc parallel
   "A computation of the vector of the values of `hs`; fail-fast on the first
    error (Z#61); re-runs when any of them changes."
   [& hs]
-  (engine/preflight-operands! :parallel hs)
+  (admit-kinds! :parallel (engine/preflight-operands! :parallel hs) group-refused)
   (let [hs (vec hs)]
     (spin (await-all hs))))
 
@@ -31,7 +49,7 @@
    children are cancelled when their owner finishes. For reactive
    selection, use `(spin (await-any hs))`."
   [& hs]
-  (engine/preflight-operands! :race hs)
+  (admit-kinds! :race (engine/preflight-operands! :race hs) group-refused)
   (race* (vec hs)))
 
 (defn ^:no-doc timer
@@ -46,7 +64,7 @@
    A timeout withdraws demand from a computation; it does not cancel a
    shared task passed as `h`."
   [h ms fallback]
-  (engine/preflight-operands! :timeout [h])
+  (admit-kinds! :timeout (engine/preflight-operands! :timeout [h]) group-refused)
   ;; the timer is made before the race task, in the same world: inline, or
   ;; ahead of it in that world's item order (§5.0)
   (race* [h (timer ms fallback)]))
@@ -107,7 +125,7 @@
 (defn ^:no-doc debounce
   "A computation that waits `ms`, then delivers `source`'s value."
   [source ms]
-  (engine/preflight-operands! :debounce [source])
+  (admit-kinds! :debounce (engine/preflight-operands! :debounce [source]) await-refused)
   (if (engine/handle? source)
     (spin (engine/sleep ms) (await source))
     (spin (engine/sleep ms) source)))
@@ -116,7 +134,7 @@
   "A computation that waits 1000/`max-hz` ms, then delivers
    `(merge-fn nil value)`."
   [source max-hz merge-fn]
-  (engine/preflight-operands! :throttle [source])
+  (admit-kinds! :throttle (engine/preflight-operands! :throttle [source]) await-refused)
   (let [ms (/ 1000 max-hz)]
     (if (engine/handle? source)
       (spin (engine/sleep ms) (merge-fn nil (await source)))
@@ -133,7 +151,7 @@
   [source]
   ;; Only the current run can publish. A replaced run's late delivery
   ;; is discarded by the engine before its await continuation can run.
-  (engine/preflight-operands! :relieve [source])
+  (admit-kinds! :relieve (engine/preflight-operands! :relieve [source]) await-refused)
   (if (engine/handle? source)
     (spin (await source))
     (spin source)))
@@ -148,7 +166,7 @@
    computation's whole life: it does not carry deltas through rate
    control, and a consumer recomputes from `:new`."
   [signal merge-fn]
-  (engine/preflight-operands! :accumulate [signal])
+  (admit-kinds! :accumulate (engine/preflight-operands! :accumulate [signal]) #{} track-kinds :signal-or-cell)
   (let [acc (engine/atom nil)]
     (spin (let [cur (engine/track signal)]
             (swap! acc merge-fn cur)))))
@@ -160,14 +178,14 @@
   "A computation that always succeeds with a zero-argument fn: it returns
    `h`'s value, or throws its error."
   [h]
-  (engine/preflight-operands! :attempt [h])
+  (admit-kinds! :attempt (engine/preflight-operands! :attempt [h]) await-refused)
   (spin (try (let [v (await h)] (fn [] v))
              (catch #?(:clj Throwable :cljs :default) t (fn [] (throw t))))))
 
 (defn ^:no-doc absolve
   "Inverse of attempt: a computation of calling the fn `h` delivers."
   [h]
-  (engine/preflight-operands! :absolve [h])
+  (admit-kinds! :absolve (engine/preflight-operands! :absolve [h]) await-refused)
   (spin ((await h))))
 
 ;; ---------------------------------------------------------------------------
@@ -186,7 +204,7 @@
    after a seal, as `write!` from the task would. In a fork, each copy of the
    task compares against its own world's version."
   [sig f & args]
-  (engine/preflight-operands! :swap-await! [sig])
+  (admit-kinds! :swap-await! (engine/preflight-operands! :swap-await! [sig]) #{} track-kinds :signal-or-cell)
   (task (loop []
           (let [[cur version] (engine/source-snapshot sig)
                 new (await (apply f cur args))]

@@ -10,7 +10,7 @@
             [org.replikativ.spindel.core :as sp :refer [spin task await]]
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.impl.rows :as rw]
-            [org.replikativ.spindel.impl.host :as hs]
+            [org.replikativ.spindel.testing.gate :refer [with-held-gate]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.dom.elements :as el]
@@ -56,16 +56,14 @@
   "(f w h) in a callback under another world's gate with w bound, h made by
    (mk w) while w's own gate is held: [pending? outcome allocated?]."
   [mk f]
-  (let [w (world) b (sp/world) s (sp/signal b 0) lk (rw/g w rw/W-LOCK) out (promise)]
-    (hs/lock! lk)
-    (try
+  (let [w (world) b (sp/world) s (sp/signal b 0) out (promise)]
+    (with-held-gate [w :turn]
       (let [h (deref (future (mk w)) 5000 nil)]
         (sp/value-async s (fn [_ _]
                             (let [n (next-id w)
                                   r (attempt #(sp/with-world w (f w h)))]
                               (deliver out [(pending? h) r (not= n (next-id w))]))))
-        (deref out 10000 [:timeout :timeout :timeout]))
-      (finally (hs/unlock! lk) (#'engine/process! w)))))
+        (deref out 10000 [:timeout :timeout :timeout])))))
 
 (defn- in-body
   "(f w h) in a task of w, h made by (mk w) while its slice holds the gate:
@@ -87,16 +85,13 @@
    before the gate was let go. With select? false no world is selected."
   ([mk f] (from-free mk f true))
   ([mk f select?]
-   (let [w (world) lk (rw/g w rw/W-LOCK)]
-     (hs/lock! lk)
-     (let [[h fu waited?]
-           (try (let [h (deref (future (mk w)) 5000 nil)
-                      fu (future (attempt #(if select? (sp/with-world w (f w h)) (f w h))))]
-                  [h fu (= ::waiting (deref fu 200 ::waiting))])
-                (finally (hs/unlock! lk)))
-           p (pending? h)]
-       (#'engine/process! w)
-       [w p waited? (deref fu 5000 [:timeout nil])]))))
+   (let [w (world)
+         [p fu waited?]
+         (with-held-gate [w :turn]
+           (let [h (deref (future (mk w)) 5000 nil)
+                 fu (future (attempt #(if select? (sp/with-world w (f w h)) (f w h))))]
+             [(pending? h) fu (= ::waiting (deref fu 200 ::waiting))]))]
+     [w p waited? (deref fu 5000 [:timeout nil])])))
 
 (defn- link [w] (sp/with-world w (sp/from-coll [1 2 3])))
 (defn- spin42 [w] (sp/with-world w (spin 42)))
@@ -178,11 +173,12 @@
                                                (fn [_ [good alias]] (compose good alias)))]
                 [p waited? r (next-id w)]))
         [p waited? r n] (run sp/merge)
-        [_ _ _ n0] (run (fn [_ _] nil))]
+        ;; the wait alone: a no-op host item of the home behind the creation
+        [_ _ _ n0] (run (fn [_ a] (engine/host-call! (engine/anchor-world a) (fn [] nil))))]
     (is (true? p))
     (is (true? waited?))
     (is (= [:threw [:invalid :sequence]] r))
-    (is (= n0 n) "nothing made: the ids of a call that does nothing")))
+    (is (= n0 n) "nothing made: the ids of the wait alone")))
 
 (deftest unary-sequence-of-a-kindless-alias
   (let [alias-of (fn [w mk] (sp/resolve-ref w (sp/world-ref (mk w))))]
@@ -213,13 +209,11 @@
   "A handle made by (mk w) whose creating item was refused: T21 queued
    ahead of it. Returns [w h]."
   [mk]
-  (let [w (sp/world {:inline? false}) lk (rw/g w rw/W-LOCK)]
-    (hs/lock! lk)
-    (let [h (try (future (sp/release-world! w))
-                 (assert (wait-until #(= 1 (queued w))))
-                 (deref (future (mk w)) 5000 nil)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
+  (let [w (sp/world {:inline? false})]
+    (let [h (with-held-gate [w :turn]
+              (future (sp/release-world! w))
+              (assert (wait-until #(= 1 (queued w))))
+              (deref (future (mk w)) 5000 nil))]
       (assert (wait-until #(= :refused (creation-state h))))
       [w h])))
 
@@ -241,15 +235,13 @@
   ;; [T21, task creation, join]: the join is delivered once the world
   ;; completes (C1c), and a later join on the refused task too (a pin: this
   ;; also held at a650ae31, where the world completed before the join ran)
-  (let [w (sp/world {:inline? false}) lk (rw/g w rw/W-LOCK) p (promise)]
-    (hs/lock! lk)
-    (let [h (try (future (sp/release-world! w))
-                 (assert (wait-until #(= 1 (queued w))))
-                 (let [h (deref (future (sp/with-world w (task 1))) 5000 nil)]
-                   (deref (future (sp/on-joined h (fn [] (deliver p :joined)))) 5000 nil)
-                   h)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! w)
+  (let [w (sp/world {:inline? false}) p (promise)]
+    (let [h (with-held-gate [w :turn]
+              (future (sp/release-world! w))
+              (assert (wait-until #(= 1 (queued w))))
+              (let [h (deref (future (sp/with-world w (task 1))) 5000 nil)]
+                (deref (future (sp/on-joined h (fn [] (deliver p :joined)))) 5000 nil)
+                h))]
       (is (= :joined (deref p 5000 :never)))
       (is (= :refused (creation-state h)))
       (testing "a fresh join on the refused task: called, never thrown"
@@ -269,16 +261,13 @@
         hold (engine/cleanup-operation c res (fn [ok _] (reset! ack ok) nil))
         _ (sp/with-world c (task (try :waiting (finally (sp/await-finalization hold)))))
         _ (is (wait-until #(some? @ack)) "the cleanup run is held")
-        lk (rw/g c rw/W-LOCK)
         calls (atom 0)]
-    (hs/lock! lk)
-    (let [h (try (future (sp/release-world! c))
-                 (assert (wait-until #(= 1 (queued c))))
-                 (let [h (deref (future (sp/with-world c (task 1))) 5000 nil)]
-                   (deref (future (sp/on-joined h (fn [] (swap! calls inc)))) 5000 nil)
-                   h)
-                 (finally (hs/unlock! lk)))]
-      (#'engine/process! c)
+    (let [h (with-held-gate [c :turn]
+              (future (sp/release-world! c))
+              (assert (wait-until #(= 1 (queued c))))
+              (let [h (deref (future (sp/with-world c (task 1))) 5000 nil)]
+                (deref (future (sp/on-joined h (fn [] (swap! calls inc)))) 5000 nil)
+                h))]
       (is (wait-until #(zero? (queued c))))
       (is (= :refused (creation-state h)))
       (is (not (sp/complete? c)) "the cleanup run holds completion")

@@ -1247,9 +1247,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       operand once, in its item: refused or let go meanwhile, its callback
       gets `::released` once (thrown instead to a caller whose own call
       runs the item); a queued `pin!` is then dropped, `unpin!` and
-      `cancel-task!` do nothing;
+      `cancel-task!` do nothing. A registration withdrawn before its item
+      runs installs nothing: no edge, no join subscription, none under the
+      world's completion;
     - a **synchronous value** (`value`, `deref`, `position`, `ready?`,
-      `position-id`, `permits`, `fork-local?`, `swap!`, `swap-deltas!`,
+      `position-id`, `permits`, `fork-local?`, `owned-task?`, `swap!`, `swap-deltas!`,
       `swap-changed!`, `compareAndSet`, the watches; unary `sequence` of an
       alias whose kind is not known yet; `dom.router/start!`) or a
       **constructing composite** (the sequence functions, `parallel`,
@@ -1267,12 +1269,15 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       ahead of the work that reads it, inline or earlier in that world's
       item order. A collection given as one sequence source is data.
     `render!` is a registration: its root is checked against the requested
-    world, and that world admitted, before anything is allocated, and its
-    observation is registered in that world. `start!` decides its initial
-    write in one item of the signal's home before it installs its
-    listener. `world-ref`, `in-world`, `resolve-ref`, `release!` and unary
-    `sequence` of a position (queued or not: the position itself) take a
-    pending handle without waiting. A queued item whose operand's creation
+    world, and that world admitted for an observation (`::sealed`,
+    `::released` also from its own cleanup slice), before anything is
+    allocated, and its observation is registered in that world. `start!`
+    checks its signal in the order above at entry, decides its initial
+    write in one item of the signal's home, and installs its listener only
+    after that write. `world-ref`, `in-world`, `resolve-ref`, `release!` and
+    unary `sequence` of a position (queued or not: the position itself)
+    take a pending handle without waiting; `release!` lets go of a refused
+    one too, also after its home completed. A queued item whose operand's creation
     was refused, or whose handle was let go, before it ran is decided in
     its item as above; no composite is ever queued on a pending operand.
 - **Effective world.** An operation that does not name its world acts in
@@ -1284,7 +1289,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   nil)`, `atom`, `pub`, and the origin of `close-world!`. A creation is an
   item of the selected world (H1), never a synchronous call into it, so a
   callback under one world's gate can create in another. One exception
-  remains: `pub` reads its control stream's position synchronously, so
+  remains: `pub` reads its control stream's position synchronously (the
+  stream is made in `pub`'s own world, whichever thread runs its item), so
   under a bound world other than the processed one it is refused (B7)
   until the router redesign. The refusal of a missing or wrong world and
   the B7 refusal of a synchronous call name the target (else the bound)
