@@ -62,7 +62,8 @@
   ;; probe 2: task 5 awaits all over task 8 (fails on a deferred) and task 11 (parked on another
   ;; deferred); task 8's completion with an error resumes run 6 and cancels task 11's run 12
   (let [l (probe 2) ws (:worlds (o/replay l :worlds? true))
-        i (.indexOf ^java.util.List (mapv :item l) [:complete 9 2 12])
+        ;; T12 of run 9 with an error (tag 2); the value id and the recorded outcome are the recording's
+        i (first (keep-indexed (fn [i e] (when (= [:complete 9 2] (take 3 (:item e))) i)) l))
         before (nth ws (dec i)) after (nth ws i)]
     (is (pos? i))
     (is (some? (row before :acts 14)) "the `all` activation waits for both")

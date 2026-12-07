@@ -7,6 +7,7 @@
             [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -34,13 +35,21 @@
         (core/deliver! d :d)
         (settle)
         (core/post! mb :m)
-        (prn :sample-4 (core/value t 2000 :timeout))
+        (let [v (core/value t 2000 :timeout)]
+          (prn :sample-4 v)
+          (gs/expect! (= :m v) "4: the task returns the child's take"))
         (let [t2 (task (let [e (core/deferred)] (try (await e) (finally nil))))]
           (settle)
           (core/cancel-task! t2)
           (settle)
           (unobserve)))
       (Thread/sleep 50)
+      (gs/expect-item! (verify/log w) :take "4: the child takes from the mailbox")
+      (gs/expect-item! (verify/log w) #(and (= :await (first %)) (= :all (nth % 3 nil))) "4: the task awaits the computation and the deferred together")
+      (gs/expect-item! (verify/log w) :cancel "4: the parked task is cancelled")
+      (gs/expect-item! (verify/log w) :finalizer-enter "4: its finally clause runs on the cancellation")
+      (gs/expect-item! (verify/log w) :unobserve "4: the observer is withdrawn")
+      (gs/expect-agrees! acc "4")
       (prn (dump! (str dir "log-sample-4.edn") (verify/log w)))
       (prn :divergences @acc))))
 
@@ -64,9 +73,14 @@
                        b)))
           b (core/value t2 2000 :timeout)]
       (core/deliver! d :d)
-      (prn :sample-5 (core/value b 2000 :timeout))
+      (let [v (core/value b 2000 :timeout)]
+        (prn :sample-5 v)
+        (gs/expect! (= :d v) "5: the detached child survives the scope's close"))
       (u)
       (Thread/sleep 50)
+      (gs/expect-item! (verify/log w) :detach "5: a child is detached to the root")
+      (gs/expect-item! (verify/log w) :close-scope "5: the scope closes")
+      (gs/expect-agrees! acc "5")
       (prn (dump! (str dir "log-sample-5.edn") (verify/log w)))
       (prn :divergences @acc))))
 

@@ -2332,7 +2332,13 @@ not.
   then processes `[:owned-done scope child]`, including after release, drops
   the count, and rechecks scope removal and world completion. Host forks
   and instances contribute to their owner's world-level child obligations
-  without a scope count. A fork or publication basis copies the scopes
+  without a scope count. A host fork's owner (the designated owner, else `W`)
+  reserves that obligation when the fork is created, before the child's
+  holder is published through the owner's ingress: `kids` counts the child
+  from its creation, also while the owner's gate is busy, and the
+  reservation survives a T21 of the owner between the two steps (an owner
+  already closing takes none, and the child is closed). An instance's
+  obligation starts at its activation. A fork or publication basis copies the scopes
   awaiting normalization together with the parent's counted scopes. Its
   derived world drains them with `[:normalize]` on its first turn (at
   activation for an instance). Pending counts or normalization keep the

@@ -16,6 +16,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -48,6 +49,7 @@
                        :obs (into (sorted-map) (map (fn [[n w]] [n (obs w)])) worlds)}))
 
 (defn finish! [n worlds sidecar acc]
+  (gs/expect-agrees! acc (str n))
   (doseq [[nm w] worlds]
     (prn (dump! (str dir "log-sample-" n "-" (name nm) ".edn") (verify/log w))))
   (when sidecar
@@ -75,7 +77,11 @@
           (#'impl/handoff! child)
           @sealer
           (run! deref ops)))
-      (prn :39-observe (deref seen 2000 :timeout) :value (core/value cs 1000 :timeout))
+      (let [o (deref seen 2000 :timeout) v (core/value cs 1000 :timeout)]
+        (prn :39-observe o :value v)
+        (gs/expect! (= [[true true] 2] [o v]) "39: the queued observe is refused ::sealed and the queued write not applied"))
+      (gs/expect-item! (verify/log child) :write "39: the write queued before the seal is refused in its item" false)
+      (gs/expect-item! (verify/log child) :post "39: the post queued before the seal is refused in its item" false)
       (finish! 39 {:parent w :child child} nil acc))))
 
 ;; 40
@@ -91,7 +97,10 @@
             r1 (core/merge! w child {:resolve (fn [_ _ _ _] (throw (ex-info "boom" {})))})
             r2 (core/merge! w child {:resolve (fn [_ _ _ _] :org.replikativ.spindel.core/refuse)})
             r3 (core/merge! w child {:resolve (fn [_ base pv cv] (+ pv (- cv base)))})]
-        (prn :40 [r1 r2 r3] (mapv core/value [s t]))
+        (let [vs (mapv core/value [s t])]
+          (prn :40 [r1 r2 r3] vs)
+          (gs/expect! (= [[false false true] [2 14]] [[r1 r2 r3] vs])
+                      "40: throwing and refusing resolvers refuse the merge; the value resolver merges"))
         (Thread/sleep 100)
         (prn (dump! (str dir "log-sample-40-child.edn") cl))
         (finish! 40 {:parent w} nil acc)))))
@@ -110,7 +119,9 @@
             _ (wait-until #(zero? (long (f child rw/W-RUNS))))
             cl (verify/log child)
             r2 (core/merge! w child)]
-        (prn :41 [r1 r2] (core/value s))
+        (let [v (core/value s)]
+          (prn :41 [r1 r2] v)
+          (gs/expect! (= [[false true] 11] [[r1 r2] v]) "41: refused while a run is parked; merged once it retired"))
         (Thread/sleep 100)
         (prn (dump! (str dir "log-sample-41-child.edn") cl))
         (finish! 41 {:parent w} nil acc)))))
@@ -122,7 +133,9 @@
           m (core/fork! w {:owner k1})
           worlds {:root w :k1 k1 :k2 k2 :m m}]
       (checkpoint! sidecar worlds :before)
-      (prn :42-transfer (core/transfer! m k2))
+      (let [r (core/transfer! m k2)]
+        (prn :42-transfer r)
+        (gs/expect! (true? r) "42: m moves to k2"))
       (checkpoint! sidecar worlds :transferred)
       (core/release-world! k1)
       (core/await-complete k1 2000 :timeout)
@@ -130,6 +143,7 @@
       (core/release-world! k2)
       (core/await-complete k2 2000 :timeout)
       (checkpoint! sidecar worlds :k2-released)
+      (gs/expect! (true? (core/await-complete m 2000 :timeout)) "42: closing k2 releases m")
       (finish! 42 worlds sidecar acc))))
 
 (shutdown-agents)

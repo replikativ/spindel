@@ -47,8 +47,9 @@
                 (when-not (and w (sequential? (:reads w))) [{:reason :missing-witness}])
                 (when-not (= (:epoch c) (:done-epoch c) (:epoch w))
                   [{:reason :epoch :current (:epoch c) :done (:done-epoch c) :body (:epoch w)}])
-                (when-not (and (not (false? (:result-equal? w)))
-                               (= [id (:result c)] [(:creditor w) (:result w)]))
+                ;; the witness's result is the cache an :equal outcome kept (`:result-equal?`), else the
+                ;; produced value: either way the projected result
+                (when-not (= [id (:result c)] [(:creditor w) (:result w)])
                   [{:reason :result}])
                 (when-not (= (frequencies pairs) (frequencies observed))
                   [{:reason :reads :saved (vec pairs) :body (vec observed)}])

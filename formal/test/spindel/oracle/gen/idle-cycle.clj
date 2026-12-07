@@ -4,7 +4,8 @@
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as s :refer [spin await track]]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.testing.verify :as v]))
+            [org.replikativ.spindel.testing.verify :as v]
+            [spindel.oracle.gen-support :as gs]))
 (defn capture [dest]
   (let [w (s/world {:verify? true :slice-ms nil :hook (v/projecting-hook)})]
     (try
@@ -28,6 +29,7 @@
               (assert (= [4 5] (:rows (ex-data err)))))
             (s/host-call! w (constantly nil))
             (let [entries (v/log w)]
+              (gs/expect-item! entries #(and (= :complete (first %)) (= 2 (nth % 2 nil))) "idle-cycle: a's rerun completes with the cycle error")
               (spit dest (v/recording-edn entries true)))
             (finally (stop-a)))))
       (finally (s/release-world! w) (assert (= true (s/await-complete w 5000 ::timeout)))))))

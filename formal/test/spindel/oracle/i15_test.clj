@@ -68,6 +68,19 @@
                  :reads [{:debtor 3 :version 2 :epoch 3 :value 22}]}}
         stale (assoc-in body [4 :reads 0 :version] 1)]
     (is (empty? (i15/violations nil p body)))
-    (is (= :result (:reason (first (i15/violations nil p (assoc-in body [4 :result-equal?] false))))))
+    (is (empty? (i15/violations nil p (assoc-in body [4 :result-equal?] false))) "the witness is the projected cache")
+    (is (= :result (:reason (first (i15/violations nil p (assoc-in body [4 :result] [:ok 12]))))))
     (is (= [{:reason :reads :comp 4 :saved [[3 2]] :body [[3 1]]}]
            (i15/violations nil p stale)))))
+
+;; `:result-equal?` (verify, §11.4) marks an :equal outcome that kept the earlier cache; a :changed
+;; completion has it false. Either way the witness's result is the one the projection holds.
+(deftest witness-result-is-the-projected-cache
+  (let [p {:comps {4 {:idle true :pending 0 :epoch 1 :done-epoch 1 :result [:ok 7] :validity []}}}
+        w (fn [equal? result] {4 {:creditor 4 :epoch 1 :reads [] :result-equal? equal? :result result}})]
+    (is (= [] (i15/violations nil p (w false [:ok 7]))) "a changed completion publishes its own value")
+    (is (= [] (i15/violations nil p (w true [:ok 7]))) "an equal outcome keeps the cache")
+    (is (= [{:reason :result :comp 4}] (i15/violations nil p (w true [:ok 9])))
+        "a kept cache that is not the projected one")
+    (is (= [{:reason :result :comp 4}] (i15/violations nil p (w false [:ok 9])))
+        "a produced value that is not the projected one")))

@@ -29,7 +29,7 @@
 ;;     an external cancelled while its operation ignores the cancel (cancel fn returns nil): its
 ;;     late completion is refused (refused resource-fire x1); a semaphore served to a parked
 ;;     acquirer by a release, a release back to the maximum, and one over the maximum (refused
-;;     release x1, release-permit! throws ::over-release, Z#62).
+;;     release x1, refused: release-permit! returns false, :over-release, Z#62).
 ;; 49  await-all fail-fast (Z#61): `(await-all [ok slow bad])`, bad fails while slow is pending:
 ;;     the awaiting task fails at once with bad's error; slow is delivered afterwards. No refusal.
 ;; 50  one slice holder at a time (D0, engine 47f0609): (a) a task body awaits an idle computation
@@ -78,6 +78,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [org.replikativ.spindel.incremental.interval :as iv]
             [clojure.pprint]))
 
@@ -113,10 +114,11 @@
            wid (f w rw/ID)
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
-           ;; a finished world has relinquished its lineage (SF2: inherited rows and the copy
-           ;; maps it read them through are gone), so only the rows it still holds are viewed
+           ;; a finished world has relinquished its lineage (SF2): it views the rows it holds and
+           ;; its own; a seen inherited row it no longer holds reads as removed (`removed-rows`)
            finished? (f w rw/W-FINISHED)
-           rows (into {} (keep (fn [[id row]] (when (or (not finished?) (contains? live id))
+           own? (fn [row] (= wid (rw/epoch-world (rw/stamp row))))
+           rows (into {} (keep (fn [[id row]] (when (or (not finished?) (contains? live id) (own? row))
                                                 [id (#'impl/peek-row w row)])))
                       (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))
@@ -156,13 +158,27 @@
 
 (defn- sidecar [] {:sc (atom []) :seen (atom {}) :owners (atom {})})
 
+(defn- removed-rows
+  "Observation `o` of world `n` with the task and scope rows seen at the previous checkpoint and no
+   longer held read as removed. Only a finished world drops a seen row from its view: it has
+   relinquished its lineage (SF2, spec §8.1 F5), so an inherited row no longer resolves, and the
+   ledger reads a row the world does not hold as removed (a task done, retired and complete; a scope
+   gone and complete)."
+  [sc n o]
+  (let [p (get (:obs (peek sc)) n)
+        gone (fn [m k f] (reduce (fn [m [id e]] (if (contains? m id) m (assoc m id (f e)))) m (get p k)))]
+    (cond-> o
+      p (update :tasks gone :tasks #(assoc % :done? true :retired? true :srow-present? false :complete? true))
+      p (update :scopes gone :scopes (fn [_] {:open? false :present? false :complete? true})))))
+
 (defn checkpoint! [{:keys [sc seen owners]} worlds step]
   (Thread/sleep 60)
   (swap! sc conj {:step step
                   :log-length (into (sorted-map) (map (fn [[n w]] [n (count (verify/log w))])) worlds)
-                  :obs (into (sorted-map) (map (fn [[n w]] [n (obs w seen owners)])) worlds)}))
+                  :obs (into (sorted-map) (map (fn [[n w]] [n (removed-rows @sc n (obs w seen owners))])) worlds)}))
 
 (defn finish! [n worlds {:keys [sc]} acc & [compact?]]
+  (gs/expect-agrees! acc (str n))
   (doseq [[nm w] worlds]
     (prn (dump! (str dir "log-sample-" n "-" (name nm) ".edn") (verify/log w) compact?))
     (prn :sample n nm :refused (refused w)))
@@ -209,9 +225,16 @@
         (hs/unlock! lk)
         (#'impl/process! w)
         (prn :43-ops (mapv #(deref % 2000 :timeout) ops)))
-      (prn :43-complete (mapv #(core/await-complete % 2000 :timeout) [effect hostfork w]))
+      (let [done (mapv #(core/await-complete % 2000 :timeout) [effect hostfork w])]
+        (prn :43-complete done)
+        (gs/expect! (= [true true true] done) "43: every world completes"))
       (checkpoint! sc ws :released)
-      (prn :43 (try-val ft))
+      (let [v (try-val ft)]
+        (prn :43 v)
+        (gs/expect! (= [:err "world released"] v) "43: the forking task ends with the release"))
+      (gs/expect! (= #{:write :spawn-top :create-comp-top :deliver :post :release :append :close :cancel :unpin :handle-drop}
+                     (set (map first (refused w))))
+                  "43: each queued host operation is refused after T21" {:refused (refused w)})
       (finish! 43 ws sc acc))))
 
 ;; 44
@@ -223,11 +246,14 @@
           _ (reset! cell b)
           ws {:w w}]
       (checkpoint! sc ws :created)
-      (prn :44 (try-val a) (try-val b))
+      (let [va (try-val a) vb (try-val b)]
+        (prn :44 va vb)
+        (gs/expect! (= [[:err "dependency cycle"] [:err "dependency cycle"]] [va vb]) "44: both fail with the cycle"))
       (checkpoint! sc ws :failed)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (gs/expect! (= [:await] (map first (refused w))) "44: one refused await closes the cycle" {:refused (refused w)})
       (finish! 44 ws sc acc))))
 
 ;; 45
@@ -239,14 +265,20 @@
                    (let [t (let [p prev] (task (await p)))] (recur (inc i) t (conj acc t)))))
           top (peek ts)
           ws {:w w}]
-      (prn :45-blocked (wait-until #(core/host-call! w (fn [] (#'impl/blocked? w (#'impl/row-of top) 0)))))
+      (let [blocked (wait-until #(core/host-call! w (fn [] (#'impl/blocked? w (#'impl/row-of top) 0))))]
+        (prn :45-blocked blocked)
+        (gs/expect! blocked "45: the chain of 66 is blocked"))
       (checkpoint! sc ws :blocked)
       (core/deliver! gate :go)
-      (prn :45 (try-val top))
+      (let [v (try-val top)]
+        (prn :45 v)
+        (gs/expect! (= :go v) "45: the delivery reaches the top of the chain"))
       (checkpoint! sc ws :delivered)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (gs/expect! (= 66 (count (gs/entries (verify/log w) :spawn-top true))) "45: 66 tasks")
+      (gs/expect! (empty? (refused w)) "45: no refusal" {:refused (refused w)})
       (finish! 45 ws sc acc true))))
 
 ;; 46
@@ -267,7 +299,9 @@
       (let [h (core/signal 9)] (core/release! h) (core/release! h))
       (checkpoint! sc ws :dropped)
       (core/unpin! s)
-      (prn :46-unawaited (deref got 100 :none) :c (try-val c))
+      (let [g (deref got 100 :none) vc (try-val c)]
+        (prn :46-unawaited g :c vc)
+        (gs/expect! (= [:none 2] [g vc]) "46: the withdrawn await is not delivered"))
       ;; handle-new: p's inner computation keeps its row (p's basis) but its body handle is collected
       (let [x (core/signal 1)
             p (spin (let [n (iv/get-new (track x))
@@ -276,20 +310,26 @@
             stop (core/observe! p (fn [_ _]))]
         (try-val p)
         (let [inner (nth (:item (last (filter #(= :create-comp (first (:item %))) (verify/log w)))) 2)]
-          (prn :46-inner-dropped inner
-               (loop [i 0]
-                 (verify/gc-settle! w)
-                 (cond (some #(= [:handle-drop inner] (:item %)) (verify/log w)) true
-                       (> i 20) false
-                       :else (recur (inc i))))))
+          (let [dropped (loop [i 0]
+                          (verify/gc-settle! w)
+                          (cond (some #(= [:handle-drop inner] (:item %)) (verify/log w)) true
+                                (> i 20) false
+                                :else (recur (inc i))))]
+            (prn :46-inner-dropped inner dropped)
+            (gs/expect! dropped "46: the inner computation's body handle is collected")))
         (checkpoint! sc ws :inner-dropped)
         (core/write! x 2)
-        (prn :46-p (try-val p))
+        (let [v (try-val p)]
+          (prn :46-p v)
+          (gs/expect! (= 12 v) "46: p reruns on the write"))
         (checkpoint! sc ws :readopted)
         (stop))
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (gs/expect! (= [[:unpin 4]] (map #(take 2 %) (refused w))) "46: one unpin at count 0 is refused" {:refused (refused w)})
+      (gs/expect-item! (verify/log w) :host-unawait "46: the host await is withdrawn")
+      (gs/expect-item! (verify/log w) :handle-new "46: p's rerun readopts the inner computation")
       (finish! 46 ws sc acc))))
 
 ;; 47
@@ -304,11 +344,16 @@
           q (spin (let [zs (core/aseq [n 5] (when (< n 6) [n (inc n)]))]
                     (first (await zs))))
           ws {:w w}]
-      (prn :47 (try-val t) (try-val q))
+      (let [vt (try-val t) vq (try-val q)]
+        (prn :47 vt vq)
+        (gs/expect! (= [[41 1 2] 5] [vt vq]) "47: the bodies read their creations"))
       (checkpoint! sc ws :read)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (doseq [k [:create-comp :create-link :link-demand :link-realize]]
+        (gs/expect-item! (verify/log w) k (str "47: " (name k) " from a body")))
+      (gs/expect! (empty? (refused w)) "47: no refusal" {:refused (refused w)})
       (finish! 47 ws sc acc))))
 
 ;; 48
@@ -320,7 +365,7 @@
                    (core/offload (fn [] :off))
                    (core/external (fn [complete!] (deliver cp complete!) nil))])
           _ (future ((deref cp 2000 nil) :ext))
-          _ (prn :48-resources (try-val t))
+          _ (let [v (try-val t)] (prn :48-resources v) (gs/expect! (= [nil :off :ext] v) "48: timer, offload and external fire"))
           late (promise)
           u (task (core/external (fn [complete!] (deliver late complete!) (fn [] nil))))
           ws {:w w}
@@ -329,21 +374,24 @@
           _ (core/cancel-task! u)
           _ (checkpoint! sc ws :cancelling)
           _ ((deref late 2000 nil) :too-late)            ; refused fire, then the ack
-          _ (prn :48-cancelled (try-val u))
+          _ (let [v (try-val u)] (prn :48-cancelled v) (gs/expect! (= [:err "cancelled"] v) "48: the external's run is cancelled"))
           t1 (task (acquire! sem) :t1)
           _ (try-val t1)
           t2 (task (acquire! sem) :t2)
           _ (wait-until #(= 2 (count (filter (fn [e] (= :take (first (:item e)))) (verify/log w)))))
           _ (checkpoint! sc ws :acquirer-parked)
           _ (core/release-permit! sem)                         ; served to t2
-          _ (prn :48-t2 (try-val t2))
+          _ (let [v (try-val t2)] (prn :48-t2 v) (gs/expect! (= :t2 v) "48: the release serves the parked acquirer"))
           _ (core/release-permit! sem)                         ; back to the maximum
-          over (try (core/release-permit! sem) :no-throw (catch Throwable e (:reason (ex-data e))))]
+          over (core/release-permit! sem)]                    ; a command: false when refused (§4.4)
       (prn :48-over over :permits (core/permits sem))
+      (gs/expect! (false? over) "48: the release at the maximum is refused (:over-release)")
+      (gs/expect! (= 1 (core/permits sem)) "48: the semaphore stays at its maximum")
       (checkpoint! sc ws :over-released)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (gs/expect! (= #{:resource-fire :release} (set (map first (refused w)))) "48: the late fire and the over-release are refused" {:refused (refused w)})
       (finish! 48 ws sc acc))))
 
 ;; 49
@@ -357,13 +405,16 @@
       (wait-until #(some (fn [e] (= :all (nth (:item e) 3 nil))) (verify/log w)))
       (checkpoint! sc ws :awaiting)
       (core/deliver! gate :go)
-      (prn :49 (try-val t))
+      (let [v (try-val t)]
+        (prn :49 v)
+        (gs/expect! (= [:err "boom"] v) "49: the all fails fast with bad's error"))
       (checkpoint! sc ws :failed-fast)
       (core/deliver! slow :late)
       (checkpoint! sc ws :slow-delivered)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (gs/expect! (empty? (refused w)) "49: no refusal" {:refused (refused w)})
       (finish! 49 ws sc acc))))
 
 ;; 50
@@ -378,7 +429,7 @@
           ws {:w w}
           _ (checkpoint! sc ws :idle-invalid)
           t (task (inc (await c)))
-          _ (prn :50a (try-val t))
+          _ (let [v (try-val t)] (prn :50a v) (gs/expect! (= 5 v) "50: the await reruns the idle, invalid computation"))
           _ (checkpoint! sc ws :awaited)
           seen-o (promise) seen-v (promise)
           d1 (spin 10) d2 (spin 20)
@@ -386,12 +437,16 @@
                         un (core/value-async d2 (fn [v _] (deliver seen-v v)))]
                     [stop un]))
           [stop-o _] (try-val u)]
-      (prn :50b (deref seen-o 2000 :timeout) (deref seen-v 2000 :timeout))
+      (let [vs [(deref seen-o 2000 :timeout) (deref seen-v 2000 :timeout)]]
+        (prn :50b (first vs) (second vs))
+        (gs/expect! (= [10 20] vs) "50: both computations demanded from the body run"))
       (checkpoint! sc ws :observed-from-body)
       (stop-o)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc ws :released)
+      (gs/expect-item! (verify/log w) :dispatch "50: the await dispatches the idle computation")
+      (gs/expect! (empty? (refused w)) "50: no refusal" {:refused (refused w)})
       (finish! 50 ws sc acc))))
 
 (shutdown-agents)

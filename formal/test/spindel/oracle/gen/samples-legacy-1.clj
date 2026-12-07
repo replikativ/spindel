@@ -7,6 +7,7 @@
   (:require [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -26,6 +27,10 @@
       (unobserve)
       (Thread/sleep 50)
       (prn :sample-1 @seen)
+      (gs/expect! (= [2 4] @seen) "1: the observer sees the value before and after the write")
+      (gs/expect-item! (verify/log w) :write "1: the signal is written")
+      (gs/expect-item! (verify/log w) :unobserve "1: the observer is withdrawn")
+      (gs/expect-agrees! acc "1")
       (prn (dump! (str dir "log-sample-1.edn") (verify/log w)))
       (prn :divergences @acc))))
 

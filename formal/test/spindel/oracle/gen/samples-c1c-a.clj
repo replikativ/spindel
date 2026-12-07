@@ -16,6 +16,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -84,10 +85,15 @@
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}]
   (core/with-world w
     (let [t (task (+ 1 2))]
-      (prn :sample-29 (core/value t 2000 :timeout))
+      (let [v (core/value t 2000 :timeout)]
+        (prn :sample-29 v)
+        (gs/expect! (= 3 v) "29: the task returns"))
       (checkpoint! sc seen ws :settled)
-      (prn :sample-29-joined (core/await-joined t 2000 :timeout))
+      (let [j (core/await-joined t 2000 :timeout)]
+        (prn :sample-29-joined j)
+        (gs/expect! (not= :timeout j) "29: a join after retirement fires at once"))
       (checkpoint! sc seen ws :joined)
+      (gs/expect-agrees! acc "29")
       (finish! 29 ws sc acc))))
 
 ;; 30: a task opens an explicit scope; in it a child spawns a grandchild doing host work that
@@ -106,11 +112,17 @@
       (core/on-joined t #(deliver joined true))
       (checkpoint! sc seen ws :grandchild-started)
       (core/deliver! go :go)
-      (prn :sample-30 (core/value t 2000 :timeout))
+      (let [v (core/value t 2000 :timeout)]
+        (prn :sample-30 v)
+        (gs/expect! (= :parent v) "30: the task returns"))
       (checkpoint! sc seen ws :parent-settled)
+      (gs/expect! (not (realized? joined)) "30: the returned task stays incomplete while the host work runs")
       (deliver stop true)
-      (prn :sample-30-joined (deref joined 2000 :timeout))
+      (let [j (deref joined 2000 :timeout)]
+        (prn :sample-30-joined j)
+        (gs/expect! (true? j) "30: the join fires once the host work stops"))
       (checkpoint! sc seen ws :grandchild-retired)
+      (gs/expect-agrees! acc "30")
       (finish! 30 ws sc acc))))
 
 ;; 31a: a host join on a task parked on a deferred, then release-world!: T21 cancels the task,
@@ -123,9 +135,14 @@
       (core/on-joined t #(deliver joined true))
       (checkpoint! sc seen ws :join-pending)
       (core/release-world! w)
-      (prn :sample-31a-joined (deref joined 2000 :timeout))
+      (let [j (deref joined 2000 :timeout)]
+        (prn :sample-31a-joined j)
+        (gs/expect! (true? j) "31a: T21 cancels the task and the join is delivered"))
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
+      (gs/expect! (core/complete? w) "31a: the released world completes")
+      (gs/expect-item! (verify/log w) :release-world "31a: the world is released")
+      (gs/expect-agrees! acc "31a")
       (finish! "31a" ws sc acc))))
 
 ;; 31b: abandonment. An unborn instance's copy of a task parked at a savepoint never runs; a
@@ -142,13 +159,18 @@
             joined (promise)]
         (core/on-joined (core/in-world i t) #(deliver joined true))
         (checkpoint! sc seen ws :join-pending-unborn)
+        (gs/expect! (not (realized? joined)) "31b: the join on the unborn copy stays pending")
         (core/release-world! i)
-        (prn :sample-31b-joined (deref joined 2000 :timeout))
+        (let [j (deref joined 2000 :timeout)]
+          (prn :sample-31b-joined j)
+          (gs/expect! (true? j) "31b: the join is delivered with the released instance"))
         (checkpoint! sc seen ws :instance-complete)
         (core/abandon! pub)
         (core/release-world! w)
         (core/await-complete w 2000 :timeout)
         (checkpoint! sc seen ws :released)
+        (gs/expect! (core/complete? i) "31b: the released instance completes")
+        (gs/expect-agrees! acc "31b")
         (finish! "31b" ws sc acc)))))
 
 ;; 32: on-joined registered after release on a task already complete: delivered at once
@@ -156,15 +178,20 @@
 (let [acc (atom []) sc (atom []) seen (atom {}) w (vworld acc) ws {:w w}]
   (core/with-world w
     (let [t (task :done)]
-      (prn :sample-32 (core/value t 2000 :timeout))
+      (let [v (core/value t 2000 :timeout)]
+        (prn :sample-32 v)
+        (gs/expect! (= :done v) "32: the task returns"))
       (checkpoint! sc seen ws :settled)
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
       (let [joined (promise)]
         (core/on-joined t #(deliver joined true))
-        (prn :sample-32-joined (deref joined 2000 :timeout)))
+        (let [j (deref joined 2000 :timeout)]
+          (prn :sample-32-joined j)
+          (gs/expect! (true? j) "32: a join after release on a complete task is delivered at once")))
       (checkpoint! sc seen ws :joined-after-release)
+      (gs/expect-agrees! acc "32")
       (finish! 32 ws sc acc))))
 
 ;; 33: withdrawal. Two host joins on a parked task; one is withdrawn (a host-side flag, no
@@ -182,8 +209,12 @@
       (withdraw)
       (checkpoint! sc seen ws :one-withdrawn)
       (core/deliver! d :d)
-      (prn :sample-33 (deref kept 2000 :timeout) :withdrawn-fired @dropped)
+      (let [k (deref kept 2000 :timeout)]
+        (prn :sample-33 k :withdrawn-fired @dropped)
+        (gs/expect! (true? k) "33: completion delivers the live join"))
       (checkpoint! sc seen ws :complete)
+      (gs/expect! (zero? @dropped) "33: the withdrawn join never fires")
+      (gs/expect-agrees! acc "33")
       (finish! 33 ws sc acc))))
 
 (shutdown-agents)

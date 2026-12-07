@@ -2,8 +2,9 @@
 ;; of ../spindel-v2/.internal/oracle/samples.clj. Samples 4 and 5 have no generator (engine
 ;; a28563d, hand-driven); the oracle reads their clauses as ending within the exit's commit.
 ;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-legacy.clj
-(require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
+(require 'org.replikativ.spindel.tests.group-test 'clojure.pprint 'spindel.oracle.gen-support)
 (in-ns 'org.replikativ.spindel.tests.group-test)
+(alias 'gs 'spindel.oracle.gen-support)
 (def dir "formal/test/spindel/oracle/")
 (defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 
@@ -23,5 +24,10 @@
       (core/cancel-task! k)
       (core/value (core/signal 0) 100 nil)
       (u)))
+  (gs/expect-item! (verify/log w) :track "7: the computation tracks the closed source")
+  (gs/expect-item! (verify/log w) :cancel "7: the parked task is cancelled")
+  (gs/expect-item! (verify/log w) :finalizer-enter "7: its finally clause runs on the cancellation")
+  (gs/expect-item! (verify/log w) :slice-exit "7: the cleanup slice returns")
+  (gs/expect-agrees! acc "7")
   (prn (dump! (str dir "log-sample-7.edn") (verify/log w)))
   (prn :divergences @acc))

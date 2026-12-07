@@ -427,7 +427,8 @@
     (is (= [s/sk-stream 4] ((juxt :kind :tail) (src w0 3))) "the stream and its first tail")
     (is (= [s/sk-link 3 0] ((juxt :kind :tail :version) (src w0 4))) "a push link of stream 3")
     (is (= [14 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
-    (is (= [:append 3 10 16] (:item (first cl))))
+    ;; the value's interned id is not pinned: the family's intern table is shared, and the worlds intern concurrently
+    (is (= [:append 3 16] ((juxt #(nth % 0) #(nth % 1) #(nth % 3)) (:item (first cl)))))
     (is (= [7 0 0] ((juxt :checked :n-divergences :resyncs) cr)))
     (let [w (nth (:worlds cr) 3)]
       (is (= [false 1 0] [(:open (src w 3)) (:version (src w 16)) (:next (src w 16))]) "closed: the tail is the end"))))
@@ -457,9 +458,9 @@
    "23a" (let [s (log "23a-src") fh (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) s)]
            {:src {:log s :kind :root}
             :owner {:log (log "23a-owner") :from :src :kind :fork-host :at (first fh)}
-            ;; a host fork into a busy owner: the acceptance is an owner-internal item, queued until
-            ;; the owner's gate frees (checkpoint :owner-free)
-            :child {:log (log "23a-child") :from :src :owner :owner :kind :fork-host :at (second fh) :accepted-from :owner-free}})
+            ;; a host fork into a busy owner: the owner's obligation is reserved at the fork, before the
+            ;; holder is published through its ingress (F7), so the owner counts the child at once
+            :child {:log (log "23a-child") :from :src :owner :owner :kind :fork-host :at (second fh)}})
    "23b" (let [p (log "23b-parent")]
            {:parent {:log p :kind :root}
             :instance {:log (log "23b-instance") :from :parent :kind :instance :at (c1-idx p #(= [:arm 4 :savepoint] (take 3 %)))}})
@@ -621,6 +622,7 @@
   (let [pl (log p)
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
+    ;; derive-world: the child starts from the cut (inherited rows' handles 0, fork = snapshot)
     {:pl pl :pr pr :at at :basis (o/derive-world (nth (:worlds pr) at) 0) :cl (when c (vec (filter :proj (log c))))}))
 (defn- cur4 [f] (fn [x] (fn [b] (fn [p] (fn [c] (f x b p c))))))
 
@@ -2028,3 +2030,19 @@
     (is (read? (str dir "../oracle/log-sample-19-child.edn")) "the same file by another spelling")
     (is (not (read? (str dir "new/log-sample-19-child.edn"))) "elsewhere under the listed name: refused")
     (is (not (read? "log-sample-19-child.edn")) "a bare name: refused")))
+
+;; sample 93 (T19, generator oracle/gen/samples-handle-drops.clj): four host handles dropped and collected; the
+;; generator waits (bounded) until each generation ended. Every drop replays (strictly) and leaves its row with no
+;; handle (or removed by Rule R); the kept signal's generation never ends. The drops' order is the collector's.
+(deftest sample-93-handle-drops
+  (let [l (log "93-w")
+        res (o/replay l :strict? true)
+        drops (filter #(and (:accepted %) (= :handle-drop (first (:item %)))) l)
+        ids (map (comp second :item) drops)
+        kept (last (:item (first (filter #(= :create-source-top (first (:item %))) l))))
+        handles (fn [proj id] (some #(get-in proj [% id :handles]) [:sources :comps :tasks]))]
+    (is (= [(count l) 0 0] ((juxt :checked :n-divergences :resyncs) res)) "every commit, the drops included")
+    (is (= 4 (count ids) (count (set ids))) "one drop per generation")
+    (is (not-any? #{kept} ids) "the kept generation does not end")
+    (doseq [e drops]
+      (is (contains? #{nil 0} (handles (:proj e) (second (:item e)))) (str "93: no handle left after " (:item e))))))

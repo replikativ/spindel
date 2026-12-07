@@ -5,7 +5,6 @@
   drivers and every commit of the oracle samples 7-13."
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.state :as s]
             [spindel.proof.state]
             [spindel.engine :as en]
             [spindel.proof.engine]
@@ -46,8 +45,5 @@
 (deftest gd-oracle
   (doseq [n [7 8 9 10 11 12 13]]
     (let [log (o/read-log (str "test/spindel/oracle/log-sample-" n ".edn"))]
-      (reduce (fn [w [i c]]
-                (let [w2 (:world (en/world-step w (:item (o/adapt :table {:post (:proj c) :w w} (:item c)))))]
-                  (is (true? (hm/comp-facts w2)) (str "comp-facts sample " n " commit " i))
-                  w2))
-              s/empty-world (map-indexed vector log)))))
+      (doseq [[i w2] (map-indexed vector (o/worlds log))]
+        (is (true? (hm/comp-facts w2)) (str "comp-facts sample " n " commit " i))))))

@@ -39,6 +39,7 @@
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -47,6 +48,10 @@
   [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn- in [w g] (core/with-world w (g)))
+(defn- created
+  "The ids named by `w`'s accepted creations: `:create-comp` (the id at index 2) or `:spawn` (index 3)."
+  [w tag]
+  (mapv #(nth (:item %) (if (= :spawn tag) 3 2)) (gs/entries (verify/log w) tag true)))
 
 (defn finish! [n w acc]
   (core/release-world! w)
@@ -69,6 +74,8 @@
   (doseq [xs [[3 2 1] [3 4 2 1] [3 4 1]]]
     (core/write! items xs)
     (assert (= (mapv #(* 10 %) xs) (core/value c 2000 :timeout))))
+  (gs/expect! (= 4 (count (distinct (created w :create-comp)))) "75: reorders readopt; only the insert creates a fresh child")
+  (gs/expect-agrees! acc "75")
   (finish! 75 w acc))
 
 ;; 76
@@ -84,6 +91,9 @@
   (core/observe! c (fn [_ _]))
   (core/write! items [1])
   (assert (= 1 (core/value c 2000 :timeout)))
+  (let [ks (created w :spawn)]
+    (gs/expect! (and (= 3 (count ks)) (= 2 (count (distinct ks)))) "76: the rerun readopts key 1's task, key 2's is not spawned again"))
+  (gs/expect-agrees! acc "76")
   (finish! 76 w acc))
 
 ;; 77
@@ -102,6 +112,11 @@
     (assert (true? (core/await-complete child 2000 :timeout)) "the child completes")
     (core/release-world! w)
     (assert (true? (core/await-complete w 2000 :timeout)) "the world completes")
+    (gs/expect-item! (verify/log child) :write "77: the child reorders its own copy")
+    (gs/expect! (and (seq (created child :create-comp)) (every? (set (created w :create-comp)) (created child :create-comp)))
+                "77: the child readopts the inherited children by key (no fresh id)")
+    (gs/expect! (= 3 (count (distinct (created w :create-comp)))) "77: the root readopts its children by key")
+    (gs/expect-agrees! acc "77")
     (prn (dump! (str dir "log-sample-77-root.edn") (verify/log w)))
     (prn (dump! (str dir "log-sample-77-child.edn") (verify/log child)))
     (prn :sample 77 :divergences @acc)))
@@ -118,6 +133,9 @@
   (assert (= [0 1 2] (core/value c 2000 :timeout)))
   (core/write! mid 1)
   (assert (= [0 1 2] (core/value c 2000 :timeout)))
+  (let [ks (created w :create-comp)]
+    (gs/expect! (and (= 4 (count ks)) (= 3 (count (distinct ks)))) "78: the resumed run readopts the suffix child"))
+  (gs/expect-agrees! acc "78")
   (finish! 78 w acc))
 
 ;; 79
@@ -129,6 +147,9 @@
                                 (take! mb)))]))]
   (core/observe! c (fn [_ _]))
   (doseq [v [1 2 3 4]] (core/write! s v))
+  (let [ks (created w :create-comp)]
+    (gs/expect! (and (= 5 (count ks)) (apply distinct? ks)) "79: each rerun creates a fresh keyed child"))
+  (gs/expect-agrees! acc "79")
   (finish! 79 w acc))
 
 ;; 81
@@ -149,6 +170,7 @@
   (core/observe! c (fn [_ _]))
   (assert (= [:too-many-creations :after] (core/value t 2000 :timeout)))
   (assert (= [:too-many-creations :after] (core/value c 2000 :timeout)))
+  (gs/expect-agrees! acc "81")
   (finish! 81 w acc))
 
 ;; 82
@@ -168,6 +190,10 @@
   (assert (= [:p true false false] (core/value c 2000 :timeout)))
   (core/write! sel 3)
   (assert (= [:p false false true] (core/value c 2000 :timeout)))
+  (let [ks (created w :create-comp) ts (created w :spawn)]
+    (gs/expect! (and (= 8 (count ks)) (= 4 (count (distinct ks))) (= 1 (count (distinct ts))))
+                "82: the restart names every kept creation's id (no fresh id)"))
+  (gs/expect-agrees! acc "82")
   (finish! 82 w acc))
 
 ;; 83
@@ -183,4 +209,10 @@
   (assert (= [1] (core/value c 2000 :timeout)))
   (core/write! sel 2)
   (assert (= [2] (core/value c 2000 :timeout)))
+  (let [is (mapv :item (verify/log w))
+        at (fn [p] (keep-indexed (fn [i x] (when (p x) i)) is))]
+    (gs/expect! (let [rs (at #(= :reject (first %))) t2 (second (at #(= :spawn (first %))))]
+                  (and (= 1 (count rs)) t2 (< (first rs) t2)))
+                "83: [:reject r t1] precedes the spawn of t2"))
+  (gs/expect-agrees! acc "83")
   (finish! 83 w acc))

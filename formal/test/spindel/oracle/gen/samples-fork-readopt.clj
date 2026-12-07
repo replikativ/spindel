@@ -14,6 +14,7 @@
   (:require [org.replikativ.spindel.core :as core :refer [spin track await]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -42,6 +43,10 @@
     (assert (true? (core/await-complete child 2000 :timeout)) "the child completes")
     (core/release-world! w)
     (assert (true? (core/await-complete w 2000 :timeout)) "the world completes")
+    (gs/expect-item! (verify/log w) :fork-host "80: a host fork of the root")
+    (gs/expect! (= 2 (count (gs/entries (verify/log child) :write true))) "80: the child writes the signal twice")
+    (gs/expect-item! (verify/log child) :release-world "80: the child is released")
+    (gs/expect-agrees! acc "80")
     (prn (dump! (str dir "log-sample-80-root.edn") (verify/log w)))
     (prn (dump! (str dir "log-sample-80-child.edn") (verify/log child)))
     (prn :sample 80 :divergences @acc)))

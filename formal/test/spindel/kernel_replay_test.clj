@@ -41,7 +41,9 @@
             [spindel.state]
             [spindel.step]
             [spindel.engine]
-            [spindel.top]))
+            [spindel.top]
+            ;; the lexical family (`family-lexical-raw`, `Cell`, `LexicalItem`)
+            [spindel.layer2.sys]))
 
 (def max-chars 6000)
 
@@ -163,7 +165,10 @@
 
 (def never-certified
   "The `Item` kinds no certified step has (see the namespace docstring)."
-  #{"Item.close" "Item.drain" "Item.fire" "Item.own" "Item.owned-done" "Item.router-sealed" "Item.router-ev"})
+  #{"Item.close" "Item.drain" "Item.fire" "Item.own" "Item.owned-done" "Item.router-sealed" "Item.router-ev"
+    ;; the one-argument `[:finally-enter r]` of archived logs: the engine logs a region's entry as the lexical
+    ;; `[:finally-enter r region]` since 2405952d (certified below as `LexicalItem.register`)
+    "Item.finally-enter"})
 
 (defmacro certify-samples []
   (let [cs (into (mapv (fn [f] (certificate-forms (sample-tag f) (steps f))) (samples))
@@ -188,6 +193,86 @@
     (is (<= 40 items) "distinct item kinds")
     (is (= never-certified (set (remove (set (map kinds (map #(if (vector? %) (first %) %) item-set))) kinds)))
         "the item kinds no certificate covers")
+    (doseq [t theorems]
+      (is (some? (lookup t)) (str t)))))
+
+;; ---------------------------------------------------------------------------
+;; The lexical family (finally regions, finalizers, cleanup waits: `spindel.layer2.sys/family-lexical-raw`).
+;; The oracle steps these items outside `world-step` (`o/*lexical-steps*`): each is restated as
+;; `family-lexical-raw cells k it = Outcome.mk W' accepted` by `rfl`, `cells` the oracle's family of the step (every
+;; world id a cell of the step's world, owned as the item's owner path says).
+
+(defn lexical-steps
+  "The lexical-family steps of sample `f` (`o/*lexical-steps*`) when it replays with no divergence and no
+  re-sync; nil otherwise."
+  [f]
+  (let [acc (atom [])
+        r (binding [o/*lexical-steps* acc] (o/replay (o/read-log (str "test/spindel/oracle/" f))))]
+    (when (and (zero? (:n-divergences r)) (zero? (:resyncs r))) @acc)))
+
+(def ^:private cell-fields
+  ["world" "live" "parent" "owner" "dormant" "unborn" "pending" "kids" "complete" "joins" "norm" "sealed" "rpend"
+   "rworld" "mergeable" "used"])
+
+(defn- cell-term
+  "The oracle's cell of world `wn` owned by `owner` (`map->Cell` with :world :owner :unborn :rpend; a field it
+  leaves out is false, 0 or empty, `rworld` the world itself)."
+  [wn owner]
+  (assert (= cell-fields (mapv str (:fields (get @a/structure-registry "Cell")))) "Cell's fields")
+  (list 'Cell.mk wn 'false 0 owner '(List.nil _) 'false 0 '(List.nil _) 'false '(List.nil _) '(List.nil _)
+        'false 'false wn 'false 'false))
+
+(defn lexical-certificate-forms
+  "Per kept lexical step of sample `f`: its worlds, its `cells` and the `rfl` theorem."
+  [f]
+  (let [tag (str/replace (subs f (count "log-sample-") (- (count f) 4)) #"[^a-z0-9]" "")
+        kept (filterv (fn [{:keys [w out]}] (and (small? w) (small? (:world out)))) (lexical-steps f))
+        names (atom {})
+        forms (atom [])
+        world (fn [w]
+                (or (@names w)
+                    (let [n (symbol (str "krl-" tag "-w" (count @names)))]
+                      (swap! names assoc w n)
+                      (swap! forms conj `(a/defn ~n [] ~'World ~(enc "World" w)))
+                      n)))]
+    (doseq [[i {:keys [w owners world-id item out]}] (map-indexed vector kept)]
+      (let [wn (world w) on (world (:world out))
+            cn (symbol (str "krl-" tag "-cells" i))]
+        (swap! forms conj `(a/defn ~cn [~'id :- ~'Nat] ~'Cell
+                             ~(reduce (fn [else [id owner]] (list 'if (list 'Nat.beq 'id id) (cell-term wn owner) else))
+                                      (cell-term wn 0) (sort-by key owners))))
+        (swap! forms conj `(a/theorem ~(symbol (str "krl-" tag "-step" i)) []
+                             (~'= (~'family-lexical-raw ~cn ~world-id ~(enc "LexicalItem" item))
+                              (~'Outcome.mk ~on ~(if (:accepted out) 'true 'false)))
+                             (~'rfl)))))
+    {:sample f :steps (count kept) :kinds (set (map (comp first :item) kept)) :forms @forms}))
+
+(defn lexical-samples
+  "The single-world samples, and the two single-world Z#66 samples: the only ones whose regions wait for a
+  finalization and deliver its cleanup (`LexicalItem.wait`, `LexicalItem.deliver`)."
+  []
+  (concat (samples) ["log-sample-z66-w.edn" "log-sample-z66-operations.edn"]))
+
+(defonce ^:private lexical-summary (atom nil))
+
+(defmacro certify-lexical []
+  (let [cs (mapv lexical-certificate-forms (lexical-samples))]
+    (reset! lexical-summary {:steps (reduce + (map :steps cs))
+                             :kinds (reduce into #{} (map :kinds cs))
+                             :theorems (vec (for [c cs, f (:forms c) :when (= 'ansatz.core/theorem (first f))] (second f)))})
+    `(do ~@(mapcat :forms cs))))
+
+(certify-lexical)
+
+(def lexical-never-certified
+  "The `LexicalItem` kinds no certified lexical step has."
+  #{})
+
+(deftest kernel-agrees-on-lexical-steps
+  (let [{:keys [steps kinds theorems]} @lexical-summary
+        all (ind-ctors "LexicalItem")]
+    (is (pos? steps) "lexical steps certified")
+    (is (= lexical-never-certified (set (remove (set (map all kinds)) all))) "the lexical kinds no certificate covers")
     (doseq [t theorems]
       (is (some? (lookup t)) (str t)))))
 

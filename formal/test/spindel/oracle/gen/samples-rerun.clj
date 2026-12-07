@@ -5,7 +5,8 @@
             [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.impl.rows :as rw]
-            [org.replikativ.spindel.testing.verify :as verify]))
+            [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]))
 
 (defn sample! [n scenario]
   (let [errors (atom [])
@@ -16,6 +17,7 @@
     (assert (empty? @errors) @errors)
     (let [log (verify/log w)]
       (assert (= 1 (count (filter #(= :rerun (first (:item %))) log))))
+      (gs/expect-item! log :rerun (str n ": the rerun is accepted"))
       (spit (str "formal/test/spindel/oracle/log-sample-" n "-w.edn")
             (verify/recording-edn log)))))
 

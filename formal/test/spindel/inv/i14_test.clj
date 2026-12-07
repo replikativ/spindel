@@ -98,11 +98,8 @@
 (deftest i14-oracle
   (doseq [n [7 8 9 10 11 12 13]]
     (let [log (o/read-log (str "test/spindel/oracle/log-sample-" n ".edn"))]
-      (reduce (fn [w [i c]]
-                (let [w2 (:world (en/world-step w (:item (o/adapt :table {:post (:proj c) :w w} (:item c)))))]
-                  (checks w2 (str "sample " n " commit " i))
-                  w2))
-              s/empty-world (map-indexed vector log)))))
+      (doseq [[i w2] (map-indexed vector (o/worlds log))]
+        (checks w2 (str "sample " n " commit " i))))))
 
 ;; ---- a chain demoted in ONE Rule R pass (as react_test's p6-chain, then only the top keeps its observer)
 (defn- step! [w item]

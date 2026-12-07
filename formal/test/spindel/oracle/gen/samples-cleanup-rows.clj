@@ -15,7 +15,8 @@
 (ns samples-cleanup-rows
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task spin await]]
-            [org.replikativ.spindel.testing.verify :as verify]))
+            [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]))
 
 (def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
@@ -37,6 +38,10 @@
   (reset! self nil)
   (core/release-world! w)
   (settle)
+  (gs/expect-item! (verify/log w) :observe "92: C is observed")
+  (gs/expect-item! (verify/log w) #(and (= :arm (first %)) (= :timer (nth % 2 nil))) "92: K sleeps on a timer")
+  (gs/expect-item! (verify/log w) :release-world "92: the world is released")
+  (gs/expect-agrees! acc "92")
   (prn :sample 92 (dump! (str dir "log-sample-92-w.edn") (verify/log w)) :violations @acc))
 
 (shutdown-agents)

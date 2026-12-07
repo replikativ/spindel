@@ -1175,12 +1175,22 @@
 
 (defn stage-b-log? [log] (boolean (some #(#{:owned-done :normalize} (first (:item %))) log)))
 
+(def ^:dynamic *lexical-steps*
+  "When bound to an atom, `replay` adds each lexical-family step it takes, `{:w :owners :world-id :item :out}`:
+  `(family-lexical-raw cells world-id item) = out` where `cells` maps every world id to a cell of `w` owned by
+  `(get owners id 0)` (kernel replay restates them as certificates)."
+  nil)
+
 (defn- lexical-step [w world-id native-resources request-events [tag & args]]
   (let [path (:owners (last args))
         owners (into {} (map vec (partition 2 1 path)))
         cells (fn [id] (sys/map->Cell {:world w :owner (get owners id 0) :unborn false :rpend false}))
         apply-item (fn [kind & fields]
-                     (sys/family-lexical-raw cells world-id (into [(:idx (get @lexical-ctors kind))] fields)))]
+                     (let [it (into [(:idx (get @lexical-ctors kind))] fields)
+                           out (sys/family-lexical-raw cells world-id it)]
+                       (when *lexical-steps*
+                         (swap! *lexical-steps* conj {:w w :owners owners :world-id world-id :item it :out out}))
+                       out))]
     (case tag
       :finally-enter (let [[run region] args] (apply-item :register run region))
       :finalizer-enter (let [[run region outcome [value prior] success failure] args]
@@ -1543,6 +1553,11 @@
                                           (assoc o2 :failed-flags (into (:failed-flags o) (:failed-flags o2)))))
                              {:world (:world s1) :failed-flags []} first-items))
                 w1 (cond s2 (:world s2) s1 (:world s1) :else w0)
+                ;; F7, after the item: the family counter is shared and the projection reads it at the commit, so a
+                ;; relative's allocation can land after the item's own ids and before the projection (two worlds
+                ;; committing concurrently). The item's ids are anchored by its fields; `align` is the same before it.
+                n1 (:next-id w1)
+                w1 (if (and family? main (nil? allocator-before) proj) (skip-to w1 (:next-id proj)) w1)
                 m-acc (if main (:accepted s1) true)
                 issues (refusal-state-issues w0 refusal-state? entry)
                 acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
@@ -1563,7 +1578,7 @@
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))
                 div? (or (not= accepted m-acc) (seq ds) (seq ff) (and s0 (not (:accepted s0))))
                 acc (cond-> (keep (update (update acc (if main :checked :markers) inc)
-                                          :skipped-ids + (- (:next-id w0) n0)) w1)
+                                          :skipped-ids + (- (:next-id w0) n0) (- (:next-id w1) n1)) w1)
                       pre (update :implicit-schedules inc)
                       (seq cl) (update :implicit-cleanup (fnil + 0) (quot (count cl) 2))
                       (seq ex) (update :implicit-exits (fnil + 0) (count ex))
@@ -1590,6 +1605,13 @@
 
 (defn run-file [path & opts] (summary (apply replay (read-log path) opts)))
 
+(defn worlds
+  "The model world after each entry of the single-world log `log`, one per entry, as `replay` steps it
+  (lexical items, the implicit steps of archived formats, the recorded refusals). For checks over every
+  commit's world; a bare `(adapt ...)` + `world-step` misses the items `adapt` routes to the lexical family."
+  [log & opts]
+  (:worlds (apply replay log :worlds? true opts)))
+
 ;; ===========================================================================
 ;; C1 world completion (spec T21, Z#67): derived state, compared against the engine's
 ;; host-observation sidecar (`log-sample-N-observations.edn`: a vector of {:step :log-length {world
@@ -1599,9 +1621,9 @@
 ;;   complete?  released and (an unborn instance, or no run left and every owned child world
 ;;              complete); a child world counts from its creation commit in its owner's log
 ;;   kids       the accepted children that are not complete (and not collected): exact (nil = 0). A
-;;              child counts for its owner from its acceptance: at its creation, or, for a host fork
-;;              into a busy owner, from the checkpoint `:accepted-from` (the owner's queued internal
-;;              item: sample 23a); an instance from its activation
+;;              child counts for its owner from its creation: a host fork reserves its owner's
+;;              obligation before its holder is published, also into a busy owner (spec §8.1 F7,
+;;              sample 23a); an instance from its activation
 ;; Tokens are the engine's exactly-once bookkeeping of the same relation and are not compared.
 
 (defn read-observations [path]
@@ -1730,12 +1752,10 @@
                             #{})))
         withdrawals (vec (mapcat (fn [[k x]] (map (fn [[step j]] [k step j]) (:withdraw x))) spec))
         c1 (fn [idx log-length]
-             (let [accepted? (fn [c] (let [a (:accepted-from (spec c))]
-                                       (and (or (nil? a) (>= idx (step-idx a)))
-                                            ;; an instance is accepted at its activation (activate!)
-                                            (or (not= :instance (:kind (spec c)))
-                                                (some #(and (:accepted %) (= :resource-fire (first (:item %))))
-                                                      (take (get log-length c 0) (:log (spec c))))))))
+             (let [accepted? (fn [c] ;; an instance is accepted at its activation (activate!)
+                               (or (not= :instance (:kind (spec c)))
+                                   (some #(and (:accepted %) (= :resource-fire (first (:item %))))
+                                         (take (get log-length c 0) (:log (spec c))))))
                    at (fn [k] (at* k (get log-length k 0)))
                    exists? (fn [k] (let [{:keys [at] parent :from} (spec k)]
                                      (or (nil? parent) (> (get log-length parent 0) at))))

@@ -38,6 +38,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def path "formal/test/spindel/oracle/log-sample-commands.edn")
@@ -143,6 +144,19 @@
         (swap! out assoc :child child :pending-alias (deref done 2000 ::timeout))
         (assert (= :unbound (:pending-alias @out)) (str "the body's write is refused at the call: " (:pending-alias @out)))
         (assert (not-any? #(= :refused-local (first (:item %))) (verify/log child)) "nothing journaled"))
+      ;; the scenarios: each refusal with its reason, in the world it belongs to
+      (let [reasons (fn [w] (frequencies (keep #(when (false? (:accepted %)) (:reason %)) (verify/log w))))]
+        (gs/expect! (= {:final 1 :closed 2 :over-release 1 :kind 1 :released-handle 1} (reasons r))
+                    "commands: the root's refusals (:final, :closed x2, :over-release, :kind, :released-handle)" {:reasons (reasons r)})
+        (gs/expect! (= {:lineage 1} (reasons right)) "commands: :right's write of left's row is refused-local :lineage")
+        (gs/expect! (= {:lineage 1} (reasons (first (:inst @out)))) "commands: the instance's write of `late` is refused-local :lineage")
+        (gs/expect! (= {:unbound 1} (reasons (:third @out))) "commands: :third's write of the refused creation's handle is refused-local :unbound")
+        (gs/expect-item! (verify/log (:third @out)) :create-source-top "commands: :third's creation after T21 is refused" false))
+      (gs/expect! (= "updater" (:abort @out)) "commands: the swap!'s updater throws")
+      (gs/expect! (some #(= :h-abort (first %)) (verify/handle-events r)) "commands: the aborted swap! leaves [:h-abort hid s]")
+      (gs/expect! (false? (:cas-stale @out)) "commands: the compare-and-set! misses")
+      (gs/expect-item! (verify/log r) :cas-stale "commands: the missed compare-and-set! logs [:cas-stale s v]" nil)
+      (gs/expect-agrees! acc "commands")
       (core/value (core/signal 0) 200 nil)
       (Thread/sleep 100)
       (let [rl (verify/log r)

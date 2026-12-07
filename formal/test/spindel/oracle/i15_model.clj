@@ -1,8 +1,7 @@
 (ns spindel.oracle.i15-model
   (:require [spindel.inv.i15 :as i15]
             [spindel.inv.i15-witness :as witness]
-            [spindel.state :as s]
-            [spindel.step :as st]))
+            [spindel.state :as s]))
 
 (defn coherent?
   "Check replay's model worlds against the evidence on actual engine results.
@@ -15,8 +14,6 @@
                                    (assoc r :immutable (true? (:immutable r))
                                             :tag (if (= :err (:tag r)) s/res-err s/res-ok)))) reads))))
                        witnesses)]
-    (and (i15/i15-after before after evidence)
-         (every? (fn [c]
-                   (or (not (or (st/comp-live c) (i15/i15-idle-cache c)))
-                       (not (false? (get-in witnesses [(:id c) :result-equal?])))))
-                 (:comps after)))))
+    ;; i15-row compares each witness's result with the cache (`res-same`): the kept cache of an :equal
+    ;; outcome, else the produced value
+    (i15/i15-after before after evidence)))

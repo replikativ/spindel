@@ -159,8 +159,7 @@
 (deftest l5-facts-samples
   (doseq [n [7 8 9 10 11 12 13]]
     (let [lg (o/read-log (str "test/spindel/oracle/log-sample-" n ".edn"))
-          ws (reductions (fn [w c] (:world (en/world-step w (:item (o/adapt :table {:post (:proj c) :w w} (:item c))))))
-                         s/empty-world lg)]
+          ws (cons s/empty-world (o/worlds lg))]
       (is (every? true? (map pr/h-mark ws)) (str "h-mark, sample " n))
       (is (every? true? (map l5/h-mem2 ws)) (str "h-mem2, sample " n)))))
 
