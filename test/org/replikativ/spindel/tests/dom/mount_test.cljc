@@ -51,6 +51,14 @@
        (is (empty? (dom env)) "nothing is mounted")
        (core/release-world! other)))))
 
+(deftest a-stream-root-is-refused
+  (fx/each-world
+   (fn [env]
+     (let [thrown (try (render/render! :container (core/stream) (:discharge (:mock env))) nil
+                       (catch #?(:clj Exception :cljs :default) e (ex-data e)))]
+       (is (= [::core/invalid :stream] [(:type thrown) (:kind thrown)]))
+       (is (empty? (dom env)) "nothing is mounted")))))
+
 (defn- refused-registration
   "A render from p's run into fork c, its registration queued behind
    `(refuse! c)`: the refusal stops the mount and drops the alias."
@@ -192,3 +200,62 @@
                        (.countDown start)
                        (run! #(deref % fx/wait-ms nil) fs))
                      (count (filter #(= :clear-container (:op %)) @log)))))))))
+
+#?(:clj
+   (deftest a-registration-the-world-refuses-keeps-nothing
+     ;; registered by a queued host item of a non-inline world: the refusal
+     ;; stops the mount, which keeps neither the alias nor the world
+     (doseq [[label root!] [[:stream-of-a-pending-ref
+                             (fn [c q] (let [s (core/with-world c (core/stream))]
+                                         (core/resolve-ref c (core/world-ref s))))]
+                            [:row-retired-before-resolve
+                             (fn [c q] (let [s (core/with-world c (core/signal (el/div "x")))]
+                                         (fx/pump! q)
+                                         (let [r (core/world-ref s)]
+                                           (core/release! s)
+                                           (fx/pump! q)
+                                           (core/resolve-ref c r))))]]]
+       (testing label
+         (let [[ex q] (fx/manual-executor)
+               c (core/world {:inline? false :executor ex})
+               m (render/render! :container (root! c q) (:discharge (mock/make-mock)) {:world c})
+               r (weak m :world)]
+           (fx/pump! q)
+           (is (= [:stopped nil nil] [(render/phase m) (:root @(.-state m)) (:unobserve @(.-state m))]))
+           (core/release-world! c)
+           (fx/pump! q)
+           (is (core/complete? c))
+           (is (collected? r) "the completed world is collectable while the mount is held")
+           (java.lang.ref.Reference/reachabilityFence m))))))
+
+#?(:clj
+   (deftest teardown-runs-user-code-holding-no-lock
+     ;; a teardown on the caller's thread after release runs its cleanups
+     ;; holding nothing another party of the mount waits on
+     (doseq [[label cleanup run!]
+             [[:census-in-cleanup-during-revocation
+               ;; another observer's revocation holds c's gate while the
+               ;; mount's revocation waits behind it
+               (fn [c _] (diag/census c))
+               (fn [c m]
+                 (let [window (promise)
+                       other (core/with-world c (spin 1))]
+                   (core/with-world c (core/observe! other (fn [_ err?] (when err? (deliver window true) (Thread/sleep 200)))))
+                   (let [released (future (core/release-world! c) :done)]
+                     @window
+                     (render/unmount! m)
+                     (deref released fx/wait-ms :stuck))))]
+              [:cleanup-joins-a-stopping-worker
+               (fn [_ m] (deref (future (render/stop! m) :done) fx/wait-ms :stuck))
+               (fn [c m] (complete! c) (render/unmount! m) :done)]]]
+       (testing label
+         (let [c (core/world)
+               mp (promise)
+               ran (promise)
+               root (core/with-world c (spin (el/div {:ref (fn [el] (when el (fn [] (deliver ran (cleanup c @mp)))))} "x")))
+               m (render/render! :container root (:discharge (mock/make-mock)) {:world c})]
+           (deliver mp m)
+           (render/await-revision m 1 fx/wait-ms)
+           (is (= :done (deref (future (run! c m)) fx/wait-ms :stuck)))
+           (is (some? (deref ran fx/wait-ms nil)) "the cleanup ran to its end")
+           (is (= :unmounted (render/phase m))))))))
