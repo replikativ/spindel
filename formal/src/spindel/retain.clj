@@ -216,13 +216,25 @@
 ;; savepoint (engine `savepoint-held?`: own = W-ARMED; the host's handle is not tracked, verify `savepoint-roots`)
 (a/defn armed-pub [w :- World, p :- PubRow] Bool (opt-test res-held (resource-find w (:id p))))
 
+;; §4.3 routers (PR 10(b)): R is kept while its close obligation is registered (running), while a
+;; `Router` holds an allowance (handles > 0), or inherited at the cut (`held`). A kept R retains its
+;; control stream, topic streams and pending replies (cleared by its transition) and its terminal link
+;; T. R is no node of the id space (`all-ids`): a kept R's successors are roots, and the filter keeps
+;; exactly the kept routers.
+(a/defn router-kept [b :- Nat, x :- RouterRow] Bool
+  (Bool.or (Nat.beq (:state x) rs-running) (held b (:id x) (:handles x))))
+(a/defn router-contrib [x :- RouterRow] (List Nat)
+  (List.append Nat (nz (:ctl x)) (List.append Nat (:streams x) (List.append Nat (:pending x) (nz (:t x))))))
+(a/defn router-roots [w :- World] (List Nat) (tbl-gather (router-kept (:base w)) router-contrib (:routers w)))
+
 (a/defn roots [w :- World] (List Nat)
   (List.append Nat (tbl-scan scope-id is-root-scope (:scopes w))
   (List.append Nat (:pins w)
   (List.append Nat (tbl-scan edge-id is-observe (:edges w))
   (List.append Nat (tbl-scan scope-id is-open-explicit (:scopes w))
   (List.append Nat (nz (:pending-act w))
-                   (tbl-scan pub-id (armed-pub w) (:pubs w))))))))
+  (List.append Nat (tbl-scan pub-id (armed-pub w) (:pubs w))
+                   (router-roots w))))))))
 
 (a/defn succ-all [w :- World, ys :- (List Nat)] (List Nat)
   (match ys nil (List.nil Nat) (cons h t) (List.append Nat (retain-succ w h) (succ-all w t))))
@@ -331,7 +343,8 @@
             (tbl-keep K source-id (:sources w)) (tbl-keep K edge-id (:edges w))
             (tbl-keep K act-id (:acts w)) (tbl-keep K resource-id (:res w))
             (:cleanup w) (tbl-keep K pub-id (:pubs w)) (:pins w) (tbl-keep K fork-id (:forks w))
-            (:pending-act w) (:released w) (:next-id w) (:close-failures w) (:base w)))
+            (:pending-act w) (:released w) (:next-id w) (:close-failures w) (:base w)
+            (tbl-filter (router-kept (:base w)) (:routers w)) (:winding w) (:ev w)))
 
 ;; live is computed once and shared by the keep set
 (a/defn rule-r-filter-with-live [w :- World, lv :- (List Nat)] World

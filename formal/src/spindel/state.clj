@@ -94,7 +94,9 @@
   ;; C1 `await-op` (§4.3): a resource of kind op (engine `:op`)
   rk-op 4
   ;; S1 a savepoint (engine `:savepoint`): its own armed instances are §3.1 root 6 (`World.pubs`)
-  rk-savepoint 5)
+  rk-savepoint 5
+  ;; RouterRow.state (§4.3 routers): registered while running; RouterRow.staged uses ended/failed
+  rs-running 0  rs-ended 1  rs-failed 2  rs-cancelled 3)
 
 ;; ---------------------------------------------------------------------------
 ;; Rows (§2)
@@ -155,13 +157,27 @@
 (a/structure CleanupRow [] (run Nat) (rows (List Nat)))
 (a/structure PubRow [] (id Nat) (edge Nat) (basis (List Nat)) (handles Nat))
 (a/structure ForkRow [] (id Nat) (child Nat) (owner Nat))
+;; §4.3 a router (`pub`): its control stream `ctl`, its topic streams (ascending id), its pending
+;; replies (FIFO, head first), its terminal link `t`, its worker task and the scope that registers its
+;; close obligation (0 for a computation's), the worker's staged outcome (`staged` 0 none, else
+;; rs-ended / rs-failed, with `staged-val`), and the count of `Router` allowances (`handles`). The
+;; obligation is registered while `state` = rs-running; the transition clears every field but
+;; `state`, `t` and `handles`.
+(a/structure RouterRow []
+  (id Nat) (state Nat) (ctl Nat) (streams (List Nat)) (pending (List Nat)) (t Nat)
+  (worker Nat) (scope Nat) (staged Nat) (staged-val Nat) (handles Nat))
+;; the identities of the aliases router `id`'s obligation delivers, in FIFO order (evidence)
+(a/structure RouterEv [] (id Nat) (aliases (List Nat)))
 
 (a/structure World []
   (scopes (List ScopeRow)) (comps (List CompRow)) (tasks (List TaskRow))
   (runs (List RunRow)) (sources (List SourceRow)) (edges (List EdgeRow))
   (acts (List ActRow)) (res (List ResRow)) (cleanup (List CleanupRow))
   (pubs (List PubRow)) (pins (List Nat)) (forks (List ForkRow))
-  (pending-act Nat) (released Bool) (next-id Nat) (close-failures (List CloseFailure)) (base Nat))
+  (pending-act Nat) (released Bool) (next-id Nat) (close-failures (List CloseFailure)) (base Nat)
+  ;; §4.3 routers; `winding` = T21's wind-down is in progress (the obligation's phase :release); `ev`
+  ;; = the identities of the aliases the obligations deliver, per router (evidence, Item.router-ev)
+  (routers (List RouterRow)) (winding Bool) (ev (List RouterEv)))
 
 ;; ---------------------------------------------------------------------------
 ;; Generic table operations
@@ -228,7 +244,7 @@
 
 (def ^:private world-fields
   '[scopes comps tasks runs sources edges acts res cleanup pubs pins forks
-    pending-act released next-id close-failures base])
+    pending-act released next-id close-failures base routers winding ev])
 
 (defmacro ^:private defsetter [field type]
   (let [w 'w, v 'v
@@ -253,6 +269,9 @@
 (defsetter close-failures (List CloseFailure))
 (defsetter next-id Nat)
 (defsetter base Nat)
+(defsetter routers (List RouterRow))
+(defsetter winding Bool)
+(defsetter ev (List RouterEv))
 
 (defmacro ^:private deftable
   "Per-table wrappers: <p>-id row (the key projection, a named function because ansatz
@@ -283,6 +302,7 @@
 (deftable cleanup cleanup CleanupRow :run)
 (deftable pub pubs PubRow :id)
 (deftable fork forks ForkRow :id)
+(deftable router routers RouterRow :id)
 
 ;; Id allocation: the fresh id is `(:next-id w)`; `bump` advances the allocator.
 (a/defn bump [w :- World] World (set-next-id w (+ (:next-id w) 1)))
@@ -308,7 +328,7 @@
   (World.mk (List.cons ScopeRow (ScopeRow.mk 2 0 scope-root true) (List.nil ScopeRow)) (List.nil CompRow) (List.nil TaskRow) (List.nil RunRow)
             (List.nil SourceRow) (List.nil EdgeRow) (List.nil ActRow) (List.nil ResRow)
             (List.nil CleanupRow) (List.nil PubRow) (List.nil Nat) (List.nil ForkRow)
-            0 false 3 (List.nil CloseFailure) 0))
+            0 false 3 (List.nil CloseFailure) 0 (List.nil RouterRow) false (List.nil RouterEv)))
 
 ;; fork = snapshot (§3.4): id x was inherited at the world's cut (x < base); a row is held by a handle
 ;; or, inherited, until T21 (`held b y h`: y the row's id, h its handle count)

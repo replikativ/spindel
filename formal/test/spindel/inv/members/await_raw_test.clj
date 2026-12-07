@@ -110,7 +110,14 @@
    (retire-local v) false
    (reject st x) false
    (rerun c) true
-   (inherit z) false)),
+   (inherit z) false
+   (router-create st x) false
+   (router-create-top sc x) true
+   (router-sealed sc x v) true
+   (router-sub st x d dec v a) true
+   (router-serve x d s v) false
+   (router-stage x tag v) false
+   (router-ev x as) false)),
  loser-task
  (a/defn
   loser-task

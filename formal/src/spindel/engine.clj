@@ -791,9 +791,17 @@
 
 ;; Remove unread subscriptions before cancelling the skipped tasks: their
 ;; final results may invalidate other, revisited sites of this computation.
+;; §4.3 (T11's cut): the routers C's runs made are bound to their run; the worker of each whose
+;; obligation is still registered is cancelled (its obligation runs, `debtor-side`), in basis order,
+;; whether its creation lies in the suffix or in the kept prefix
+(a/defn worker-run-of [w :- World, k :- Nat] (List Nat)
+  (match (router-of-worker k (:routers w)) none (List.nil Nat) (some x) (nz (task-run-of w k))))
+(a/defn basis-workers [w :- World, xs :- (List Nat)] (List Nat)
+  (match xs nil (List.nil Nat) (cons h t) (List.append Nat (worker-run-of w h) (basis-workers w t))))
+(a/defn worker-jobs [w :- World, c :- CompRow] (List Job) (cancel-jobs (basis-workers w (created-ids (:basis c)))))
 (a/defn cancel-pred [w :- World, c :- CompRow] World
   (let [cut (drop-edges (cancel-predecessor w c) (keep-completed-edge c))]
-    (run-cascade cut (expired-jobs cut c))))
+    (run-cascade cut (List.append Job (worker-jobs cut c) (expired-jobs cut c)))))
 
 (a/defn restart-entry [w :- World, cid :- Nat] Bool
   (match (edge-find w cid) none false (some e) (body-entry w e)))
@@ -964,10 +972,18 @@
     (:of r)))
 
 (a/defn run-normal [r :- RunRow] Bool (Bool.and (run-alive r) (Nat.beq (:mode r) mode-normal)))
+;; §4.3 (a): a router's worker ended: its obligation runs first, with the outcome its tagged catch staged
+;; (Item.router-stage), else its own result (err v: failed v; ok: the end)
+(a/defn done-tag [x :- RouterRow, res :- RunResult] Nat
+  (if (Nat.beq (:staged x) 0) (if (Nat.beq (:tag res) res-err) rs-failed rs-ended) (:staged x)))
+(a/defn done-val [x :- RouterRow, res :- RunResult] Nat
+  (if (Nat.beq (:staged x) 0) (if (Nat.beq (:tag res) res-err) (:val res) 0) (:staged-val x)))
+(a/defn oblig-done [w :- World, k :- Nat, res :- RunResult] World
+  (match (router-of-worker k (:routers w)) none w (some x) (oblig-run w x (done-tag x res) (done-val x res))))
 (a/defn t12-complete [w :- World, st :- Nat, tag :- Nat, v :- Nat, chg :- Bool] Outcome
   (match (tok-run w st)
     none (refuse w)
-    (some r) (if (run-normal r) (accept (complete-raw w r (RunResult.mk tag v) chg)) (refuse w))))
+    (some r) (if (run-normal r) (accept (complete-raw (oblig-done w (:of r) (RunResult.mk tag v)) r (RunResult.mk tag v) chg)) (refuse w))))
 
 ;; ===========================================================================
 ;; Part F. T6 await(R, ds, mode) (X#4, Z#7, Z#28), T22 host-await (Z#27), T8 with validation,
@@ -1554,12 +1570,18 @@
 (a/defn task-zero-handles [w :- World, x :- Nat] World (task-upd w x task-no-handles))
 (a/defn source-zero-handles [w :- World, x :- Nat] World (source-upd w x source-no-handles))
 (a/defn pub-zero-handles [w :- World, x :- Nat] World (pub-upd w x pub-no-handles))
+(a/defn router-no-handles [x :- RouterRow] RouterRow
+  (RouterRow.mk (:id x) (:state x) (:ctl x) (:streams x) (:pending x) (:t x) (:worker x) (:scope x)
+                (:staged x) (:staged-val x) 0))
+(a/defn router-zero-handles [w :- World, x :- Nat] World (router-upd w x router-no-handles))
 (a/defn zero-handles [w :- World] World
+  (nat-fold router-zero-handles
   (nat-fold pub-zero-handles
     (nat-fold source-zero-handles
       (nat-fold task-zero-handles (nat-fold comp-zero-handles w (tbl-ids comp-id (:comps w))) (tbl-ids task-id (:tasks w)))
       (tbl-ids source-id (:sources w)))
-    (tbl-ids pub-id (:pubs w))))
+    (tbl-ids pub-id (:pubs w)))
+  (tbl-ids router-id (:routers w))))
 ;; T21: the host's roots go, the pending activation (root 5) with them; the own publications (root 6) stay until
 ;; each is resumed or abandoned (spec T21 revokes observe, pins and pending-activation only). Fork = snapshot:
 ;; the inherited rows' admission ends (base := 0), so ordinary Rule R applies to them from here on.
@@ -1608,8 +1630,10 @@
 (a/defn done-res-cancel [w :- World, rid :- Nat] World
   (match (run-find w rid) none w (some r) (if (run-done-normal r) (cancel-res w r) w)))
 (a/defn wind-start [w :- World] World (nat-fold done-res-cancel (zero-handles (revoke-roots w)) (tbl-ids run-id (:runs w))))
+;; §4.3: the close obligations the wind-down runs see the phase :release (`winding`): their pending replies
+;; get nothing
 (a/defn release-world-raw [w :- World] World
-  (run-cascade (wind-close w (wind-start w)) (cancel-jobs (tbl-ids run-id (:runs w)))))
+  (set-winding (run-cascade (wind-close w (wind-start (set-winding w true))) (cancel-jobs (tbl-ids run-id (:runs w)))) false))
 ;; C1 world completion (T21, Z#67), layer 1 part: the world's unretired runs (the engine's W-RUNS:
 ;; +1 at run creation, -1 at T13; every task and computation run, cleanup included) and the local
 ;; test; a world is complete once released, with no run left and every owned child world complete
@@ -1638,11 +1662,13 @@
 ;; projects an inherited row's count as 0; its admission is the cut, `held`); publications keep theirs.
 (a/defn cut-below [b :- Nat, x :- Nat] Bool (Nat.blt x b))
 (a/defn inherit-zero [w :- World] World
+  (nat-fold router-zero-handles
   (nat-fold source-zero-handles
     (nat-fold task-zero-handles
       (nat-fold comp-zero-handles w (tbl-filter (cut-below (:base w)) (tbl-ids comp-id (:comps w))))
       (tbl-filter (cut-below (:base w)) (tbl-ids task-id (:tasks w))))
-    (tbl-filter (cut-below (:base w)) (tbl-ids source-id (:sources w)))))
+    (tbl-filter (cut-below (:base w)) (tbl-ids source-id (:sources w))))
+  (tbl-filter (cut-below (:base w)) (tbl-ids router-id (:routers w)))))
 (a/defn inherit-raw [w :- World, z :- Nat] World (set-pending-act (set-pubs (inherit-zero w) (List.nil PubRow)) z))
 (a/defn t-inherit [w :- World, z :- Nat] Outcome
   (if (:released w) (refuse w) (accept (inherit-raw w z))))
@@ -1902,15 +1928,130 @@
                (some r1) (if (Bool.and (run-alive r1) (run-of-local (retire-pre w r) r1))
                              (complete-raw (retire-pre w r) r1 (task-final-res (retire-pre w r) (:of r1) (RunResult.mk res-err v)) false)
                              (t13-retire (retire-pre w r) rid)))))
+;; §4.3: the routers whose worker is fork-local (their registering scope is a retired run's) run their
+;; obligation once the runs are retired (the engine's T16 backstop as the scopes close): :cancelled, phase :live
+(a/defn local-worker [w :- World, x :- RouterRow] Bool
+  (Bool.and (Nat.beq (:state x) rs-running) (task-local-id w (:worker x))))
+(a/defn oblig-local [w :- World, x :- Nat] World
+  (match (router-find w x) none w (some rx) (if (local-worker w rx) (oblig-run w rx rs-cancelled cancelled-code) w)))
+(a/defn oblig-locals [w :- World] World (nat-fold oblig-local w (tbl-ids router-id (:routers w))))
 (a/defn t28-retire-local [w :- World, v :- Nat] Outcome
   (if (tbl-any (run-of-local w) (:runs w))
-      (accept (nat-fold (retire-one v) w (local-order w)))
+      (accept (oblig-locals (nat-fold (retire-one v) w (local-order w))))
       (refuse w)))
 
 ;; fork = snapshot: the host's handle items name own rows; a handle on a row inherited at the cut (id < base) is
 ;; refused (the runtime never emits one: an inherited row's count is frozen and projected as 0)
 (a/defn t-handle-drop [w :- World, x :- Nat] Outcome (if (inherited w x) (refuse w) (t19-handle-drop w x)))
 (a/defn t-handle-new-own [w :- World, x :- Nat] Outcome (if (inherited w x) (refuse w) (t-handle-new w x)))
+
+;; ===========================================================================
+;; §4.3 routers (PR 10(b)): pub, sub, serve, the staged outcome, the alias evidence
+;; ===========================================================================
+
+;; a router's stream (its control stream, a topic's): the stream next-id, owned by no scope and without a
+;; handle (R retains it), with its first tail (next-id + 1, root scope, handle 1)
+(a/defn router-stream-rows [w :- World] World (source-upd (stream-rows w 0 0) (:next-id w) source-no-handles))
+;; an unrealized push link of the root scope without a handle: R's T, a sealed sub's link
+(a/defn terminal-link [w :- World] World
+  (source-upd (bump (source-ins w (new-link (:next-id w) root-scope-id 0))) (:next-id w) source-no-handles))
+;; pub's creation: R = x = next-id (no row of the id space), its control stream x+1 with tail x+2, T = x+3,
+;; the worker task x+4 (no handle) with run x+5 and run scope x+6 (T4's rows, owned by `owner`); the obligation
+;; registered in `scope` (0 for a computation's); one `Router` allowance
+(a/defn router-new-row [x :- Nat, scope :- Nat] RouterRow
+  (RouterRow.mk x rs-running (+ x 1) (List.nil Nat) (List.nil Nat) (+ x 3) (+ x 4) scope 0 0 1))
+;; R's row goes in first: its streams are held (I1) from their insertion
+(a/defn router-rows [w :- World, owner :- Nat, scope :- Nat, loc :- Bool] World
+  (task-upd (spawn-rows (terminal-link (router-stream-rows (router-ins (bump w) (router-new-row (:next-id w) scope))))
+                        owner (List.nil Nat) loc)
+            (+ (:next-id w) 4) task-no-handles))
+;; in a run: owned per §5.2 (a computation run's worker is in its basis, never adopted; T11 cancels it);
+;; effect tick
+(a/defn router-scope [w :- World, r :- RunRow] Nat (if (in-comp w r) 0 (cur-scope w r)))
+(a/defn t-router-create [w :- World, st :- Nat, x :- Nat] Outcome
+  (match (tok-run w st)
+    none (refuse w)
+    (some r) (if (Nat.beq x (:next-id w))
+                 (accept (run-upd (record-basis (router-rows w (spawn-owner w r) (router-scope w r) (spawn-loc w (spawn-owner w r) false))
+                                                r (+ x 4))
+                                  (:id r) run-tick))
+                 (refuse w))))
+(a/defn t-router-create-top [w :- World, scope :- Nat, x :- Nat] Outcome
+  (if (Bool.and (Nat.beq x (:next-id w)) (scope-open-at w scope))
+      (accept (router-rows w scope scope (spawn-loc w scope false)))
+      (refuse w)))
+;; behind a seal: R = x terminal, failed v, its T = x+1 settled with v; no worker, no obligation
+(a/defn t-router-sealed [w :- World, x :- Nat, v :- Nat] Outcome
+  (if (Nat.beq x (:next-id w))
+      (accept (router-ins (end-link (terminal-link (bump w)) (+ x 1) true v)
+                          (RouterRow.mk x rs-failed 0 (List.nil Nat) (List.nil Nat) (+ x 1) 0 0 0 0 1)))
+      (refuse w)))
+;; sub: the reply d = next-id, a deferred of the root scope (the caller's handle)
+(a/defn reply-rows [w :- World] World (bump (source-ins w (new-source (:next-id w) root-scope-id sk-deferred 0))))
+(a/defn router-enqueue-row [d :- Nat, x :- RouterRow] RouterRow
+  (RouterRow.mk (:id x) (:state x) (:ctl x) (:streams x) (nat-app (:pending x) (List.cons Nat d (List.nil Nat))) (:t x)
+                (:worker x) (:scope x) (:staged x) (:staged-val x) (:handles x)))
+;; running: [topic d] = e is appended to the control stream (its new tail next-id), d joins the pending FIFO
+(a/defn sub-enqueue [w :- World, x :- RouterRow, d :- Nat, e :- Nat] Outcome
+  (match (source-find w (:ctl x))
+    none (refuse w)
+    (some c) (if (Bool.and (open-kind sk-stream c) (link-pending w (:tail c)))
+                 (accept (router-upd (append-raw (reply-rows w) (:ctl x) e (:tail c)) (:id x) (router-enqueue-row d)))
+                 (refuse w))))
+;; behind a seal: a fresh link L = next-id settled with the error v, then d (next-id + 1) gets L's alias a
+(a/defn sub-sealed [w :- World, v :- Nat, a :- Nat] World
+  (alias-count (settle-reply (reply-rows (end-link (terminal-link w) (:next-id w) true v)) (+ (:next-id w) 1) a) (:next-id w)))
+;; dec: 0 enqueue (v = the control element), 1 late (R terminal: d gets T's alias v), 2 sealed (v the error,
+;; a the alias), 3 refused (behind T21, or R gone)
+(a/defn router-sub-raw [w :- World, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat] Outcome
+  (match (router-find w x)
+    none (refuse w)
+    (some rx) (if (Nat.beq dec 2)
+                  (if (Nat.beq d (+ (:next-id w) 1)) (accept (sub-sealed w v a)) (refuse w))
+                  (if (Nat.beq d (:next-id w))
+                      (if (Nat.beq dec 0)
+                          (if (Nat.beq (:state rx) rs-running) (sub-enqueue w rx d v) (refuse w))
+                          (if (Nat.beq dec 1)
+                              (if (Nat.beq (:state rx) rs-running) (refuse w)
+                                  (accept (alias-count (settle-reply (reply-rows w) d v) (:t rx))))
+                              (refuse w)))
+                      (refuse w)))))
+(a/defn tick-if [o :- Outcome, rid :- Nat] Outcome
+  (if (:accepted o) (accept (run-upd (:world o) rid run-tick)) o))
+;; in a body (st /= 0): an effect (tick)
+(a/defn t-router-sub [w :- World, st :- Nat, x :- Nat, d :- Nat, dec :- Nat, v :- Nat, a :- Nat] Outcome
+  (if (Nat.beq st 0) (router-sub-raw w x d dec v a)
+      (match (tok-run w st) none (refuse w) (some r) (tick-if (router-sub-raw w x d dec v a) (:id r)))))
+;; serve: d is the head of the pending FIFO; s its topic's stream, fresh (next-id: made now, joins
+;; `streams`) or one of `streams`; d gets the position v
+(a/defn pending-head [x :- RouterRow] Nat (match (:pending x) nil 0 (cons h t) h))
+(a/defn router-served-row [s :- Nat, fresh :- Bool, x :- RouterRow] RouterRow
+  (RouterRow.mk (:id x) (:state x) (:ctl x)
+                (if fresh (nat-app (:streams x) (List.cons Nat s (List.nil Nat))) (:streams x))
+                (nat-tail (:pending x)) (:t x) (:worker x) (:scope x) (:staged x) (:staged-val x) (:handles x)))
+(a/defn t-router-serve [w :- World, x :- Nat, d :- Nat, s :- Nat, v :- Nat] Outcome
+  (match (router-find w x)
+    none (refuse w)
+    (some rx) (if (Bool.and (Nat.beq (:state rx) rs-running) (Bool.and (Nat.beq d (pending-head rx)) (Nat.blt 0 d)))
+                  (if (Nat.beq s (:next-id w))
+                      (accept (settle-reply (router-stream-rows (router-upd w x (router-served-row s true))) d v))
+                      (if (reach-mem s (:streams rx))
+                          (accept (router-upd (settle-reply w d v) x (router-served-row s false)))
+                          (refuse w)))
+                  (refuse w))))
+;; the worker's tagged catch: [:ended] (tag rs-ended, v 0) or [:failed v], read by its T12
+(a/defn router-stage-row [tag :- Nat, v :- Nat, x :- RouterRow] RouterRow
+  (RouterRow.mk (:id x) (:state x) (:ctl x) (:streams x) (:pending x) (:t x) (:worker x) (:scope x) tag v (:handles x)))
+(a/defn t-router-stage [w :- World, x :- Nat, tag :- Nat, v :- Nat] Outcome
+  (match (router-find w x)
+    none (refuse w)
+    (some rx) (if (Bool.and (Nat.beq (:state rx) rs-running) (Bool.or (Nat.beq tag rs-ended) (Nat.beq tag rs-failed)))
+                  (accept (router-upd w x (router-stage-row tag v)))
+                  (refuse w))))
+;; evidence (internal): the identities of the aliases router x's obligation delivers, FIFO order
+(a/defn ev-other [x :- Nat, e :- RouterEv] Bool (Bool.not (Nat.beq (:id e) x)))
+(a/defn t-router-ev [w :- World, x :- Nat, as :- (List Nat)] Outcome
+  (accept (set-ev w (List.cons RouterEv (RouterEv.mk x as) (tbl-filter (ev-other x) (:ev w))))))
 
 (a/defn transition [w :- World, it :- Item] Outcome
   (match it
@@ -1965,7 +2106,14 @@
     (retire-local v) (t28-retire-local w v)
     (reject st x) (t-reject w st x)
     (rerun c) (t27-rerun w c)
-    (inherit z) (t-inherit w z)))
+    (inherit z) (t-inherit w z)
+    (router-create st x) (if (create-in-scope-refused w st) (refuse w) (require-root-open w true (t-router-create w st x)))
+    (router-create-top sc x) (if (world-released w) (refuse w) (require-root-open w true (t-router-create-top w sc x)))
+    (router-sealed sc x v) (if (world-released w) (refuse w) (require-root-open w true (t-router-sealed w x v)))
+    (router-sub st x d dec v a) (if (world-released w) (refuse w) (require-root-open w true (t-router-sub w st x d dec v a)))
+    (router-serve x d s v) (if (world-released w) (refuse w) (require-root-open w true (t-router-serve w x d s v)))
+    (router-stage x tag v) (t-router-stage w x tag v)
+    (router-ev x as) (t-router-ev w x as)))
 
 ;; Z#56 (T21): a released world refuses the HOST's admissions (top-level creations, writes, observe,
 ;; pins, handles, host waits, source operations, cancel, close, detach), except while a run holds the
@@ -2025,7 +2173,14 @@
     (retire-local v) false
     (reject st x) false
     (rerun c) true
-    (inherit z) false))
+    (inherit z) false
+    (router-create st x) false
+    (router-create-top sc x) true
+    (router-sealed sc x v) true
+    (router-sub st x d dec v a) true
+    (router-serve x d s v) false
+    (router-stage x tag v) false
+    (router-ev x as) false))
 (a/defn slice-held [w :- World] Bool (tbl-any run-slice (:runs w)))
 (a/defn host-item-refused [w :- World, it :- Item] Bool
   (Bool.and (:released w) (Bool.and (host-item it) (Bool.not (slice-held w)))))

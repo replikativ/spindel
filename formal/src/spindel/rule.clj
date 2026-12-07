@@ -302,6 +302,55 @@
 (a/defn close-source [w :- World, x :- Nat] World (close-source-ended (end-stream w x) x))
 (a/defn close-scope-id [w :- World, x :- Nat] World (scope-upd w x scope-close))
 
+;; ---- §4.3 routers (PR 10(b)): the close obligation, once, inside the transition that triggers it:
+;; the state; the tagged internal close of the control stream, then of the topic streams in ascending
+;; id (`oblig-close`: the tail ends with the end, or with the error v; the tag is the obligation's,
+;; never read from v); T realized (the end, or the error v); outside T21's wind-down (`winding`, the
+;; phase :live) a fresh alias of T to each pending reply in FIFO order (`oblig-reply`: the aliases'
+;; identities are host data, the evidence `ev` names them per router, Item.router-ev; an own T counts
+;; each alias's handle); then R keeps only its state, T
+;; and its allowances. Triggers: the worker's T12 (its staged outcome), its cancel (T14, every
+;; cascade), T28 and T11's cut (spindel.engine). T16's backstop (§5 c) never acts here: a registered
+;; obligation's worker run is alive (the creation starts it, and every end of that run runs the
+;; obligation), so a closing scope's cancel reaches it first.
+(a/defn router-is-worker [k :- Nat, x :- RouterRow] Bool
+  (Bool.and (Nat.beq (:state x) rs-running) (Nat.beq (:worker x) k)))
+(a/defn router-of-worker [k :- Nat, xs :- (List RouterRow)] (Option RouterRow)
+  (match xs nil (Option.none RouterRow)
+         (cons h t) (if (router-is-worker k h) (Option.some RouterRow h) (router-of-worker k t))))
+(a/defn oblig-close [fl :- Bool, v :- Nat, w :- World, s :- Nat] World
+  (match (source-find w s)
+    none w
+    (some x) (if (:open x) (close-source (end-link w (:tail x) fl v) s) w)))
+(a/defn ev-of [x :- Nat, es :- (List RouterEv)] (List Nat)
+  (match es nil (List.nil Nat) (cons h t) (if (Nat.beq (:id h) x) (:aliases h) (ev-of x t))))
+(a/defn source-handle-inc [s :- SourceRow] SourceRow
+  (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) (+ (:handles s) 1) (:queue s)
+                (:rtask s) (:next s) (:tail s) (:fail s) (:max s)))
+;; a fresh alias of link t: an own row's starts a generation of its own (+1 handle); an inherited row's
+;; carries nothing
+(a/defn alias-count [w :- World, t :- Nat] World (if (inherited w t) w (source-upd w t source-handle-inc)))
+(a/defn reply-open [s :- SourceRow] Bool
+  (Bool.and (Nat.beq (:kind s) sk-deferred) (Bool.and (:open s) (Nat.beq (:version s) 0))))
+(a/defn settle-reply [w :- World, d :- Nat, v :- Nat] World
+  (if (opt-test reply-open (source-find w d)) (deliver-res w d v (RunResult.mk res-ok v)) w))
+(a/defn oblig-reply [t :- Nat, w :- World, d :- Nat, a :- Nat] World (alias-count (settle-reply w d a) t))
+(a/defn oblig-replies-of [t :- Nat, w :- World, ds :- (List Nat), as :- (List Nat)] World
+  (match ds nil w
+         (cons d dt) (match as nil (oblig-replies-of t (oblig-reply t w d 0) dt (List.nil Nat))
+                            (cons a at) (oblig-replies-of t (oblig-reply t w d a) dt at))))
+(a/defn router-done-row [tag :- Nat, x :- RouterRow] RouterRow
+  (RouterRow.mk (:id x) tag 0 (List.nil Nat) (List.nil Nat) (:t x) 0 0 0 0 (:handles x)))
+(a/defn oblig-tails [fl :- Bool, v :- Nat, w :- World, x :- RouterRow] World
+  (end-link (nat-fold (oblig-close fl v) (oblig-close fl v w (:ctl x)) (:streams x)) (:t x) fl v))
+(a/defn oblig-replies [w :- World, x :- RouterRow] World
+  (if (:winding w) w (oblig-replies-of (:t x) w (:pending x) (ev-of (:id x) (:ev w)))))
+(a/defn oblig-run [w :- World, x :- RouterRow, tag :- Nat, v :- Nat] World
+  (router-upd (oblig-replies (oblig-tails (Bool.not (Nat.beq tag rs-ended)) v w x) x) (:id x) (router-done-row tag)))
+;; the obligation of the router whose registered worker is task k, if any
+(a/defn oblig-worker [w :- World, k :- Nat, tag :- Nat, v :- Nat] World
+  (match (router-of-worker k (:routers w)) none w (some x) (oblig-run w x tag v)))
+
 ;; T16's local part on a subtree: every scope in it is closed, every source it owns is closed
 (a/defn close-local [w :- World, sub :- (List Nat)] World
   (nat-fold close-source (nat-fold close-scope-id w sub) (tbl-scan source-id (source-owned-in sub) (:sources w))))
@@ -367,7 +416,7 @@
   (nat-fold clear-rtask w (tbl-scan source-id (rtask-is k) (:sources w))))
 (a/defn debtor-side [w :- World, r :- RunRow] World
   (match (comp-find w (:of r))
-    none (clear-rtasks (fire-task-cancelled (task-upd w (:of r) task-cancel-result) (:of r)) (:of r))
+    none (clear-rtasks (fire-task-cancelled (task-upd (oblig-worker w (:of r) rs-cancelled cancelled-code) (:of r) task-cancel-result) (:of r)) (:of r))
     (some c) (if (Nat.beq (:epoch r) (:epoch c))
                  (invalidate-dependents (fire-waits-cancelled w (:of r)) (:of r))
                  w)))

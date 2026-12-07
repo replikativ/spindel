@@ -51,9 +51,11 @@
 (a/structure OW [] (srcs (List SourceRow)) (tsks (List TaskRow)) (cks (List CK1)))
 (a/defn ow [w :- World] OW (OW.mk (:sources w) (:tasks w) (ck1s (:comps w))))
 
-(a/defn src0-ok [s :- SourceRow] Bool (Bool.or (nzs s) (Bool.not (:open s))))
+;; a source without an owner scope is closed (detached), or is a running router's control or topic stream
+;; (§4.3: owned by its router, whose close obligation closes it)
+(a/defn src0-ok [w :- World, s :- SourceRow] Bool (Bool.or (nzs s) (Bool.or (Bool.not (:open s)) (router-holds w (:id s)))))
 (a/defn rscope-nz [r :- RunRow] Bool (Bool.not (Nat.beq (:scope r) 0)))
-(a/defn i1-detached-closed-rest [w :- World] Bool (Bool.and (tbl-all src0-ok (:sources w)) (tbl-all rscope-nz (:runs w))))
+(a/defn i1-detached-closed-rest [w :- World] Bool (Bool.and (tbl-all (src0-ok w) (:sources w)) (tbl-all rscope-nz (:runs w))))
 (a/defn i1-detached-closed [w :- World] Bool (Bool.and (well-formed w) (i1-detached-closed-rest w)))
 
 ;; ---- literal I1: the owners of tasks, computations and sources

@@ -201,7 +201,14 @@
     (retire-local v) false
     (reject st x) false
     (rerun c) true
-    (inherit z) false))
+    (inherit z) false
+    (router-create st x) false
+    (router-create-top sc x) false
+    (router-sealed sc x v) false
+    (router-sub st x d dec v a) false
+    (router-serve x d s v) false
+    (router-stage x tag v) false
+    (router-ev x as) false))
 (a/defn seal-shut [sealed :- Bool, w :- World, it :- Item] Bool
   (Bool.and sealed (Bool.and (seal-item it) (Bool.not (slice-held w)))))
 ;; the world after item `it` in a cell sealed or not: a refused item changes nothing

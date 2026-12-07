@@ -25,8 +25,12 @@
 (a/defn task-owner-ok [w :- World, t :- TaskRow] Bool
   (Bool.or (Nat.beq (:owner t) 0) (owner-exists w (:owner t))))
 (a/defn res-owner-ok [w :- World, z :- ResRow] Bool (run-has w (:owner z)))
+;; §4.3: a running router's control and topic streams are owned by no scope (its obligation closes them)
+(a/defn router-holds-row [s :- Nat, x :- RouterRow] Bool
+  (Bool.and (Nat.beq (:state x) rs-running) (Bool.or (Nat.beq (:ctl x) s) (reach-mem s (:streams x)))))
+(a/defn router-holds [w :- World, s :- Nat] Bool (tbl-any (router-holds-row s) (:routers w)))
 (a/defn source-owner-ok [w :- World, x :- SourceRow] Bool
-  (if (Nat.beq (:owner x) 0) (Bool.not (:open x)) (owner-exists w (:owner x))))
+  (if (Nat.beq (:owner x) 0) (Bool.or (Bool.not (:open x)) (router-holds w (:id x))) (owner-exists w (:owner x))))
 (a/defn comp-owner-ok [w :- World, c :- CompRow] Bool
   (Bool.or (Nat.beq (:owner c) 0) (owner-exists w (:owner c))))
 (a/defn run-entity-ok [w :- World, r :- RunRow] Bool
@@ -130,7 +134,8 @@
   (nat-app (:pins w)
   (nat-app (handled-ids w)
   (nat-app (nz (:pending-act w))
-           (cleanup-rows w)))))))))
+  (nat-app (router-roots w)
+           (cleanup-rows w))))))))))
 (a/defn obligations [w :- World] (List Nat)
   (nat-app (tbl-scan run-id run-fins-open (:runs w)) (ordinary-obligations w)))
 (a/defn obl-reach [w :- World] ReachResult
