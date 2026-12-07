@@ -46,3 +46,21 @@
       (is (bound? s) "a drain processes it")
       (core/release-world! w)
       (pump!))))
+
+(deftest a-held-gate-is-released-when-the-body-or-the-turn-throws
+  ;; every release mode lets go of the gate on a throw of the body, and :turn
+  ;; on a throw of its turn (`process-held!` releases in its finally)
+  (let [w (core/world {:inline? false :executor (reify java.util.concurrent.Executor (execute [_ _]))})
+        ^java.util.concurrent.locks.ReentrantLock lk (rw/g w rw/W-LOCK)
+        thrown #(try (%) :returned (catch clojure.lang.ExceptionInfo e (ex-message e)))]
+    (doseq [release [nil :turn :strand]]
+      (testing (str "the body throws, release " release)
+        (is (= "body" (thrown #(case release
+                                 nil (with-held-gate [w] (throw (ex-info "body" {})))
+                                 :turn (with-held-gate [w :turn] (throw (ex-info "body" {})))
+                                 :strand (with-held-gate [w :strand] (throw (ex-info "body" {})))))))
+        (is (not (.isLocked lk)))))
+    (testing "the turn throws"
+      (is (= "turn" (thrown #(with-redefs-fn {#'engine/run-turn! (fn [_] (throw (ex-info "turn" {})))}
+                               (fn [] (with-held-gate [w :turn] :body))))))
+      (is (not (.isLocked lk))))))
