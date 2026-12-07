@@ -3688,12 +3688,26 @@
         (world? x) :world
         :else (type x)))
 
-(defn- wrong-kind [op expected actual]
-  (invalid-ex op (str (name op) " expects " expected ", got " actual) {:expected expected :actual actual}))
+(defn- wrong-kind
+  ([op expected actual] (wrong-kind op expected actual nil))
+  ([op expected actual data]
+   (invalid-ex op (str (name op) " expects " expected ", got " actual)
+               (assoc data :expected expected :actual actual))))
+
+(defn- world-context
+  "Diagnostics of a refusal (spec §5.0, effective world): `:world`, the id
+   of the target world `w` (else of the bound `*world*`), and `:processing`,
+   the id of the world whose gate this thread holds, when that differs."
+  [w]
+  (let [w (cond (world? w) w (world? *world*) *world*)
+        pw (processing-world*)]
+    (cond-> {}
+      w (assoc :world (g w rw/ID))
+      (and pw (not (identical? pw w))) (assoc :processing (g pw rw/ID)))))
 
 (defn- require-world [op w]
   (prohibit-initializer-reentry!)
-  (when-not (world? w) (throw (wrong-kind op :world (input-kind w))))
+  (when-not (world? w) (throw (wrong-kind op :world (input-kind w) (world-context w))))
   w)
 
 (declare check-unreleased!)
@@ -4685,7 +4699,7 @@
                 (let [h (handle! w child)]
                   (commit! w [:create-comp (g r rw/ID) (g child rw/ID) [:identity-seq inputs] [:opaque body]])
                   h)))))))
-    (let [w (require-creation-world :spin *world*)
+    (let [w (require-creation-world :spin (current-world))
           h (top-handle w :computation)
           fr (host-frame)]               ; the caller's, before the item may move threads
       ;; C2: no new host work in a sealed world
@@ -4791,7 +4805,7 @@
                (commit! w (cond-> [:spawn (g r rw/ID) [:opaque body] (g k rw/ID) [:identity-seq inputs]]
                             local (conj true)))
                h)))))
-     (let [w (require-creation-world :task *world*)
+     (let [w (require-creation-world :task (current-world))
            local (fork-local-opt opts)
            h (top-handle w :task)
            fr (host-frame)]               ; the caller's, before the item may move threads
@@ -6444,12 +6458,9 @@
                            (source-item-value kind v) (g x rw/ID)]))))
     h))
 
-(defn- source-world []
-  (if (processing-run*) (processing-world*) *world*))
-
 (defn ^:no-doc signal
-  "T1 at top level: a signal in `w` (default `*world*`)."
-  ([v] (signal (source-world) v))
+  "T1 at top level: a signal in `w` (default `current-world`)."
+  ([v] (signal (current-world) v))
   ([w v] (create-source-top! w rw/SRC-SIGNAL v nil)))
 
 (defn- mailbox? [x] (== rw/SRC-MAILBOX (gl x rw/X-KIND)))
@@ -6518,8 +6529,8 @@
             (recur)))))))
 
 (defn ^:no-doc mailbox
-  "T1 at top level: a FIFO mailbox (§4.3)."
-  ([] (mailbox (source-world)))
+  "T1 at top level: a FIFO mailbox (§4.3) in `w` (default `current-world`)."
+  ([] (mailbox (current-world)))
   ([w] (create-source-top! w rw/SRC-MAILBOX (hs/deque)
                            #(s! % rw/X-WAITERS (hs/deque)))))
 
@@ -6550,8 +6561,8 @@
 (defn ^:no-doc semaphore
   "T1 at top level: a counting semaphore with `n` permits (§4.3), a
    positive integer the host counts exactly: at most Long/MAX_VALUE on the
-   JVM, Number.MAX_SAFE_INTEGER on CLJS."
-  ([n] (semaphore (source-world) n))
+   JVM, Number.MAX_SAFE_INTEGER on CLJS. In `w` (default `current-world`)."
+  ([n] (semaphore (current-world) n))
   ([w n]
    (when-not (and (integer? n) (pos? n)
                   (<= n #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))
@@ -6593,8 +6604,9 @@
     (host-call! w #(g (require-row-kind :permits (row-view-of w h)) rw/X-VALUE))))
 
 (defn ^:no-doc deferred
-  "T1 at top level: a deferred, delivered once (§4.3)."
-  ([] (deferred (source-world)))
+  "T1 at top level: a deferred, delivered once (§4.3), in `w` (default
+   `current-world`)."
+  ([] (deferred (current-world)))
   ([w] (create-source-top! w rw/SRC-DEFERRED nil nil)))
 
 (defn- deliver-item!
@@ -6761,7 +6773,7 @@
        (let [w (processing-world*) h (new-link! w [f init (thread-frame) id 0] nil)]
          (commit! w [:create-link (g r rw/ID) (handle-id h)])
          h))
-     (let [w (require-creation-world :aseq *world*)
+     (let [w (require-creation-world :aseq (current-world))
            h (top-handle w :link)
            fr (host-frame)]
        (gated w
@@ -6865,7 +6877,7 @@
                 (commit! w [:create-link (g r rw/ID) (handle-id h)])
                 (end-link! w (row-of h))
                 h)))))
-    (let [w (require-creation-world :aseq *world*)
+    (let [w (require-creation-world :aseq (current-world))
           h (top-handle w :link)]
       (gated w
              (if (host-released? w)
@@ -6881,9 +6893,11 @@
    retirement) or, created in a computation, when it leaves the
    computation's basis. Readers hold positions: `(position s)` is the
    current tail. `:id` names it for portable positions (C3); default its row
-   ID. Its first tail link is part of the creation item (ID = stream ID + 1)."
-  ([] (stream (source-world) nil))
-  ([w-or-opts] (if (and (map? w-or-opts) (not (record? w-or-opts))) (stream (source-world) w-or-opts) (stream w-or-opts nil)))
+   ID. Its first tail link is part of the creation item (ID = stream ID + 1).
+   In `w` (default `current-world`); the one-argument form takes a world or
+   the options."
+  ([] (stream (current-world) nil))
+  ([w-or-opts] (if (world? w-or-opts) (stream w-or-opts nil) (stream (current-world) w-or-opts)))
   ([w opts]
    (let [{:keys [id]} (options :stream #{:id} opts)
          id (explicit-stream-id :stream id)]
@@ -7428,7 +7442,8 @@
   (let [lk (g w rw/W-LOCK)]
     (cond
       (and (identical? w (processing-world*)) (hs/held? lk)) (census-under-gate w)
-      (holding-gate?) (throw (invalid-ex :host-call "census while processing another world (B7)" {:op :census}))
+      (holding-gate?) (throw (invalid-ex :host-call "census while processing another world (B7)"
+                                         (assoc (world-context w) :op :census)))
       :else (do (hs/lock! lk)
                 (try (census-under-gate w)
                      (finally (unlock-gate! w lk)))))))
@@ -7448,7 +7463,8 @@
   (cond
     (and (identical? w (processing-world*)) (hs/held? (g w rw/W-LOCK))) (f)
     (holding-gate?)
-    (throw (invalid-ex :host-call "host-call! while processing another world (B7): use send-world!"))
+    (throw (invalid-ex :host-call "host-call! while processing another world (B7): use send-world!"
+                       (world-context w)))
     :else
     ;; the reply is tagged (§2.4): a nil or false value or throw survives
     #?(:clj (let [p (promise)]
@@ -7845,13 +7861,19 @@
   [init & {:as opts}]
   (let [{:keys [meta]} (options :atom #{:meta} opts)]
     (require-body!)
-    (let [w (require-creation-world :atom (current-world))]
-      (host-call! w #(let [id (alloc-id! w)
-                           family (g w rw/W-FAMILY)
-                           a (RAtom. id family meta (lt/owner))]
-                       (s! w rw/W-ATOMS (assoc (g w rw/W-ATOMS) id [(hs/weak a) init]))
-                       (lt/clean-atom-on-collection! a family request-atom-sweep!)
-                       a)))))
+    (let [w (require-creation-world :atom (current-world))
+          id (alloc-id! w)
+          family (g w rw/W-FAMILY)
+          a (RAtom. id family meta (lt/owner))]
+      ;; a creation item, like a source's: never a synchronous call into `w`,
+      ;; so a callback under another world's gate can create here (spec §5.0,
+      ;; effective world). The item holds `a` until it has registered it.
+      ;; Admitted before T21 but processed after it, it stores nothing: the
+      ;; atom is one of a released world.
+      (host! w #(when-not (host-released? w)
+                  (s! w rw/W-ATOMS (assoc (g w rw/W-ATOMS) id [(hs/weak a) init]))))
+      (lt/clean-atom-on-collection! a family request-atom-sweep!)
+      a)))
 
 (defn ^:no-doc value-async
   "T22/H3: demands `h` through a host wait edge and calls `(cb v err?)` once
@@ -9962,8 +9984,8 @@
 
 (defn ^:no-doc close-world!
   "Request the physical close of an owned descendant. The observation origin
-   is explicit on the host, or selected by *world*. A slice acts in its world."
-  ([target] (close-world! (if (processing-run*) (processing-world*) *world*) target))
+   is explicit, or `current-world`. A slice acts in its world."
+  ([target] (close-world! (current-world) target))
   ([origin target]
    (require-world :close-world origin)
    (require-world :close-world target)
