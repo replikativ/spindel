@@ -529,6 +529,44 @@
                 (conj [:refused-start-ran n events])
                 (and (= [:ok 42] (res 0)) (not= 1 n)) (conj [:value-without-run n]))))})
 
+(defn- rejected?
+  "Whether `t` (or a cause of it) is an executor's refusal."
+  [t]
+  (some #(instance? java.util.concurrent.RejectedExecutionException %) (take-while some? (iterate ex-cause t))))
+
+(defn claim-race-scenario
+  "The once-only claim of `execute-or!` (§4.3, #455 r9): A's executor
+   queues a submission and then throws (:queue-then-throw), so the queued
+   copy of a resource's start and the submitter's refusal path both reach
+   the claim. t1 creates a task of A whose start (:offload or :await-op)
+   records itself and waits for go, then reads its value; t2 delivers go.
+   Exactly one side runs: the start (the value is 42, the function ran
+   once) or the refusal (the task fails with the executor's refusal, the
+   function never ran). Both outcomes are reached."
+  [kind]
+  {:mode :delay
+   :setup (fn [] {:a (world :queue-then-throw) :go (promise) :started (atom 0)})
+   :threads [(fn [{:keys [a go started]}]
+               (let [body (fn [] (swap! started inc) (deref go) 42)
+                     r (try [:value (engine/value
+                                     (core/with-world a
+                                       (core/task
+                                        (case kind
+                                          :offload (core/offload body)
+                                          :await-op (core/await-op (fn [resolve _] (resolve (body))))))))]
+                            (catch Throwable t (if (rejected? t) [:rejected] (throw t))))]
+                 (sched/event! [(first r)])
+                 r))
+             (fn [{:keys [go]}] (deliver go true) nil)]
+   :requires-counts #{[:event :value] [:event :rejected]}
+   :check (fn [{:keys [started]} res]
+            (let [n @started]
+              (cond-> []
+                (< 1 n) (conj [:function-runs n])
+                (and (= [:ok [:rejected]] (res 0)) (pos? n)) (conj [:rejected-after-run n])
+                (and (= [:ok [:value 42]] (res 0)) (not= 1 n)) (conj [:value-without-run n])
+                (not (#{[:ok [:rejected]] [:ok [:value 42]]} (res 0))) (conj [:value (res 0)]))))})
+
 (defn close-scenario
   "The close observer lane. A owns C; a task of C holds an offload whose
    function waits for go and ignores interrupts, so C's close is not
@@ -649,6 +687,8 @@
    :lanes (lanes-scenario nil)
    :lanes-1w (lanes-scenario 1)
    :release-queue-then-throw (assoc (release-scenario :queue-then-throw [:host :send]) :mode :delay)
+   :claim-race-offload (claim-race-scenario :offload)
+   :claim-race-await-op (claim-race-scenario :await-op)
    :offload (start-scenario nil :offload :go)
    :offload-1w (start-scenario 1 :offload :go)
    :offload-interrupt (start-scenario nil :offload :interrupt)
@@ -708,6 +748,8 @@
 (defclean :lanes)
 (defclean :lanes-1w)
 (defclean :release-queue-then-throw)
+(defclean :claim-race-offload)
+(defclean :claim-race-await-op)
 (defclean :offload)
 (defclean :offload-1w)
 (defclean :offload-interrupt)
@@ -1003,6 +1045,17 @@
       ;; joined (else :leaked-threads), its gates and mutexes released
       ;; (else :tainted)
       (is (= [:livelock] (mapv #(if (map? %) (:outcome %) (first %)) vs)) (pr-str (map show vs)))))
+  (testing "execute-or!'s refusal path without the claim (#455 before r9)"
+    (let [v (found-with {#'hs/execute-or!
+                         (fn [ex on-reject f]
+                           (let [claim (hs/flag false)
+                                 run (fn [] (when (hs/flag-cas! claim false true) (f)))]
+                             (try (.execute ^java.util.concurrent.Executor ex ^Runnable run)
+                                  (catch Throwable t (on-reject t))))
+                           nil)}
+                        (scenarios :claim-race-await-op))]
+      ;; both sides settle the op: the waiting value never returns
+      (is (= :deadlock (:outcome v)) (pr-str (show v)))))
   (testing "completion callbacks delivered before close observers"
     (let [v (found-with (let [publish0 @#'engine/publish-close-outcome!
                               notify-completion! @#'engine/notify-completion!]

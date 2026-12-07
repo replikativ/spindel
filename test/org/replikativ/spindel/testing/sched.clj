@@ -238,11 +238,18 @@
        (take 10)
        vec))
 
+(defn- mutexes
+  "A snapshot of `run`'s managed mutexes (its table is written under its
+   own monitor: threads of an abandoned run run unmanaged)."
+  [run]
+  (let [^java.util.IdentityHashMap mt (:mutexes run)]
+    (locking mt (vec (.values mt)))))
+
 (defn- holds-lock?
   "Whether this thread holds a gate or managed mutex of `run`."
   [run]
   (or (some #(.isHeldByCurrentThread ^ReentrantLock %) @(:gates run))
-      (some #(.isHeldByCurrentThread ^ReentrantLock %) (vals (:mutexes run)))))
+      (some #(.isHeldByCurrentThread ^ReentrantLock %) (mutexes run))))
 
 (def ^:private abort-grace
   ;; steps a thread holding a gate or mutex may still take once its run is
@@ -378,8 +385,9 @@
    yield points before acquire and release, so steps under it interleave and
    contention is managed."
   [run o site f]
-  (let [^ReentrantLock l (or (.get ^java.util.IdentityHashMap (:mutexes run) o)
-                             (let [l (ReentrantLock.)] (.put ^java.util.IdentityHashMap (:mutexes run) o l) l))
+  (let [^java.util.IdentityHashMap mt (:mutexes run)
+        ^ReentrantLock l (locking mt
+                           (or (.get mt o) (let [l (ReentrantLock.)] (.put mt o l) l)))
         [acq rel] site]
     ;; an abandoned run's thread acquires nothing more
     (when (aborted? run) (throw abort-error))
@@ -752,12 +760,15 @@
   "After `run`'s teardown: a thread still alive, or a gate or mutex still
    held, taints this JVM (the first such run is named)."
   [run label outcome]
-  (let [alive (vec (for [t @(:threads run) :when (.isAlive ^Thread (:thread t))] (:name t)))
-        held (count (filter #(.isLocked ^ReentrantLock %) (concat @(:gates run) (vals (:mutexes run)))))]
-    (when (or (seq alive) (pos? held))
-      (let [t {:scenario label :outcome outcome :alive alive :held held}]
-        (compare-and-set! tainted nil t)
-        [[:tainted t]]))))
+  (let [publish! (fn [t] (compare-and-set! tainted nil t) [[:tainted t]])
+        alive (vec (for [t @(:threads run) :when (.isAlive ^Thread (:thread t))] (:name t)))]
+    (if (seq alive)
+      ;; published at once, before anything a live thread may still write
+      (publish! {:scenario label :outcome outcome :alive alive})
+      ;; every thread has stopped: its locks no longer change
+      (let [held (count (filter #(.isLocked ^ReentrantLock %) (concat @(:gates run) (mutexes run))))]
+        (when (pos? held)
+          (publish! {:scenario label :outcome outcome :alive [] :held held}))))))
 
 (defn- run-once*
   [scenario choose {:keys [labels stall-ms max-steps label] :or {stall-ms 10000 max-steps 200000} :as opts}]
