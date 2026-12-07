@@ -1935,3 +1935,23 @@
     (is (= [14] (mapv :run (:cleanup w))) "92: K's run keeps its cleanup entry")
     (is (some #{18} (:rows (first (:cleanup w)))) "92: whose stored rows still name T")
     (is (nil? (s/task-find w 18)) "92: but T has no other reason and is collected")))
+
+;; §4.3 routers (PR 10(b), generator oracle/gen/samples-router.clj): `pub`/`sub` journals of four scenarios replay
+;; strictly: the creation, each sub's own decision, the serves and the staged outcome are model-checked items, and
+;; every executed close obligation's supply sits on the outermost item that contains its trigger (the worker's
+;; T12 at the source's end, T16 at a scope's close, T21's wind-down in phase :release; a fork's copy on its own items).
+(def ^:private router-samples (:samples (edn/read-string (slurp (str dir "log-sample-router.edn")))))
+
+(deftest router-samples-replay-strictly
+  (doseq [[nm {:keys [spec]}] router-samples]
+    ;; strict but for C0's link state, as the generated router pool (the router's streams are links)
+    (let [fam (o/replay-family spec :strict? true :deviations {:link-state true} :logged-only? true)]
+      (doseq [[k {:keys [res]}] fam]
+        (is (= [0 0] ((juxt :n-divergences :resyncs) res)) (str nm " " (name k) ": strict replay")))))
+  (let [items (fn [nm k] (map (comp first :item) (:log (get-in router-samples [nm :spec k]))))
+        supplied (fn [nm k] (keep (fn [e] (when (seq (:supply e)) (first (:item e)))) (:log (get-in router-samples [nm :spec k]))))]
+    (is (some #{:router-stage} (items :eof :root)) "eof: the worker stages :ended")
+    (is (= [:complete] (supplied :eof :root)) "eof: the worker's T12 carries the supply")
+    (is (= [:release-world] (supplied :release :root)) "release: the wind-down carries the supply")
+    (is (= [:close-scope] (supplied :scope :root)) "scope: T16 runs the obligation")
+    (is (some #{:router-sub} (items :fork :child)) "fork: the child subscribes to its own copy")))
