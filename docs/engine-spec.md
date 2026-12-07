@@ -903,7 +903,9 @@ it never consults the handle again and acquires no alias. The first
 failing check is the reason:
 1. world shut: `:released` (T21 landed while the item was queued) or
    `:sealed`, skipped in a run's own cleanup slice after T21 (Z#40) for
-   `write!`, `post!`, `deliver!`, `close!` and `release-permit!` only;
+   `write!` (including its interop and conditional forms `reset!`,
+   `swap!`, `compare-and-set!` and `swap-await!`'s write), `post!`,
+   `deliver!`, `close!` and `release-permit!` only;
 2. `:released-handle`: the handle was released;
 3. `:unbound`: the handle's creation was refused or has not committed in
    this world;
