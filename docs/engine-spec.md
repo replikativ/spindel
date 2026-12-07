@@ -524,11 +524,12 @@ these edges:
 
 | From (live) | To |
 |---|---|
-| scope `S` | its parent scope; the task runs it owns; the fork markers it owns |
+| scope `S` | its parent scope; the task runs it owns; the fork markers it owns; the routers whose close obligation it registers (`S.oblig`) |
 | run `R` (`act ≠ done`) | its run scope; its body entity; its activations; its resources; its `savepoint` edges |
 | activation `A` | its member edges |
 | computation `C`, not idle | `C.run` if it is current, or if `C` is `needs-run` and `C.run` is not done (the re-entry predecessor of T11); its `dep` edges; its `basis` (including candidates until release); its `adoption` basis; the debtors of its adoption baselines |
-| task `K` | its run |
+| task `K` | its run; its router, while `K` is the router's worker and the obligation is registered |
+| router `R` | its control stream, its topic streams and its pending replies, until its transition; its terminal link `T`, until `R` is removed |
 | edge `E` | its debtor |
 | publication `P` | its edge |
 
@@ -539,6 +540,16 @@ these edges:
   or a pin can keep that computation in `live(W)`. Its owner scope
   supplies no such retention. A pin alone schedules no rerun. A task is
   retained by its owner scope while it runs.
+- **Routers (§4.3).** `W.routers` (id → `R`) is a lookup index, not a
+  root. A router is kept by its registered obligation (its scope's
+  `oblig`, its worker) and by the `Router` values that hold an allowance
+  in its generation (§3.4, T19). A terminal `R` holds `T` without keeping
+  it alive on the host (a weak reference where the host has one); each
+  `Router` value holds `T` instead, so a payload of `T` that contains a
+  `Router` never keeps `R`'s allowance alive from the world. An admitted
+  `sub` keeps its `Router` reachable until its item has decided. At zero
+  with no obligation, Rule R removes `R`: it leaves `routers`, then drops
+  `R → T`.
 - **Creations.** A run keeps no extra reason for what it created.
   Running tasks are kept by their owner scope, and demanded computations
   by their edges. The body's reference to a creation is a handle, so a
@@ -788,6 +799,92 @@ They are never dependencies. All operations are atomic commits (D0).
 | semaphore | `semaphore(n)` starts with `n` permits and has maximum `n`. A successful `acquire(X)` consumes a permit and delivers `:acquired`. `release(X)` at maximum is refused. Otherwise it serves the first armed waiter or increments the permit count; cancelling a waiter removes it; on a closed semaphore without permits `acquire` fails at once with `err ::closed` |
 | link | A once-cell of an async sequence (C0), owned by the root scope. Final once realized: with `[v next]` (`next` the next link's handle), `end` (nil) or a memoized error. Awaited like a deferred, never tracked. Created by `create-link` (a pull head: `[:create-link R L]` in a run, `[:create-link-top root L]` on the host; in a computation run a creation in its basis, adopted on re-entry with equal captures and initial state, the item then naming the adopted link). A pull link carries a realizer `[f s]`: demand on it while unrealized and without a realizer (T6, T22) creates and starts its realizer task in the root scope in one item `[:link-demand L K]`; at most one unfinished realizer per link. The realizer's completion (its T12 item) is followed by one item `[:link-realize L tag v N]`: `tag 1` creates the next pull link `N` with `[f s']` and realizes `L` with `[v N]`, `tag 0` realizes the end, `tag 2` memoizes the error `v` (`N = 0` for both). **Bounded retry (B3, 0.2):** once per link and world, a realizer that ends with the very `::forked` instance its own world injected into its run at that world's first turn (§8.1 dormant activation, recorded on the world's image of the run) realizes nothing: the link stays unrealized, the retry is marked with the world's id on that world's copy of the link, and, if `L` is demanded, a new `link-demand` follows in the same item, else at the next demand. The decision is taken at the realizer's T12 from the completing run before it retires, on the error path only. Every other error, including a `::forked` that was wrapped, forged, fork-local, inherited from another world's injection, or that of a fresh attempt, and a second injected one in the same world, is memoized with `tag 2`. A cancelled realizer (T21) realizes nothing (no item). A link that nothing reaches any more (no handle, no edge) is not realized. A push link has no realizer and is realized by its stream. **The end of `nil` (Q7):** coercing `nil` creates a fresh link of the current world realized as the end in its creation operation: `[:create-link R L]` (or `[:create-link-top root L]`) followed by `[:link-realize L 0 nil 0]`; no realizer ever starts (no T12). |
 | stream | A producer whose state is its tail link, owned per §5.2; its creation item also creates the first tail (ID = the stream's + 1). `append(X, v)` is one item `[:append X v T]`: it creates the new tail `T` and realizes the old one with `[v T]`; on a closed stream, or once the root scope is closed (a released world's cleanup finalizers), it is refused; no root-owned link is created after release. `close(X)` / `close(X, err)` is one item `[:close X tag v]` (tag 0 end, 2 error: any non-nil `err`, `false` included) that realizes the tail and closes `X`; on a closed stream it is refused. T16 (the owner's scope closes, Z#18) and, for a stream in a computation's basis, the computation's demotion (§3.3) realize the tail as `end` and close `X` inside that item. Not awaitable: readers hold positions (links). |
+| router | `pub`'s row (§4.3 Routers): a control stream, topic streams made on demand, a FIFO of pending replies, a terminal push link `T`, and a worker task that owns the close obligation. Not awaitable and has no handle: the host holds `Router` values. `sub` returns a reply, a deferred only the router settles |
+
+#### Routers (`pub`, `sub`)
+
+`pub(src, topic-fn, {:multi?})` is an ordinary creation (H1; Rule 1 of
+§5.0). `src` is `nil` (an empty source, which ends at once) or a position:
+a handle operand checked, waited for and kind-checked after binding
+(§5.0), anything else `::invalid :pub` at the call, as a `topic-fn` that
+is not a function. In a body it runs inline in the slice's item; on the
+host it is one item of the effective world `H` (its home), its seal
+checked at the call (`::sealed`). Its value is an opaque `Router`: the
+family, `H`'s clearable anchor, `H`'s ID and a cell `[state id carrier
+t]`, `:pending` until the creation item moves it once, to `:published`
+(R's ID, an allowance in R's generation, and R's `T`) or `:refused`.
+
+- **Creation item** `[:router-create run R ctl T K S :running]`: the
+  router row `R`; its control stream `ctl` and its topic streams, owned
+  by `R` (in no scope's sources: no scope close ends them; §5.2); its
+  terminal push link `T`, a root-scope link without a handle; its worker
+  task `K`, whose private cursor is `ctl`'s head. `K` is owned by the
+  current scope `S` (a task run, or the root scope on the host), with the
+  obligation registered on `K` and in `S.oblig`; in a computation run by
+  the computation (its basis, no scope entry): the worker is bound to that
+  run, never adopted, and T11's cut cancels it (`:cancelled`), whether its
+  creation lies in the suffix or in the retained prefix; every run makes
+  its own router. Queued behind T21 the item is refused
+  (`[:router-create 0 0 0 0 0 S :running]`, the `Router` `:refused`);
+  behind a seal `R` is created terminal, `[:failed ::sealed]`, `T` settled
+  with tag 2, no worker and no obligation (`[:router-create 0 R 0 T 0 S
+  [:sealed o]]`).
+- **`sub(Router, topic)`**, a constructing composite on its `Router`
+  (§5.0): the lexical finalizer domain (B8), then a `Router`
+  (`::invalid :sub`); its family against the effective world `E`
+  (`:lineage`); a `:refused` one `::released`; pending: `:unbound` in a
+  body, `E ≠ H` `:lineage`, a gate B7, a free caller waits (JVM; CLJS
+  `::released` for a released `H`, else `:not-synchronous`); published:
+  `R` must be inherited by `E` (`:lineage`). Then `E` admits it
+  (`::released`, `::sealed`). The reply is a deferred of `E`, returned at
+  once, a **read capability**: `deliver!` on it is refused `::invalid
+  :reply` at the call (also while its item is queued), and an item that
+  meets one refuses `:kind`; only the router settles it. The item
+  `[:router-sub R d decision]` decides on its own: `R` running,
+  `[:enqueue e]` appends `e = [topic d]` to `ctl` and `d` to the pending
+  FIFO; `R` terminal, `[:late a]` delivers a fresh alias `a` of `T`; behind
+  a seal, `[:sealed L o]` binds the reply to a fresh link `L` settled
+  `::sealed`; behind T21, or with `R` gone from `E.routers`, `[:router-sub
+  R 0 :refused]` refuses the reply. An admitted `sub` keeps its `Router`
+  reachable until the item has decided.
+- **Serving.** The worker reads `ctl` and the source in one `await-any`.
+  A control element `[topic d]` is served FIFO (`d` must be the pending
+  head) in one item `[:router-serve R d s p fresh?]`: the topic's stream
+  `s` (made on its first `sub`, `fresh?`), a fresh position `p` at its
+  tail delivered to `d`. The topic's key methods (user code) run before
+  anything is made or written; a `sub` they made on the same router (the
+  gate's own thread) is detected at the commit and fails the serve
+  `::invalid :reentrant-sub`, which fails the router. A source element
+  `v` is routed to the existing streams of `(topic-fn v)` (with
+  `:multi?`, each topic of the returned collection), one `[:append]` each,
+  so a routing that fails part-way keeps what it routed.
+- **Outcome.** The worker's tagged catch stages `[:ended]` at the
+  source's end and `[:failed o]` on a source error or a `topic-fn` throw
+  (a `nil` or `false` throw included), read by its T12.
+- **The close obligation**, once per world copy, inside the transition
+  that triggers it (no item of its own): (a) the worker's T12; (b) its
+  T14 (`:cancelled`, also T11's cut and the cancellation of a kept owner
+  by T21); (c) T16 of its scope, after the scope's tasks were cancelled,
+  for an id still in `oblig` (ascending ID). In order: the state; the
+  **tagged internal close** of `ctl`, then of the topic streams in
+  ascending ID (`[0 nil]` or `[2 o]`; the tag is never inferred from `o`,
+  so a CLJS `nil` throw stays a failure, unlike the public `close!`,
+  which reads `nil` as the end); `T` realized with tag 0 or 2; in phase
+  `:live`, a fresh alias of `T` to each pending reply, in FIFO order, and
+  nothing in phase `:release` (T21's wind-down); the unregistration
+  (`oblig`, the worker); then `R` keeps only its state and `T`. An unborn
+  instance's discard executes no obligation (E4). Verify journals record
+  each executed obligation as **supply** on the outermost item that
+  contains its trigger (`{R {:tag :outcome :aliases}}`): T28's
+  `[:retire-local]` and T21's `[:release-world]` carry those they run.
+- **Lifetime.** A `Router` has no `release!`; dropping the last one ends
+  `R`'s generation (T19, a collection action queued in `H`). A late `sub`
+  on a held terminal `Router` is served through `W.routers` with an alias
+  of `T`, which outlives `R`. A fork copies `routers` by value and each
+  world resolves its own copy of `R` (its own worker, streams and
+  pending replies); a live descendant of a released `H` keeps serving its
+  copy. T21 revokes the world's count on the generation, and the world's
+  finish clears its `routers`.
 
 **Operation by kind.** Awaiting a signal or cell
 reads its current value in T6. A computation records a dependency. A task
@@ -1288,11 +1385,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   by `world?`), `spin`, `task`, the host path of `aseq` and of `(sequence
   nil)`, `atom`, `pub`, and the origin of `close-world!`. A creation is an
   item of the selected world (H1), never a synchronous call into it, so a
-  callback under one world's gate can create in another. One exception
-  remains: `pub` reads its control stream's position synchronously (the
-  stream is made in `pub`'s own world, whichever thread runs its item), so
-  under a bound world other than the processed one it is refused (B7)
-  until the router redesign. The refusal of a missing or wrong world and
+  callback under one world's gate can create in another; `pub` included
+  (its `Router` is pending until its item runs, §4.3). The refusal of a missing or wrong world and
   the B7 refusal of a synchronous call name the target (else the bound)
   world's id as `:world` and, when it differs, the processed world's id as
   `:processing`.
@@ -1616,12 +1710,12 @@ Transitions are built from a small set of primitive table edits (§11).
 | T8 | `observe(host, d, cb)` / `unobserve` | Adds or removes an `observe` edge with `seen = none`; validates `d` if it is idle. **Initial delivery:** when `d` can be read at once, its current `(value, version)` is delivered in the same commit: a signal or cell; a deferred or link once delivered or closed (closed without a value: `err ::closed`, Z#53); a completed task; a `live` computation. Otherwise `d` is demanded (T5, or T11) and the first delivery happens when it settles changed (an open deferred or link: at its delivery). A stream is not observed: the callback gets `err` (C0). **Consuming sources** (mailbox, semaphore, Z#54) have no observer contract: observing one is not refused, the engine delivers its raw state once at registration (the queue, the permit count) and none on a post, take, acquire or release, and an observer must not rely on either. |
 | T9 | `fire(E, result)` | Requires `E` to be `armed`; then `E` becomes `fired`. **`wait` edge:** coherent result delivery from a computation requires that computation to be `live`. Fill the activation's slot at the index recorded with the member; a member listed at several indices fills all of them. **`dep` edge** of `C`: if `E` is a member of an activation of `C`'s current run, fill the slot (delivery) and re-arm `E` per §4.2. Otherwise this is an invalidation (§4.5.3), and `E` stays `fired` as a re-entry point. **`savepoint` edge:** fill its activation's slot, resume the run once if it is still parked on that activation (Z#50; otherwise the fire is refused), and remove the edge; the publication keeps only its basis. **`observe` edge:** per §4.2; it stays `armed`. **Slots:** a filled activation resumes per T6, only if its run is parked on it. If its run is stale, the slot is not filled (§4.5.4). |
 | T10 | `finalize(d)` | Unfilled members of an activation on `d` are filled with `d`'s final result first; a closed source without a value (a mailbox, a semaphore, an undelivered deferred) gives `err ::closed`. Then removes armed `dep` edges on `d`, and cascades: a creditor that becomes final is finalized in turn. A member edge is removed when its slot fills. |
-| T11 | `dispatch(C)` | **Requires:** `C` is eligible and `needs-run`. **Predecessor:** the stale run (if any) is cancelled with `cancel(R, replace)` (T14). It unwinds its own finalizers, and its resources join through `cleanup` and T13. Nothing transfers: by the re-entrancy rule (§2), no finalizer (open region or running clause, Z#81) or resource predates `E.at`. **Expiry and selection:** unlink the predecessor's unrevisited prefix edges, then release its unrevisited prefix creations, cancelling each still-running released task. Process the resulting firings. Among surviving fired dep edges select `E` with least `at`, breaking ties by least edge id. An edge fired by expiry is an ordinary candidate for `E`. A forced restart (T3), or expiry leaving no fired edge, enters the body with an empty prefix. Fix the replacement's epoch to `C.epoch` now, before the suffix cut. **Suffix:** among the remaining edges remove those with `at > E.at` and same-site siblings with id greater than `E.id`, their baselines move to `C.adoption.baselines` (§4.4), and the predecessor's creations with `at > E.at` become `C.adoption.basis` (only the latest is kept). **New run:** fresh stamp and the epoch fixed at selection. If there is no entry continuation, it starts from the body; kept creations remain in `basis` and surviving prefix dep edges keep their baselines. They are candidates for this execution. A successful re-creation of the same identity (§5.2, including positional adoption and T3 replacement in place) revisits the creation. Wiring a dep member in T6 or reading it in T7 revisits the edge at the same effect index on the same debtor, even if a different site diverged. A refused operation revisits nothing. A revisited edge keeps its effect index. Ordering edges by effect index preserves reads captured by a resumed continuation even when a reshaped body allocated an earlier read later. An adopted creation takes its new run’s creation index. On body restart a surviving `E` keeps its old baseline until ordinary T6/T7 delivery. On continuation entry the new run resumes `E.cont` with `E`'s delivery: a track interval (§4.4) or the debtor's result. **Edge:** a surviving `E` is re-armed (with its new baseline on continuation entry), or removed if its debtor is final (§4.2). At the cut every fired edge is consumed or removed. A subsequent invalidation caused by the cut, including cancellation during Rule R, advances C.epoch beyond the installed epoch. It cannot be absorbed: the run is stale, its completion cannot publish (T12), and C needs another run. T11 selects again once C is demanded and eligible. This covers completed and parked predecessors alike. |
-| T12 | `complete(R, result)` | **Requires:** a valid token (§2); `result` is `ok v` or `err e`, after all lexical finalizer boundaries have exited (T26, Z#66). `R.act := done`. **Computation, current run:** `result`, `version` and `done-epoch := R.epoch` are set; before settling, release creations left in the adoption basis and any unrevisited prefix creations, cancelling their still-running tasks (§5.2). Unlink every unrevisited candidate dep edge. Completion and replacement both end this one-run retention period. Armed resources are cancelled. Settling follows §4.5.2. **Computation, stale run:** the ordinary result is discarded and the replacement’s basis and edges are untouched; T26 collects cancellation cleanup failures for the ordered close report from the close request onward and logs earlier failures as structured world events. **Task:** children that were not awaited and not detached are cancelled (Q10); armed resources are cancelled; the result fires the task's `wait` creditors. **Then:** if `R` is not retirable, `cleanup[R]` is created (§3.2), then T13, then T10 if the result is final. |
+| T11 | `dispatch(C)` | **Requires:** `C` is eligible and `needs-run`. **Predecessor:** the stale run (if any) is cancelled with `cancel(R, replace)` (T14). It unwinds its own finalizers, and its resources join through `cleanup` and T13. Nothing transfers: by the re-entrancy rule (§2), no finalizer (open region or running clause, Z#81) or resource predates `E.at`. **Expiry and selection:** unlink the predecessor's unrevisited prefix edges, then release its unrevisited prefix creations, cancelling each still-running released task. Process the resulting firings. Among surviving fired dep edges select `E` with least `at`, breaking ties by least edge id. An edge fired by expiry is an ordinary candidate for `E`. A forced restart (T3), or expiry leaving no fired edge, enters the body with an empty prefix. Fix the replacement's epoch to `C.epoch` now, before the suffix cut. **Routers:** the workers of the routers `C`'s runs made whose obligation is registered are cancelled (T14), in basis order, suffix and retained prefix alike: no run adopts a router (§4.3). **Suffix:** among the remaining edges remove those with `at > E.at` and same-site siblings with id greater than `E.id`, their baselines move to `C.adoption.baselines` (§4.4), and the predecessor's creations with `at > E.at` become `C.adoption.basis` (only the latest is kept). **New run:** fresh stamp and the epoch fixed at selection. If there is no entry continuation, it starts from the body; kept creations remain in `basis` and surviving prefix dep edges keep their baselines. They are candidates for this execution. A successful re-creation of the same identity (§5.2, including positional adoption and T3 replacement in place) revisits the creation. Wiring a dep member in T6 or reading it in T7 revisits the edge at the same effect index on the same debtor, even if a different site diverged. A refused operation revisits nothing. A revisited edge keeps its effect index. Ordering edges by effect index preserves reads captured by a resumed continuation even when a reshaped body allocated an earlier read later. An adopted creation takes its new run’s creation index. On body restart a surviving `E` keeps its old baseline until ordinary T6/T7 delivery. On continuation entry the new run resumes `E.cont` with `E`'s delivery: a track interval (§4.4) or the debtor's result. **Edge:** a surviving `E` is re-armed (with its new baseline on continuation entry), or removed if its debtor is final (§4.2). At the cut every fired edge is consumed or removed. A subsequent invalidation caused by the cut, including cancellation during Rule R, advances C.epoch beyond the installed epoch. It cannot be absorbed: the run is stale, its completion cannot publish (T12), and C needs another run. T11 selects again once C is demanded and eligible. This covers completed and parked predecessors alike. |
+| T12 | `complete(R, result)` | **Requires:** a valid token (§2); `result` is `ok v` or `err e`, after all lexical finalizer boundaries have exited (T26, Z#66). `R.act := done`. **Computation, current run:** `result`, `version` and `done-epoch := R.epoch` are set; before settling, release creations left in the adoption basis and any unrevisited prefix creations, cancelling their still-running tasks (§5.2). Unlink every unrevisited candidate dep edge. Completion and replacement both end this one-run retention period. Armed resources are cancelled. Settling follows §4.5.2. **Computation, stale run:** the ordinary result is discarded and the replacement’s basis and edges are untouched; T26 collects cancellation cleanup failures for the ordered close report from the close request onward and logs earlier failures as structured world events. **Task:** children that were not awaited and not detached are cancelled (Q10); armed resources are cancelled; a router's worker runs its close obligation with its staged outcome (§4.3, trigger a); the result fires the task's `wait` creditors. **Then:** if `R` is not retirable, `cleanup[R]` is created (§3.2), then T13, then T10 if the result is final. |
 | T13 | `retire?(R)` | `R` is retired iff `act = done ∧ ¬slice ∧ finalizers = [] ∧ finalizer = none ∧ cleanup-wait = none ∧ resources = ∅`. **Retiring, in order:** (1) if `R` is the entity's run (`C.run` or `K.run`), it is set to none; (2) T16 closes `R.scope`: runs owned by the subtree that are not done are cancelled (normally none, because T12/T14 already cancelled them), open explicit scopes in the subtree are closed, and sources owned by the subtree are closed; (3) the run row and `cleanup[R]` are removed; (4) `R.scope` is removed if its subtree is empty, otherwise it stays closed until its last child row is removed. Children still unwinding keep the closed scope as their owner. Retirement happens inside the transition, before Rule R; Rule R's normalization retires further runs with the same steps. It is called by every path that can make the predicate true: slice exit, finalizer exit, cleanup completion, resource join and completion. Cancellation cleanup failures after the close request enter the world report before run deletion; earlier cancellation cleanup failures emit a structured world event; neither physical resource acknowledgement alone nor a queued cleanup completion implies finalizer exit. |
-| T14 | `cancel(R)`, `cancel(R, replace)` | `act := done`, `mode := unwinding`. **Removed:** `R`'s activations, their `wait` members, and its `savepoint` edges. **Resources:** told to cancel (phase `cancelling`). **Children (C1):** the runs of the tasks in `R.scope`'s subtree, explicit child scopes included, are cancelled, and the worlds the subtree's scopes own are released (their completion obligations stay); Q10 at a task run's completion does the same. Sources still close and scopes are still removed at retirement. **Cleanup:** `cleanup[R]` is created. **Finalizers:** if a boundary is executing or waiting, preserve it and its waiter, including queued completion; record cancellation for outer unwinding and schedule no duplicate entry. Otherwise schedule the head finalizer as a cleanup slice (B3, B8). Cleanup resumption continues the current finalizer once, then unwinds outer regions; no ordinary body suffix or successful result may run. Repeated cancellation does not inject another error into a cleanup wait. **Replacement:** On a task run `cancel(R, replace)` has ordinary cancellation semantics. On a computation it affects only the run itself: its activations, resources, children and finalizers. It has **no debtor-side effect**: the computation's creditors keep waiting for the replacement's coherent result. **Debtor side, for an ordinary cancel only:** `wait` creditors of the cancelled entity receive the cancellation notification `err ::cancelled` immediately, independently of retirement and of whether the debtor has a coherent result; later cleanup cannot amend that result; for a computation, cancelling its **current** run is an invalidation of its dependents (§4.5.3). Cancelling a stale run invalidates nothing, because the epoch step already did. Then T13. |
+| T14 | `cancel(R)`, `cancel(R, replace)` | `act := done`, `mode := unwinding`. **Removed:** `R`'s activations, their `wait` members, and its `savepoint` edges. **Resources:** told to cancel (phase `cancelling`). **Children (C1):** the runs of the tasks in `R.scope`'s subtree, explicit child scopes included, are cancelled, and the worlds the subtree's scopes own are released (their completion obligations stay); Q10 at a task run's completion does the same. Sources still close and scopes are still removed at retirement. **Cleanup:** `cleanup[R]` is created. **Finalizers:** if a boundary is executing or waiting, preserve it and its waiter, including queued completion; record cancellation for outer unwinding and schedule no duplicate entry. Otherwise schedule the head finalizer as a cleanup slice (B3, B8). Cleanup resumption continues the current finalizer once, then unwinds outer regions; no ordinary body suffix or successful result may run. Repeated cancellation does not inject another error into a cleanup wait. **Replacement:** On a task run `cancel(R, replace)` has ordinary cancellation semantics. On a computation it affects only the run itself: its activations, resources, children and finalizers. It has **no debtor-side effect**: the computation's creditors keep waiting for the replacement's coherent result. **Router:** a cancelled worker runs its router's close obligation, `:cancelled` (§4.3, trigger b), before its task fails. **Debtor side, for an ordinary cancel only:** `wait` creditors of the cancelled entity receive the cancellation notification `err ::cancelled` immediately, independently of retirement and of whether the debtor has a coherent result; later cleanup cannot amend that result; for a computation, cancelling its **current** run is an invalidation of its dependents (§4.5.3). Cancelling a stale run invalidates nothing, because the epoch step already did. Then T13. |
 | T15 | `resource-ack(Z)` | **Requires:** no edge has `Z` as debtor. Its wait edge is consumed when `Z` fires, or removed with its activation on cancel. Removes `Z` from its run's resources and from `res`, then T13 within the same item. The host "offload returned" item is a fire (refused while `cancelling`) followed by an acknowledgement. |
-| T16 | `open-scope` / `close-scope(S)` | **Close** cancels all work owned by `S` and its subtree, and closes the explicit child scopes in that subtree. It closes every source they own; such sources are detached by Rule R step 3 if their owner is removed. A closed source is final and read-only, and survives only through its own reasons. Closing wakes the waiters of a source without a value with `err ::closed`. A scope row is removed once its subtree has no rows other than closed scopes. |
+| T16 | `open-scope` / `close-scope(S)` | **Close** cancels all work owned by `S` and its subtree, and closes the explicit child scopes in that subtree. A router obligation still in `S.oblig` after its tasks were cancelled runs then, `:cancelled`, in ascending router ID (§4.3, trigger c); `S` is not removed while `oblig` is non-empty. It closes every source they own; such sources are detached by Rule R step 3 if their owner is removed. A closed source is final and read-only, and survives only through its own reasons. Closing wakes the waiters of a source without a value with `err ::closed`. A scope row is removed once its subtree has no rows other than closed scopes. |
 | T17 | `arm(R, Z)` | Adds an outstanding resource owned by `R`, with `at = R.effect-index`. A resource effect (`offload`, `sleep`) is one body effect: T17 and T6 on `Z` in one commit, allocating `Z`, its activation and its `wait` edge in that order; `effect-index` advances once. |
 | T18 | `resource-fire(Z, v)` | **Requires:** `Z` is `armed`. `armed` becomes `fired`, exactly once, and every armed `wait` edge with debtor `Z` fires (T9). `Z` remains outstanding until its acknowledgement (T15). |
 | T19 | `handle-drop(H)` | Ends the live generation of `H`'s own row in `H`'s world (`handles -= 1`; Rule R applies §3.4). It is no item for an inherited row or an ended generation. A publication handle reaching 0 abandons it (S7). `release!` also marks the handle object released: later operations through it fail `::released`, in every world, while other aliases work on. |
@@ -1629,7 +1723,7 @@ Transitions are built from a small set of primitive table edits (§11).
 | T21 | `release-world` | At target ingress revoke admissions and begin [world release](#world-release-t21). Terminal close waits for run retirement and owned-child acknowledgements. |
 | T22 | `host-await(d)` / `host-unawait(E)` | **Await:** requires a public awaitable handle. A private resource keeps its T17 activation waiter and cannot acquire a host wait. Adds a `wait` edge with creditor host on `d` (demanding it, T5/T11), and validates `d` if it is idle. A root while it exists. **Fire:** when `d` settles or becomes final, the edge is consumed and the host promise receives the result. **Unawait:** a host that stops waiting removes the edge. |
 | T27 | `rerun(C)` (host) | A write to `C`'s rerun source (§4.1). **`C` idle:** its validity becomes invalid, so the next demand replaces it: T11 if `C` has started, otherwise T5 (a computation never demanded has no run to replace). **Otherwise:** the epoch step of §4.5 step 3, `restart := true` (the next run starts from the body, not at a fired edge), `C`'s creditors are marked, and `C` is scheduled if demanded. |
-| T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item. For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:fork-local? true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion and W1 are re-checked. `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
+| T28 | `retire-local` (internal, Z#77) | **Requires:** `W.retire ≠ ⊥` (§8.1 F6), and it is the world's first item; in an unborn instance, the first step of its activation (S4), never of its discard (E4). For each `R ∈ W.retire` (resolved in `W`): `R`'s activation (with its `wait` members), resources (with their dormant, discharge and outstanding entries), finalizers, boundary, cleanup entries and queue entries are removed without fire, acknowledgement, slice or callback. A task `K` of such a run without a result gets `err ::forked` (`:fork-local? true`) and is finalized (T10; host waits without callback, Z#45). Then each `R` retires (T13): its run scope closes without cancellation (owned sources closed, Z#18; owned computations `owner := ⊥`, Z#23), the scopes go bottom-up, Z#18 is re-checked at each unmarked owner scope, and task completion and W1 are re-checked. A router whose worker is retired runs its close obligation, `:cancelled`, in phase `:live` (its supply is on `[:retire-local]`). `W.retire := ⊥`. After T28, the selected run IDs occur in neither `runs` nor `cleanup`, and every surviving fork-local task has a result. Cleanup for an unselected run may remain until its ordinary acknowledgement. |
 | T29 | `reject(R, X)` | **Requires:** a valid token of a computation run of `C` (§2), `C` not idle, `X` in `C.basis`. A creation of `R` rejected `X` (captures, path, kind or initial state differ, §5.2): `X` leaves the prefix candidates without a revisit and moves from `basis` to the adoption basis, before the creation's own item. Nothing else changes; T12 releases it, the next T11 drops it. |
 
 **Returning from a cleanup slice.** A run can have its result while its
@@ -1683,6 +1777,8 @@ finally clause is not exempt from cancellation: T14 cancels it like any other ru
 its executing or waiting finalizer boundary (so the finalizer runs to completion), and
 cancels the tasks of its run-scope subtree (C1 R4), as any cancellation does.
 
+The close obligations of routers (§4.3) that run in the wind-down see phase `:release`: their tails fail with the cancellation and their pending replies get nothing (the world's readers are released). The phase is the world's own and ends with the wind-down; an item queued behind T21 sees `:live`.
+
 In order: T16 closes the root scope, which remains the administrative allowance (I11a); then
 T16 closes each remaining open explicit scope eligible for closure in ascending scope ID
 (scopes in computation runs, scopes under the run scopes of tasks a computation owns); then
@@ -1714,7 +1810,7 @@ the ordered report (§9).
 
 A fork copies its parent's `runs` (it inherits every unretired run) and acknowledges at its
 first turn the inherited resources that were cancelling or fired but unacknowledged (they
-have no counterpart in it); discard of an unborn instance immediately satisfies `complete?`
+have no counterpart in it); discard of an unborn instance runs nothing (its deferred T28, inherited collection and router obligations are dropped unexecuted) and immediately satisfies `complete?`
 and `on-complete` (E4). Its physical close operation still waits for all accepted child
 acknowledgements. E4 is the one exception to H2's announcement contract (completion is
 announced only after the terminal publication, H2, after-gate lanes). A released marker or emptied owner list is not completion.
@@ -1730,6 +1826,15 @@ announced only after the terminal publication, H2, after-gate lanes). A released
 Detaching a running task moves both its ownership and its run scope's parent
 to the named scope. A fork-local run's children are fork-local. `detach` into a fork-local
 scope requires a fork-local task.
+
+**Routers.** A router (§4.3) owns its control and topic streams (no
+scope's sources list them, so no scope close ends them; its close
+obligation does) and the replies pending on it. Its worker is owned like a
+spawned task: by the current scope in a task run or on the host, with
+the obligation registered in that scope's `oblig`; in a computation run
+by the computation, in its basis but never adopted, and cancelled at the
+next cut (T11). Its terminal link `T` and its replies belong to the root
+scope.
 
 The target of `detach` must belong to the task's world. Reparenting a task's
 run scope under itself or one of its descendants would make the scope-parent
@@ -2048,10 +2153,16 @@ finalizer, cleanup slice or host callback runs for it, and no resource of it
 is activated, fired, acknowledged or re-armed. Normatively this holds at the
 fork boundary: no operation on `W′` observes a run in `L`. T28 is `W′`'s
 first item, processed at its first gate entry (the inline fast path, a
-drainer turn, a host operation, `activate`), before the first ingress item,
-the first normalization and the first dormant activation, also in an unborn
-instance (it runs nothing, so E4 holds). A child that is never entered is
-collected or completed without it. Retiring at copy time instead would cost
+drainer turn, a host operation), before the first ingress item, the first
+normalization and the first dormant activation. In an unborn instance
+(S3) T28 and the collection below are deferred to its activation (S4),
+whose item takes them first, before it reads the pending activation (they
+may cancel its run: the activation is then refused `:missing` and the
+instance stays unborn, with them done); the host items it commits before
+see `L`'s runs parked as inherited, and run nothing of them. Its discard (E4) drops
+both unexecuted, with the router obligations of `L`'s runs: no supply, no
+alias. A child that is never entered is collected or completed without
+it. Retiring at copy time instead would cost
 `O(|L|)` under the parent's gate on every fork; no operation can observe the
 difference, since every access to `W′`'s rows goes through its gate.
 What `W′` inherited outside its own `live` (root 6 stays with `W`, so the
@@ -3051,7 +3162,8 @@ and re-entry. The current rules appear with the operation they govern.
 | `race`, `timeout` | eager one-shot task over `await(any)`. The first completion wins, including an error. Already-ready ties use input order. Losing computations lose this race's demand. Shared input tasks keep their owner. Create the race inside the task or scope whose cancellation should cancel it. |
 | explicit reactive selection | `spin (await-any ...)`; computation dependency semantics |
 | `signal`, `atom`, `deferred`, `mailbox`, `semaphore` | sources (§4.3) |
-| `mult`, `pub`, `debounce`, `throttle` | library tasks over mailboxes and timers |
+| `mult`, `debounce`, `throttle` | library tasks over mailboxes and timers |
+| `pub`, `sub` | a router row with a close obligation (§4.3) |
 | `rerun!`, `trace/update`, `what-if`, `mark-dirty!` | writes to rerun sources (§4.1) |
 | `spindel.blocking` | `offload` |
 | `in-callers-world` | cross-world ingress (H4) |

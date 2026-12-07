@@ -2676,6 +2676,22 @@
       (let [d (rv w (g e rw/E-DEBTOR))]
         (and (source? d) (<= (gl d rw/X-KIND) rw/SRC-CELL)))))
 
+(defn- cut-workers!
+  "§4.1 at T11's cut: the routers the computation's runs made are bound to
+   the run. Each worker whose obligation is still registered is cancelled,
+   in the basis' order, whether its creation lies in the suffix or in the
+   retained prefix: a later run never adopts it (it makes its own router)."
+  [w c]
+  (when-let [b (g c rw/C-BASIS)]
+    (let [krs (loop [i 0 acc []]
+                (if (< i (acount b))
+                  (let [x (pk w (anth b i))
+                        kr (when (and (task? x) (g x rw/K-ROUTER)) (g x rw/K-RUN))]
+                    (recur (inc i) (if kr (conj acc kr) acc)))
+                  acc))]
+      (doseq [kr krs]
+        (when-let [kr (rv w kr)] (cancel! w kr :org.replikativ.spindel.core/cancelled))))))
+
 (defn- dispatch!
   "T11 (and T5 for first demand): starts the
    computation's next run, re-entering at its earliest fired dep edge when
@@ -2689,6 +2705,7 @@
                         (nil? (g c rw/C-ADOPT-BASE))
                         (zero? (acount (g c rw/C-INS))))
           _ (when old (cancel! w old :org.replikativ.spindel.core/cancelled))
+          _ (cut-workers! w c)
           rej (take-rejected! w c)
           _ (when (or (g c rw/C-UNREAD) (g c rw/C-KEPT-K))
               (release-prefix! w c)
@@ -3095,7 +3112,8 @@
     (:position :append :close) (stream? x)
     (:ready? :position-id) (link? x)
     (:write :swap :swap-deltas :swap-changed! :swap-await) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
-    :deliver (and (source? x) (== rw/SRC-DEFERRED (gl x rw/X-KIND)))
+    ;; a router's reply is settled by its router only (§4.2)
+    :deliver (and (source? x) (== rw/SRC-DEFERRED (gl x rw/X-KIND)) (not (g x rw/X-REPLY)))
     :post (and (source? x) (== rw/SRC-MAILBOX (gl x rw/X-KIND)))
     :release (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
     :take (and (source? x) (<= rw/SRC-MAILBOX (gl x rw/X-KIND) rw/SRC-SEMAPHORE))
@@ -6009,12 +6027,15 @@
   "Z#77: before anything else at a fork's first gate entry, the fork-local
    runs it inherited are retired (T28, F6), and what it inherited outside
    `live` is collected (`inherited-rule-r!`). Between items both queues
-   are empty."
+   are empty. An unborn instance (E4) defers both to its activation; its
+   discard drops them unexecuted."
   #?(:clj {:inline (fn [w] `(let [w# ~w]
-                              (when (or (g w# rw/W-RETIRE) (some-> (g w# rw/W-PURPLE) acount pos?))
+                              (when (and (not (g w# rw/W-UNBORN))
+                                         (or (g w# rw/W-RETIRE) (some-> (g w# rw/W-PURPLE) acount pos?)))
                                 (inherited-rule-r! w#))))})
   [w]
-  (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
+  (when (and (not (g w rw/W-UNBORN))
+             (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?)))
     (inherited-rule-r! w)))
 
 (defn- run-turn-from!
@@ -6354,7 +6375,11 @@
    :permits :semaphore :position :stream :append :stream :close :stream
    :ready? :link :position-id :link})
 
+(defn- reply-ex []
+  (invalid-ex :reply "deliver!: a router's reply is settled only by its router" {:op :deliver}))
+
 (defn- require-row-kind [op x]
+  (when (and x (= :deliver op) (source? x) (g x rw/X-REPLY)) (throw (reply-ex)))
   (when-not (and x (kind-ok? x op))
     (throw (wrong-kind op (expected-kind op)
                        (cond (nil? x) :unbound (task? x) :task (comp? x) :computation
@@ -6923,13 +6948,24 @@
         (probed! w (when-not (gone? w x) (receipt-commit! w [:deliver (g x rw/ID) [:opaque v]])) ev)
         true))))
 
+(defn- reply-handle?
+  "Whether unbound `h` is a router's reply whose `sub` item is queued (a
+   bound one's row is checked with its kind, `require-row-kind`)."
+  [h]
+  (let [^objects cell (.-cell ^Handle h)]
+    (when-not (aget cell 0)
+      (let [m (aget cell 2)] (and (map? m) (boolean (:reply m)))))))
+
 (defn ^:no-doc deliver!
   "Delivers a deferred once: fires its edges and finalizes it (§4.3, T10).
    A command (§4.4): true committed, false refused (already final, also the
    losing side of a race, or the world shut), nil queued and not decided
-   during this call."
+   during this call. A router's reply is a read capability: refused
+   :org.replikativ.spindel.core/invalid :reply at the call."
   [h v]
-  (admit-change! (command-world :deliver h))
+  (let [w (command-world :deliver h)]
+    (when (reply-handle? h) (throw (reply-ex)))
+    (admit-change! w))
   (hgate :deliver h (world-of h) (deliver-item! (processing-world*) h v)))
 
 ;; ---------------------------------------------------------------------------
@@ -7995,10 +8031,14 @@
 ;; scope's close (T16), in phase :live or :release (W-PHASE).
 
 (deftype ^:no-doc Router [family ^objects anchor creator ^objects cell])
-;; The value `pub` returns: it holds no row, only the family, the home's
-;; clearable anchor, the creating world's ID and a cell [state id carrier]
-;; under its monitor: :pending until the creation item moves it once, to
-;; :published (R's ID and an allowance in R's generation) or :refused (T21).
+;; The value `pub` returns: it holds no row of its own, only the family, the
+;; home's clearable anchor, the creating world's ID and a cell [state id
+;; carrier t] under its monitor: :pending until the creation item moves it
+;; once, to :published (R's ID, an allowance in R's generation and R's T) or
+;; :refused (T21). The allowance and T are held only by `Router`s (and the
+;; items deciding an admitted `sub`): W-ROUTERS is a lookup index, and a
+;; terminal R holds T weakly, so no payload of T that holds a `Router` keeps
+;; R's allowance alive from the world.
 #?(:clj (ns-unmap 'org.replikativ.spindel.impl.engine '->Router))
 
 (def ^:private ^:const ROUTER-SITE -3)   ; a creation site of its own (§5.2), never a macro's
@@ -8010,6 +8050,25 @@
   [^Router rt]
   (let [^objects cell (.-cell rt)]
     (rw/locking-row cell [(aget cell 0) (aget cell 1)])))
+
+(defn- weak-ref? [x]
+  #?(:clj (instance? java.lang.ref.WeakReference x)
+     :cljs (and (exists? js/WeakRef) (instance? js/WeakRef x))))
+
+(defn- router-t
+  "R's T as `w` sees it: held strongly while R's obligation is registered,
+   weakly once R is terminal (a `Router` pins it); nil once collected."
+  [w x]
+  (when-let [t (g x rw/RT-T)]
+    (when-let [t (if (weak-ref? t) (hs/deref-weak t) t)] (rv w t))))
+
+(defn- weaken-t!
+  "R is terminal: it holds T weakly from here on (where the host has weak
+   references), so T's payload cannot pin R's allowance through W-ROUTERS."
+  [x]
+  (let [t (g x rw/RT-T)]
+    (when (and t (not (weak-ref? t)))
+      (s! x rw/RT-T (or (hs/weak (rw/origin t)) t)))))
 
 (defn- router-refused! [^Router rt]
   (let [^objects cell (.-cell rt)]
@@ -8094,39 +8153,43 @@
   "§5, the close obligation of router `x` (any reference), once per world
    copy, inside the enclosing transition (no commit of its own): the state;
    the tagged close of the control stream, then of the topics in ascending
-   ID; T realized (tag 0 or 2); in phase :live a fresh alias of T to each
-   pending reply, in FIFO order (nothing in :release); the unregistration;
-   then R lets go of everything but its state and T. Verify mode records the
-   supply for the enclosing item's entry (W-SUPPLY)."
+   ID; T realized (tag 0 or 2), and held weakly from here on; in phase
+   :live a fresh alias of T to each pending reply, in FIFO order (nothing
+   in :release); the unregistration; then R lets go of everything but its
+   state and T. Verify mode records the supply for the enclosing item's
+   entry (W-SUPPLY). An unborn instance's discard (E4, phase :discard)
+   executes no obligation: its storage goes with the instance."
   [w x0 tag o]
   (when-let [x (pk w x0)]
-    (when (= :running (g x rw/RT-STATE))
+    (when (and (= :running (g x rw/RT-STATE)) (not= :discard (g w rw/W-PHASE)))
       (let [x (rv w x0)
             fail? (not= :ended tag)
             live? (not= :release (g w rw/W-PHASE))
+            log? (logging? w)
             close (fn [s0]
                     (let [s (rv w s0)]
                       (router-close! w s fail? o)
                       (s! s rw/OWNER nil)
                       (ref-dec! w s)))
-            t (rv w (g x rw/RT-T))
-            aliases (volatile! [])]
+            t (router-t w x)
+            aliases (when log? (volatile! []))]
         (s! x rw/RT-STATE tag)
         (close (g x rw/RT-CTL))
-        (doseq [s (sort-by id-of (vals (g x rw/RT-TOPICS)))] (close s))
+        (doseq [s (g x rw/RT-STREAMS)] (close s))
         (realize! w t (when fail? (Failure. o)))
+        (weaken-t! x)
         (doseq [d0 (g x rw/RT-PENDING)]
           (let [d (rv w d0)]
             (when live?
               (let [a (fresh-alias! w t)]
                 (settle-reply! w d a)
-                (vswap! aliases conj a)))
+                (when log? (vswap! aliases conj a))))
             (ref-dec! w d)))
         (when-let [s (rv w (g x rw/RT-SCOPE))]
           (s! s rw/S-OBLIG (not-empty (dissoc (g s rw/S-OBLIG) (id-of x)))))
         (when-let [k (rv w (g x rw/RT-WORKER))] (s! k rw/K-ROUTER nil))
-        (doseq [i [rw/RT-SCOPE rw/RT-WORKER rw/RT-STAGED rw/RT-CTL rw/RT-TOPICS rw/RT-PENDING]] (s! x i nil))
-        (when (logging? w)
+        (doseq [i [rw/RT-SCOPE rw/RT-WORKER rw/RT-STAGED rw/RT-CTL rw/RT-TOPICS rw/RT-STREAMS rw/RT-PENDING]] (s! x i nil))
+        (when log?
           (s! w rw/W-SUPPLY (conj (or (g w rw/W-SUPPLY) [])
                                   [(id-of x) tag [:opaque o] [:opaque-seq @aliases]])))
         ;; the obligation's edge goes last: R may now be Rule R work
@@ -8146,19 +8209,22 @@
   [w x]
   (unregister! w x)
   (s! w rw/W-ROUTERS (dissoc (g w rw/W-ROUTERS) (id-of x)))
-  (when-let [t (g x rw/RT-T)]
+  (let [t (router-t w x)]
     (s! x rw/RT-T nil)
-    (ref-dec! w (rv w t))))
+    ;; a collected T was reachable from nothing (its count goes with it)
+    (when t (ref-dec! w t))))
 
 (defn- publish-router!
-  "The creation item binds `rt` to R: its allowance starts R's generation."
-  [w ^Router rt x]
+  "The creation item binds `rt` to R: its allowance starts R's generation,
+   and it pins R's T `t`."
+  [w ^Router rt x t]
   (let [c (new-gen! w x 1)
         ^objects cell (.-cell rt)]
     (rw/locking-row cell
                     (aset cell 0 :published)
                     (aset cell 1 (g x rw/ID))
-                    (aset cell 2 c))))
+                    (aset cell 2 c)
+                    (aset cell 3 t))))
 
 (defn- new-router-row [w rid state]
   (let [x (debtor-row w rid rw/T-ROUTER rw/RT-SIZE nil 0 0 1)]
@@ -8177,7 +8243,8 @@
     (s! x rw/RT-T t)
     (ref-inc! t)
     (realize! w t (Failure. o))
-    (publish-router! w rt x)
+    (weaken-t! x)
+    (publish-router! w rt x t)
     (commit! w [:router-create 0 (id-of x) 0 (id-of t) 0 (id-of s) [:sealed [:opaque o]]])))
 
 (defn- router-create!
@@ -8199,12 +8266,15 @@
     (when local (s! k rw/K-LOCAL true))
     (if scope
       (hs/oset-add! (gm scope rw/S-TASKS) (id-of k) k)
-      (do (aadd! (gm owner rw/C-BASIS) k)
+      ;; §4.1: in the computation's basis, never adopted: the cut cancels it
+      ;; (`cut-workers!`)
+      (do (aadd! (or (gm owner rw/C-BASIS) (let [l (alist)] (s! owner rw/C-BASIS l) l)) k)
           (set-creator! k owner)))
     (ref-inc! k)
     (s! k rw/K-ROUTER rid)
     (s! x rw/RT-CTL ctl)
     (s! x rw/RT-TOPICS {})
+    (s! x rw/RT-STREAMS [])
     (s! x rw/RT-PENDING #?(:clj clojure.lang.PersistentQueue/EMPTY :cljs cljs.core/PersistentQueue.EMPTY))
     (s! x rw/RT-T t)
     (ref-inc! t)
@@ -8213,7 +8283,7 @@
     (when scope (s! scope rw/S-OBLIG (assoc (g scope rw/S-OBLIG) rid x)))
     (ref-inc! x)                                           ; the obligation's edge
     (start-task! w k frame)
-    (publish-router! w rt x)
+    (publish-router! w rt x t)
     (commit! w [:router-create (if r (g r rw/ID) 0) rid (id-of ctl) (id-of t) (id-of k)
                 (if scope (id-of scope) 0) :running])))
 
@@ -8221,7 +8291,7 @@
   "`pub` after its operand checks (§4.1): an ordinary creation. In a body it
    runs inline in the slice's item (a task run: owned by the current scope;
    a computation run: by the computation, with no scope entry, a fresh
-   router per run); on the host one item of `current-world`, its seal
+   router per run, whose worker the next cut cancels); on the host one item of `current-world`, its seal
    checked at the call. `make-body`: (fn [ctl-position]) → the worker's
    body. Returns the `Router`, pending until its item runs."
   [make-body]
@@ -8231,19 +8301,16 @@
       (body-released!)
       (let [w (processing-world*)
             x (rv w (g r rw/R-OF))
-            key (creation-key! r ROUTER-SITE)     ; §5.2: first, a rejected creation changes nothing
-            ;; §4.1 (option b): never adopted; a predecessor with the same
-            ;; key stays in the adoption basis until T12 or the next cut
-            _ (when (comp? x) (adopt! w r x key (constantly false)))
+            key (creation-key! r ROUTER-SITE)     ; §5.2
             at (next-at! r)
-            rt (Router. (g w rw/W-FAMILY) (g w rw/W-ANCHOR) (g w rw/ID) (object-array [:pending nil nil]))]
+            rt (Router. (g w rw/W-FAMILY) (g w rw/W-ANCHOR) (g w rw/ID) (object-array [:pending nil nil nil]))]
         (if (comp? x)
           (router-create! w rt x nil key at make-body (thread-frame) r)
           (let [s (current-scope! w r)]
             (router-create! w rt s s key at make-body (thread-frame) r)))
         rt))
     (let [w (require-creation-world :pub (current-world))
-          rt (Router. (g w rw/W-FAMILY) (g w rw/W-ANCHOR) (g w rw/ID) (object-array [:pending nil nil]))
+          rt (Router. (g w rw/W-FAMILY) (g w rw/W-ANCHOR) (g w rw/ID) (object-array [:pending nil nil nil]))
           fr (host-frame)]
       (admitting w
                  #(gated w
@@ -8270,7 +8337,9 @@
   "The worker serves control element [topic did] (§4.3, FIFO): `did` is the
    head of the pending replies. One item [:router-serve R d s p fresh?]: the
    topic's stream (made on its first sub), a fresh position at its tail
-   delivered to the reply."
+   delivered to the reply. The topic's key methods (user code) run before
+   anything is made or written; a `sub` they made on this router meanwhile
+   (the gate's own thread) is refused :reentrant-sub, at the commit."
   [[topic did]]
   (let [w (processing-world*)]
     (when-let [x (worker-router w)]
@@ -8279,14 +8348,21 @@
         (when-not (and d (== (long did) (id-of d)))
           (throw (invalid-ex :invariant "router: the served reply is not the head of the pending replies"
                              {:reply did})))
-        (let [s0 (get (g x rw/RT-TOPICS) topic)
-              s (if s0 (rv w s0) (router-stream! w (id-of x)))
-              p (public-position w (g s rw/X-VALUE))]
-          (when-not s0 (s! x rw/RT-TOPICS (assoc (g x rw/RT-TOPICS) topic s)))
-          (settle-reply! w d p)
-          (s! x rw/RT-PENDING (pop q))
-          (ref-dec! w d)
-          (commit! w [:router-serve (id-of x) did (id-of s) [:opaque p] (nil? s0)]))))))
+        (let [topics (g x rw/RT-TOPICS)
+              streams (g x rw/RT-STREAMS)
+              i (get topics topic)
+              topics' (when-not i (assoc topics topic (count streams)))]
+          (when-not (and (identical? q (g x rw/RT-PENDING)) (identical? topics (g x rw/RT-TOPICS)))
+            (throw (invalid-ex :reentrant-sub "a topic's key method subscribed to the router it serves")))
+          (let [s (if i (rv w (nth streams i)) (router-stream! w (id-of x)))
+                p (public-position w (g s rw/X-VALUE))]
+            (when-not i
+              (s! x rw/RT-TOPICS topics')
+              (s! x rw/RT-STREAMS (conj streams s)))
+            (settle-reply! w d p)
+            (s! x rw/RT-PENDING (pop q))
+            (ref-dec! w d)
+            (commit! w [:router-serve (id-of x) did (id-of s) [:opaque p] (nil? i)])))))))
 
 (defn ^:no-doc router-route!
   "The worker appends element `v` to the streams of `topics` that exist, one
@@ -8296,8 +8372,8 @@
   (let [w (processing-world*)]
     (doseq [topic topics]
       (when-let [x (worker-router w)]
-        (when-let [s0 (get (g x rw/RT-TOPICS) topic)]
-          (let [s (rv w s0)
+        (when-let [i (get (g x rw/RT-TOPICS) topic)]
+          (let [s (rv w (nth (g x rw/RT-STREAMS) i))
                 nh (router-append! w s v)]
             (commit! w [:append (id-of s) [:opaque v] (handle-id nh)])))))))
 
@@ -8308,13 +8384,21 @@
   (let [w (processing-world*)]
     (when-let [x (worker-router w)] (s! x rw/RT-STAGED [tag o]))))
 
+(defn- reply-row!
+  "A reply: a deferred of the root scope that only its router settles (its
+   handles are read capabilities, §4.2)."
+  [w]
+  (let [d (new-source! w rw/SRC-DEFERRED nil (rv w (g w rw/W-ROOT)) 0 0)]
+    (s! d rw/X-REPLY true)
+    d))
+
 (defn- router-sub-item!
   "§4.2 item 5, `sub`'s own decision in `w`: running, `[topic d]` is appended
    to the control stream and d enters the pending replies; terminal, d gets
    a fresh alias of T. `bind` makes reply row d the caller's handle."
   [w rid topic bind]
   (let [x (router-of w rid)
-        d (new-source! w rw/SRC-DEFERRED nil (rv w (g w rw/W-ROOT)) 0 0)]
+        d (reply-row! w)]
     (if (= :running (g x rw/RT-STATE))
       (let [e [topic (id-of d)]]
         (router-append! w (rv w (g x rw/RT-CTL)) e)
@@ -8323,7 +8407,7 @@
         (let [h (bind d)]
           (commit! w [:router-sub rid (id-of d) [:enqueue [:opaque e]]])
           h))
-      (let [a (fresh-alias! w (rv w (g x rw/RT-T)))]
+      (let [a (fresh-alias! w (router-t w x))]
         (settle-reply! w d a)
         (let [h (bind d)]
           (commit! w [:router-sub rid (id-of d) [:late [:opaque a]]])
@@ -8335,7 +8419,7 @@
   [w rid bind]
   (let [o (sealed-ex)
         l (terminal-link! w)
-        d (new-source! w rw/SRC-DEFERRED nil (rv w (g w rw/W-ROOT)) 0 0)]
+        d (reply-row! w)]
     (realize! w l (Failure. o))
     (settle-reply! w d (fresh-alias! w l))
     (let [h (bind d)]
@@ -8344,14 +8428,19 @@
 
 (defn ^:no-doc router-sub!
   "`sub` (§4.2), a constructing composite on its `Router`. Checks at the
-   call, in §4.0.1's order: a `Router`; its family against the effective
-   world E (§2.10); a refused one (:org.replikativ.spindel.core/released);
-   pending, a body gets :unbound, E other than its home :lineage, a gate
-   B7, and a free caller waits for the creation (JVM; CLJS: released, then
-   :not-synchronous); published, R must be inherited by E. Then E admits it
-   (released, sealed). The reply is a deferred of E returned at once: in a
-   body bound in the slice's item, on the host by the [:router-sub] item."
+   call: the lexical finalizer domain (B8, as `pub`), then §4.0.1's order:
+   a `Router`; its family against the effective world E (§2.10); a refused
+   one (:org.replikativ.spindel.core/released); pending, a body gets
+   :unbound, E other than its home :lineage, a gate B7, and a free caller
+   waits for the creation (JVM; CLJS: released, then :not-synchronous);
+   published, R must be inherited by E. Then E admits it (released,
+   sealed). The reply is a deferred of E returned at once, a read
+   capability (`deliver!` refuses it): in a body bound in the slice's
+   item, on the host by the [:router-sub] item. The `Router` stays
+   reachable until the admitted item has decided (its allowance keeps R in
+   W-ROUTERS)."
   [rt topic]
+  (require-body!)
   (when-not (router? rt) (throw (wrong-kind :sub :router (input-kind rt))))
   (let [^Router rt rt
         home (aget ^objects (.-anchor rt) 0)
@@ -8359,16 +8448,17 @@
         e (or (current-world) home (throw (released-ex)))]
     (when-not (identical? (.-family rt) (g e rw/W-FAMILY))
       (throw (invalid-ex :lineage "sub: the router belongs to an unrelated family" {:op :sub})))
-    (let [[st] (router-cell rt)]
-      (case st
-        :refused (throw (released-ex))
-        :pending (cond run (throw (unbound-ex :sub))
-                       (not (same-id? (g e rw/ID) (.-creator rt))) (throw (lineage-ex nil))
-                       (holding-gate?) (throw (b7-ex :sub))
-                       :else (do (host-call! (or home (throw (released-ex))) (fn [] nil))
-                                 (when (= :refused (first (router-cell rt))) (throw (released-ex)))))
-        nil))
-    (let [rid (second (router-cell rt))]
+    (let [[st rid] (router-cell rt)
+          rid (case st
+                :refused (throw (released-ex))
+                :pending (cond run (throw (unbound-ex :sub))
+                               (not (same-id? (g e rw/ID) (.-creator rt))) (throw (lineage-ex nil))
+                               (holding-gate?) (throw (b7-ex :sub))
+                               :else (do (host-call! (or home (throw (released-ex))) (fn [] nil))
+                                         (let [[st rid] (router-cell rt)]
+                                           (when (= :refused st) (throw (released-ex)))
+                                           rid)))
+                rid)]
       (when-not (inherited-id? e (.-creator rt) rid) (throw (lineage-ex nil)))
       (if run
         (when (valid-run)
@@ -8376,17 +8466,24 @@
           ;; §3: R leaves W-ROUTERS only once no `Router` holds it
           (when-not (contains? (g e rw/W-ROUTERS) rid) (throw (released-ex)))
           (next-at! run)
-          (router-sub-item! e rid topic (fn [d] (s! d rw/HANDLES 0) (handle! e d))))
+          (let [h (router-sub-item! e rid topic (fn [d] (s! d rw/HANDLES 0) (handle! e d)))]
+            (hs/fence! rt)
+            h))
         (let [w (require-creation-world :sub e)
-              h (top-handle w :deferred)]
+              h (top-handle w :deferred)
+              ^objects cell (.-cell ^Handle h)]
+          (aset cell 2 (assoc (aget cell 2) :reply true))
           (admitting w
                      #(gated w
-                             (cond
-                               (or (host-released? w) (not (contains? (g w rw/W-ROUTERS) rid)))
-                               (do (top-refused! w h)
-                                   (refuse! w [:router-sub rid 0 :refused]))
-                               (host-sealed? w) (router-sub-sealed! w rid (fn [d] (bind-handle! h d) h))
-                               :else (router-sub-item! w rid topic (fn [d] (bind-handle! h d) h)))))
+                             (do (cond
+                                   (or (host-released? w) (not (contains? (g w rw/W-ROUTERS) rid)))
+                                   (do (top-refused! w h)
+                                       (refuse! w [:router-sub rid 0 :refused]))
+                                   (host-sealed? w) (router-sub-sealed! w rid (fn [d] (bind-handle! h d) h))
+                                   :else (router-sub-item! w rid topic (fn [d] (bind-handle! h d) h)))
+                                 ;; the admitted item holds the `Router` until it has decided
+                                 (hs/fence! rt))))
+          (hs/fence! rt)
           h)))))
 
 ;; ---------------------------------------------------------------------------
@@ -10112,8 +10209,14 @@
       (hs/flag-set! (aget h 2) true))
     (if (g w rw/W-UNBORN)
       ;; E4: an instance that never ran is discarded as if dropped: nothing
-      ;; in it runs, its copied finalizers included
-      (let [item (do (rule-r! w) (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
+      ;; in it runs, its copied finalizers included. Its deferred inherited
+      ;; retirement and collection are dropped, and a router obligation it
+      ;; holds is not executed (phase :discard): no supply, no alias.
+      (let [item (do (s! w rw/W-RETIRE nil)
+                     (s! w rw/W-PURPLE (alist))
+                     (s! w rw/W-PHASE :discard)
+                     (rule-r! w)
+                     (when (some? (g w rw/W-LOG)) (log-accept! w [:release-world])))]
           ;; the observer runs once the transition is complete (released)
         (mark-released! w)
         (s! w rw/W-WAITING-FINALIZERS nil)
@@ -11910,22 +12013,29 @@
              (g w rw/W-RELEASED) (refuse :released)
              (not (g w rw/W-UNBORN)) (refuse :born)
              (host-sealed? w) (refuse :sealed)
+             (nil? (sp-res w zid)) (refuse :missing)
              :else
-             (if-let [z (sp-res w zid)]
-               (do
-                 ;; F2: a released owner releases the still-unborn instance.
-                 (when-let [pw (g w rw/W-PUB-WORLD)]
-                   (publish-owned-child! pw w nil))
-                 (if (g w rw/W-RELEASED)
-                   (refuse :released)
-                   (do (s! w rw/W-UNBORN false)
-                       (s! w rw/W-PENDING-ACT nil)
-                       (sp-fire! w z v)
-                       ;; Settle the other inherited resources in this first turn.
-                       (when (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE)) (activate-dormant! w))
-                       (when (g w rw/W-NORMALIZE) (normalize! w))
-                       true)))
-               (refuse :missing))))))
+             (do
+               ;; F2: a released owner releases the still-unborn instance.
+               (when-let [pw (g w rw/W-PUB-WORLD)]
+                 (publish-owned-child! pw w nil))
+               (if (g w rw/W-RELEASED)
+                 (refuse :released)
+                 (do
+                   ;; the inherited retirement and collection deferred at
+                   ;; gate entry (T28, F6) come first, before the pending
+                   ;; activation is read: they may cancel its run
+                   (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
+                     (inherited-rule-r! w))
+                   (if-let [z (sp-res w zid)]
+                     (do (s! w rw/W-UNBORN false)
+                         (s! w rw/W-PENDING-ACT nil)
+                         (sp-fire! w z v)
+                         ;; Settle the other inherited resources in this first turn.
+                         (when (or (g w rw/W-DORMANT) (g w rw/W-DISCHARGE)) (activate-dormant! w))
+                         (when (g w rw/W-NORMALIZE) (normalize! w))
+                         true)
+                     (refuse :missing)))))))))
 
 (defn ^:no-doc offload [& _] (throw (invalid-ex :outside-body "offload outside a body")))
 

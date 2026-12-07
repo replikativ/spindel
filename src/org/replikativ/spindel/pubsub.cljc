@@ -40,7 +40,8 @@
        (engine/router-stage! :failed e)))))
 
 (defn ^:no-doc pub
-  "A router over the source position `src`: it reads each element once,
+  "A router over the source position `src` (nil: an empty source, which
+   ends at once): it reads each element once,
    evaluates `(topic-fn v)` once and appends `v` to that topic's stream
    (with `{:multi? true}`, `topic-fn` returns a collection of topics). Topic
    streams are created on the first `sub`. When the source ends they end;
@@ -53,12 +54,13 @@
    (let [{:keys [multi?]} (engine/options :pub #{:multi?} opts)]
      (when-not (ifn? topic-fn)
        (throw (engine/invalid-ex :pub "pub expects a topic function" {:expected :fn :actual (type topic-fn)})))
-     ;; §5.0: the source checked, waited for and its kind checked (a
-     ;; position) before anything is made
-     (let [[k] (engine/preflight-operands! :pub [src])]
-       (when (and k (not= :link k))
-         (throw (engine/invalid-ex :pub (str "pub expects a position, got " (name k))
-                                   {:expected :link :actual k}))))
+     ;; §5.0: the source is nil (an empty source) or a position: checked,
+     ;; waited for and its kind checked after binding, before anything is made
+     (when (some? src)
+       (let [[k] (if (engine/handle? src) (engine/preflight-operands! :pub [src]) [(type src)])]
+         (when-not (= :link k)
+           (throw (engine/invalid-ex :pub (str "pub expects a position, got " (if (keyword? k) (name k) k))
+                                     {:expected :link :actual k})))))
      (engine/new-router! (fn [ctl] (worker src topic-fn (boolean multi?) ctl))))))
 
 (defn ^:no-doc sub

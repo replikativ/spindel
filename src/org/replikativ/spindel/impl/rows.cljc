@@ -371,6 +371,7 @@
 (def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: FIFO of waiting wait edges
 (def ^:no-doc ^:const X-MAX 16)       ; semaphore: its maximum permit count (Z#62)
 (def ^:no-doc ^:const X-DLOG 17)      ; signal/cell: [from deltas] covering versions (from, version], or nil (§4.4)
+(def ^:no-doc ^:const X-REPLY 15)     ; deferred: true for a router's reply, read-only to callers (§4.2)
 (def ^:no-doc ^:const X-SIZE 18)
 ;; Link (an async-sequence position, C0): X-VALUE is [v next-handle], nil (the
 ;; end) or a failure box once VERSION is 1. Reuses the mailbox/semaphore slots.
@@ -382,13 +383,15 @@
 ;; `Router` values hold an allowance in its generation
 (def ^:no-doc ^:const RT-STATE 12)    ; :running :ended :failed :cancelled
 (def ^:no-doc ^:const RT-CTL 13)      ; the control stream, until the transition
-(def ^:no-doc ^:const RT-TOPICS 14)   ; topic (a host value) -> topic stream, until the transition
+(def ^:no-doc ^:const RT-TOPICS 14)   ; topic (a host value) -> index in RT-STREAMS, until the transition
 (def ^:no-doc ^:const RT-PENDING 15)  ; FIFO (persistent queue) of pending reply rows, until the transition
-(def ^:no-doc ^:const RT-T 16)        ; the terminal push link, until the router is removed
+(def ^:no-doc ^:const RT-T 16)        ; the terminal push link until the router is removed: held strongly while
+                                      ; the obligation is registered, weakly once terminal (each `Router` pins it)
 (def ^:no-doc ^:const RT-WORKER 17)   ; the worker task, until the transition
 (def ^:no-doc ^:const RT-SCOPE 18)    ; the owning scope whose S-OBLIG names it, or nil (a computation's)
 (def ^:no-doc ^:const RT-STAGED 19)   ; the worker's tagged outcome [tag o], written by its tagged catch
-(def ^:no-doc ^:const RT-SIZE 20)
+(def ^:no-doc ^:const RT-STREAMS 20)  ; the topic streams in creation (ascending ID) order, until the transition
+(def ^:no-doc ^:const RT-SIZE 21)
 
 ;; Resource (§1, T15-T18)
 (def ^:no-doc ^:const Z-KIND 12)      ; :offload :timer :external

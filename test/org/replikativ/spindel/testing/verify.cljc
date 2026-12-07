@@ -66,6 +66,13 @@
 
 ;; MVCC: a reference may name another world's live row; its fields are read
 ;; through the world's own row (`canon`), never from the reference itself.
+(defn- router-t
+  "R's T reference: a row, or a weak reference to one (a terminal R)."
+  [t]
+  (if #?(:clj (instance? java.lang.ref.WeakReference t) :cljs (and (exists? js/WeakRef) (instance? js/WeakRef t)))
+    (hs/deref-weak t)
+    t))
+
 (defn- successors* [row]
   (condp == (t row)
     rw/T-COMP (when-not (f row rw/C-IDLE)
@@ -96,9 +103,10 @@
     ;; R -> its control and topic streams and pending replies (until the
     ;; transition), and T (until R is removed)
     rw/T-ROUTER (concat (some-> (f row rw/RT-CTL) list)
-                        (vals (f row rw/RT-TOPICS))
+                        (f row rw/RT-STREAMS)
                         (f row rw/RT-PENDING)
-                        (some-> (f row rw/RT-T) list))
+                        ;; a counted edge, held weakly once R is terminal
+                        (some-> (f row rw/RT-T) router-t list))
     nil))
 
 (defn- successors [row] (map canon (successors* row)))
