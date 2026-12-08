@@ -1,8 +1,7 @@
 # Spindel engine: specification
 
-> A reader's version of this specification, with the same rules in reading
-> order, is [specification.md](specification.md). It is a draft: where the two
-> differ, this document decides.
+> If you use Spindel and want to know what you can rely on, start with
+> [What Spindel guarantees](guarantees.md), which links back to these rules.
 
 A world holds the signals, computations and tasks that can affect one another.
 The engine advances a world by committing one item at a time. An item might
