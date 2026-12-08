@@ -3,5 +3,5 @@
  :deps {org.replikativ/spindel {:local/root "../../../.."}
         org.replikativ/foerster
         {:git/url "https://github.com/replikativ/foerster"
-         :git/sha "0fd30b7ee2bed0afa803ed47d8300e7ee3798eff"
+         :git/sha "7bd6cc7622fb5f3aa246bc7897c7c0dae924fd97"
          :exclusions [org.replikativ/spindel]}}}
