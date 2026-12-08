@@ -10,7 +10,7 @@ neither; **out of scope**: not modelled, by design.
 
 Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) are not `Item`s, so
 `reach-inv` and `sys-reach-inv` say nothing about worlds after them; they have separate lemmas only.
-The host rerun write T27 is the `Item` `rerun` (2026-12-01). `SysReach`'s constructor premises are assumptions about the
+The host rerun write T27 is the `Item` `rerun`. `SysReach`'s constructor premises are assumptions about the
 engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
 (`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
 spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
@@ -25,144 +25,30 @@ of nested T8 restoration, an invalid parent and repeated demotion."
  :generated [step-i12-ranks]
 
  :gates
- [{:date "2026-12-01" :commit "a130ebc3" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261201 :count 2000}'`: 2,000 programs, 6,000 schedules, 1,013 s (about 2 programs/s, so 10k would take about 85 min; 2,000 were run instead). Started at load 3.99, ended at 5.5 (other sessions' jobs)."
-   :result "pass: no divergence at any commit, no re-sync, every flag including `cur-open-ok`"}
-  {:date "2026-12-01" :commit "a130ebc3" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 1000}'` (seed 20261129): 1,000 programs, 3,000 schedules, 39 s"
-   :result "pass: identical journals"}
-  {:date "2026-12-01" :commit "16a073ea" :gate "oracle with the `:i14` flag"
-   :run "`clojure -M:oracle '{:seed 20261202 :count 400}'`: 400 programs, 171 reruns of an idle computation"
-   :result "pass: `:i14` never fired (F13's shape not reached)"}
-  {:date "2026-12-01" :commit "ba1eb4f7" :gate "formal suite"
-   :run "`clojure -M:test`: 397 tests, 210,458 assertions; 16,818 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (whole environment: no `sorryAx`; `lcProof` only in three Init helpers) and `spindel.status-test` (every STATUS theorem audited in the kernel)"}
-  {:date "2026-12-01" :commit "93d84899" :gate "formal suite (F1, kernel replay)"
-   :run "`clojure -M:test` (branch formal/kind2-proofs): 396 tests, 211,412 assertions; 18,006 kernel-checked theorems"
-   :result "pass, including the trust test with the re-pinned `WorldReach`/`SysReach` constructors and `spindel.kernel-replay-test` (1,124 steps)"}
-  {:date "2026-12-01" :commit "93d84899" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261202 :count 250}'`: 250 programs, 750 schedules, 316 s at load about 18"
+ [{:date "2026-12-08" :commit "f8c47c20" :gate "formal suite (release gate, lane c)"
+   :run "`clojure -M:test` with the ansatz proof cache off: 456 tests, 214,146 assertions, 52:55"
+   :result "pass, including `spindel.trust-test` and `spindel.status-test`"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, default pool (lane d)"
+   :run "`clojure -M:oracle '{:count 10000}'` in two shards: 10,000 programs, 30,000 schedules"
    :result "pass"}
-  {:date "2026-12-01" :commit "93d84899" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, default pool, replay determinism (lane d)"
+   :run "`clojure -M:oracle '{:determinism? true :count 10000}'`: 10,000 programs, 30,000 schedules"
    :result "pass: identical journals"}
-  {:date "2026-12-01" :commit "dac1412d" :gate "oracle with T27 as an `Item`"
-   :run "`clojure -M:oracle '{:seed 20261203 :count 250}'`: 250 programs, 750 schedules, 273 s; 174 `[:rerun c]` commits (87 on an idle computation) replayed through `world-step`"
-   :result "pass: every flag including `:i14`"}
-  {:date "2026-12-01" :commit "dac1412d" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
-   :result "pass: identical journals"}
-  {:date "2026-12-01" :commit "7be08702" :gate "formal suite (T27 as an `Item`, merged with #395)"
-   :run "`clojure -M:test`: 398 tests, 211,663 assertions; 18,191 kernel-checked theorems"
-   :result "pass, including the per-constant trust fingerprints re-pinned for `Item.rerun` and the skip constructors"}
-  {:date "2026-12-01" :commit "57bd653d" :gate "formal suite (rerun refused like write; merged with #399, #401)"
-   :run "`clojure -M:test`: 400 tests, 211,703 assertions; 18,199 kernel-checked theorems"
-   :result "pass, including sample 87 (a queued rerun refused after release), kernel replay of 1,133 steps, and the fingerprints re-pinned in `host-item` and `seal-item` only"}
-  {:date "2026-12-01" :commit "57bd653d" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261204 :count 250}'`: 250 programs, 198 `[:rerun c]` commits, at load about 22"
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, cycle pool (lane d)"
+   :run "`clojure -M:oracle '{:pool :cycle :count 10000}'` in two shards: 10,000 programs, 30,000 schedules"
    :result "pass"}
-  {:date "2026-12-01" :commit "3feb14ce" :gate "formal suite (roots 5 and 6, `Item.inherit`, merged with #396)"
-   :run "`clojure -M:test`: 400 tests, 211,715 assertions; 18,362 kernel-checked theorems"
-   :result "pass, including the fingerprints re-pinned for `Item.inherit`, the derived-world cells and T21/GK"}
-  {:date "2026-12-01" :commit "3feb14ce" :gate "oracle (spec §0), savepoint fragments in the default pool"
-   :run "`clojure -M:oracle '{:seed 20261210 :count 250}'`: 250 programs; 54 savepoint fragments (`:savepoint-cycle` 15, `-fork` 21, `-instance` 18); and the three alone (`{:pool :model-gap :count 96 :seed 20261209}`, now `:savepoint`, at 77841054): 96 programs, 288 schedules, against engine-v2 9a2cd9b8"
-   :result "pass: strict replay"}
-  {:date "2026-12-01" :commit "3feb14ce" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, cycle pool, replay determinism (lane d)"
+   :run "`clojure -M:oracle '{:pool :cycle :determinism? true :count 10000}'`: 10,000 programs, 30,000 schedules"
    :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "20e1c832" :gate "formal suite (review of #404: task-run guard, projected roots 5 and 6, samples 88-91)"
-   :run "`clojure -M:test`: 403 tests, 211,827 assertions; 18,362 kernel-checked theorems"
-   :result "pass; sample 91's two known gaps pinned (`savepoint-root-sample-91-known-gaps`)"}
-  {:date "2026-12-02" :commit "20e1c832" :gate "oracle (spec §0), roots 5 and 6 projected"
-   :run "`clojure -M:oracle '{:seed 20261211 :count 250}'`: 250 programs against engine-v2 9a2cd9b8"
-   :result "pass: strict replay"}
-  {:date "2026-12-02" :commit "20e1c832" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "c033bba1" :gate "formal suite (sample 91: T28 before a derived world's collection, held cleanup rows)"
-   :run "`clojure -M:test`: 405 tests, 211,852 assertions; 18,373 kernel-checked theorems"
-   :result "pass, including the fingerprints re-pinned for `derive-world`/`retire-world` (fork-cell, fork-effect-cell, fork-effect-child, inst-cell, inst-world, retire-cell) and `held-rows` (cleanup-base), samples 91 and 92 (K's owner pinned, spindel#405)"}
-  {:date "2026-12-02" :commit "28efa9d5" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261212 :count 250}'`: 250 programs, 750 schedules, 274 s; and the savepoint pool (`{:pool :savepoint :seed 20261213 :count 250}`): 250 programs, 750 schedules, 177 s (`:savepoint-cycle` 214, `-fork` 202, `-instance` 210), against engine-v2 c6cf776d"
-   :result "pass: strict replay (the generated pools have no fork-local fragment: the T28 order is checked by samples 51-60 and 91)"}
-  {:date "2026-12-02" :commit "28efa9d5" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "e0b87b79" :gate "formal suite (#407 review: T28 replay guard, fork-local fragment, samples 51-60 regenerated)"
-   :run "`clojure -M:test`: 406 tests, 211,859 assertions; 18,373 kernel-checked theorems"
-   :result "pass, including `fork-local-first-entry-guard` and the regenerated samples 51-60 (engine-v2 c6cf776d)"}
-  {:date "2026-12-02" :commit "9b3dceea" :gate "oracle (spec §0), with the fork-local fragment `:savepoint-cycle-local`"
-   :run "`clojure -M:oracle '{:seed 20261215 :count 250}'`: 250 programs, 750 schedules (18 `:savepoint-cycle-local`, 54 `[:retire-local]` commits); savepoint pool `{:pool :savepoint :seed 20261216 :count 250}`: 250 programs (160 `:savepoint-cycle-local`, 480 `[:retire-local]` commits); the fragment alone `{:fragments [:savepoint-cycle-local] :seed 20261214 :count 64}`: 64 programs, 192 schedules, 465 `[:retire-local]` commits; against engine-v2 c6cf776d"
-   :result "pass: strict replay. The fragment alone with the old order (oracle.clj of c6cf776d, collection at derivation) diverges at program 2, the derived world's `[:retire-local]` commit (validity #{} vs :invalid)"}
-  {:date "2026-12-02" :commit "9b3dceea" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "a56abcab" :gate "formal suite (GK's savepoint clause, `savepoint-owner-alive`, layer-2 publications pending / dispose)"
-   :run "`clojure -M:test`: 408 tests, 211,472 assertions; 19,242 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (no `sorryAx`, no new axiom; fingerprints re-pinned for quiet-world-inv, sys-resume, sys-abandon, SysReach and the new parts, 32 SysReach constructors) and `spindel.status-test`"}
-  {:date "2026-12-02" :commit "a56abcab" :gate "oracle (spec §0), with the flags `:savepoint-owner-alive` and `:savepoints-revoked`"
-   :run "`clojure -M:oracle '{:seed 20261222 :count 250}'`: 250 programs, 750 schedules (20 `:wind-down`, 1,797 `[:release-world]` commits); savepoint pool `{:pool :savepoint :seed 20261223 :count 250}`: 250 programs, 750 schedules (108 `:wind-down`, 2,826 `[:release-world]` commits); the fragment alone `{:fragments [:wind-down] :seed 20261224 :count 250}`: 250 programs, 750 schedules, 4,452 `[:release-world]` and 3,702 `[:close-scope]` commits; against engine-v2 e98a3a1d"
-   :result "pass: strict replay, every flag including both new ones"}
-  {:date "2026-12-02" :commit "a56abcab" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "084d1112" :gate "formal suite (review of #408: S7/S9 in the oracle, wind-down ablations, I10-2)"
-   :run "`clojure -M:test`: 408 tests, 211,472 assertions; 19,242 kernel-checked theorems"
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, router pool (lane d)"
+   :run "`clojure -M:oracle '{:pool :router :count 2000}'` in two shards: 2,000 programs, 6,000 schedules"
    :result "pass"}
-  {:date "2026-12-02" :commit "084d1112" :gate "oracle (spec §0) with S2/S7/S9 checked against `pub-pending`"
-   :run "`clojure -M:oracle '{:seed 20261240 :count 250}'`: 250 programs (S2/S7/S9 calls: 324 pending, 36 not); savepoint pool `{:pool :savepoint :seed 20261241 :count 250}`: 250 programs (1,761 pending, 216 not); the fragment alone `{:fragments [:wind-down] :seed 20261242 :count 250}`: 250 programs, 4,962 `[:release-world]` commits, abandon 981 pending / 528 not, dispose 441 / 489, resume after release 369, 2,328 accepted `[:cancel _]` commits; against engine-v2 e98a3a1d"
-   :result "pass: strict replay, every flag, and the engine's `:pending` equals the model's `pub-pending` before every call. Ablations (formal/dev/ablation/wind_down.clj, docs/readings.md R3.1-6): kept read during a close's descent diverges (seed 20261233, program 0), the done half of `wind-kept` dropped diverges (program 3), `pub-pending` patched to true fails the check (program 1); kept re-read between closes passes 96 programs (equivalent in the model)"}
-  {:date "2026-12-02" :commit "084d1112" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "3acf80a0" :gate "formal suite (review 2026-12-03: publish admission, cell and publication index freshness)"
-   :run "`clojure -M:test`: 411 tests, 211,547 assertions; 19,282 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (no `sorryAx`, no new axiom; 35 fingerprints re-pinned: `Cell`/`Pub` constructors and recursors, the cell builders, `pubs-publish`, `pubs-dispose`, `SysReach` init/fork/fork-effect/instantiate/publish) and `spindel.status-test`"}
-  {:date "2026-12-02" :commit "3acf80a0" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 200 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 154 s; at load 13-22"
-   :result "pass: strict replay"}
-  {:date "2026-12-02" :commit "3acf80a0" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "936eb75d" :gate "formal suite (#413 round 4, docs only: contiguity necessary, not sufficient; T6/T8 serial mismatches named under L2-1b; spec §11 sample claim narrowed)"
-   :run "`clojure -J-Xmx3g -M:test`: 415 tests, 211,584 assertions"
-   :result "pass, including `spindel.status-test`"}
-  {:date "2026-12-02" :commit "936eb75d" :gate "oracle (spec §0)"
-   :run "`clojure -J-Xmx3g -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 180 s (12 `:fork-effect` fragments, 36 `[:fork r c]` commits); at load 18-23"
-   :result "pass: strict replay; body-fork child ids checked against the traced pre-item counter (this pool and the forced fragment are the gates that cover body forks)"}
-  {:date "2026-12-02" :commit "936eb75d" :gate "replay determinism"
-   :run "`clojure -J-Xmx3g -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules (20 `:fork-effect` fragments executed)"
-   :result "pass: identical journals (repeated journals compared; no body-fork id coverage claimed for this gate)"}
-  {:date "2026-12-02" :commit "13368fc4" :gate "formal suite (#413 round 3: L2-1b open, engine fix scheduled; body-fork pre-counter in traced replay)"
-   :run "`clojure -M:test`: 415 tests, 211,584 assertions; 19,282 kernel-checked theorems"
-   :result "pass, including `body-fork-pre-counter` (sample 43 with pre-counters 21 and 17; against the oracle of 59ca27e7 the correct body-fork counter diverges) and `spindel.status-test`"}
-  {:date "2026-12-02" :commit "13368fc4" :gate "oracle (spec §0) with body forks (`:fork-effect`)"
-   :run "`clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 145 s (12 `:fork-effect` fragments, 36 `[:fork r c]` commits); savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 110 s; the fragment alone `{:fragments [:fork-effect] :seed 20261250 :count 32}`: 32 programs, 96 schedules, 219 `[:fork r c]` commits; at load 15-30"
-   :result "pass: strict replay. Body-fork coverage comes from the default pool and the fragment run only: there, body-fork child ids are checked against the traced pre-item counter. The savepoint pool cannot select `:fork-effect`"}
-  {:date "2026-12-02" :commit "13368fc4" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules (20 `:fork-effect` fragments executed)"
-   :result "pass: identical journals (repeated journals compared; no body-fork id coverage claimed for this gate)"}
-  {:date "2026-12-02" :commit "725ba696" :gate "formal suite (#413: fork effect owned by the forking world; its ids-opaque reading of L2-1b was withdrawn in round 3: L2-1b open, engine fix scheduled)"
-   :run "`clojure -M:test`: 414 tests, 211,574 assertions; 19,282 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (re-pinned: SysReach.fork-effect, SysReach.rec, fork-effect-cell, sys-fork-effect, sys-fork-effect-g) and `fork-owner-is-a-world`"}
-  {:date "2026-12-02" :commit "725ba696" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 293 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 173 s; at load 22-31"
-   :result "pass: strict replay"}
-  {:date "2026-12-02" :commit "725ba696" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-02" :commit "fe255833" :gate "formal suite (#413 review: owner is a world, admission tests, consecutive-id reading)"
-   :run "`clojure -M:test`: 414 tests, 211,573 assertions; 19,282 kernel-checked theorems"
-   :result "pass, including `spindel.trust-test` (only `pubs-publish` re-pinned) and the new admission tests (`sysreach-allocation-premises`, `publish-index-admission`, `fork-target-admission`, `fork-owner-is-a-world`)"}
-  {:date "2026-12-02" :commit "fe255833" :gate "oracle (spec §0)"
-   :run "`clojure -M:oracle '{:seed 20261230 :count 250}'`: 250 programs, 750 schedules, 275 s; savepoint pool `{:pool :savepoint :seed 20261231 :count 250}`: 250 programs, 750 schedules, 322 s; at load 20-27"
-   :result "pass: strict replay"}
-  {:date "2026-12-02" :commit "fe255833" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'` (seed 20261129): 250 programs, 750 schedules"
-   :result "pass: identical journals"}
-  {:date "2026-12-01" :commit "57bd653d" :gate "replay determinism"
-   :run "`clojure -M:oracle '{:determinism? true :count 250}'`: 250 programs"
-   :result "pass: identical journals"}]
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, savepoint pool (lane d)"
+   :run "`clojure -M:oracle '{:pool :savepoint :count 2000}'`: 2,000 programs, 6,000 schedules"
+   :result "pass"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, world families (lane d)"
+   :run "`clojure -M:oracle '{:families? true :count 2000}'` in two shards: 2,000 programs"
+   :result "1,999 pass; program 732 stops on the driver's box keying (spindel#474, an oracle driver defect: an `:inner-task` read by `:detach-local` in a savepoint instance), not an engine divergence"}]
 
  :rows
  [{:id "I1" :title "ownership" :status :partial
