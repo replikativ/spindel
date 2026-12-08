@@ -9,16 +9,15 @@
 ;; 62  w: two observers of a signal, the first throws on every delivery; three writes. Every write commits and the
 ;;     second observer sees every value; the writer never receives the observer's exception.
 ;;
-;; From the repository root, with the engine's `src` first on the classpath (one -Xmx1g JVM), e.g.
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["../spindel-v2-aseq/src" "../spindel-v2-aseq/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-host-throws.clj
 ;; Generated logs are registered in oracle_test.clj (`host-throw-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-host-throws.clj
 (ns samples-host-throws
   (:require [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [task]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -40,6 +39,7 @@
     (try (g) (finally (hs/unlock! lk) (#'impl/handoff! w)))))
 
 (defn finish! [n w acc]
+  (gs/expect-agrees! acc (str n))
   (prn (dump! (str dir "log-sample-" n "-w.edn") (verify/log w)))
   (prn :sample n :divergences @acc))
 
@@ -61,6 +61,9 @@
   (assert (= :warm t0))
   (core/release-world! w)
   (core/await-complete w 2000 :timeout)
+  (gs/expect! (= [:write :write :spawn-top]
+                 (->> (verify/log w) (map (comp first :item)) (drop-while #(not= :write %)) (take 3)))
+              "61: the items queued after the throw commit in order")
   (finish! 61 w acc))
 
 ;; 62
@@ -77,6 +80,7 @@
   (assert (= 3 (last @seen)) "the second observer saw every value")
   (core/release-world! w)
   (core/await-complete w 2000 :timeout)
+  (gs/expect! (= 3 (count (gs/entries (verify/log w) :write true))) "62: every write commits despite the throwing observer")
   (finish! 62 w acc))
 
 (shutdown-agents)

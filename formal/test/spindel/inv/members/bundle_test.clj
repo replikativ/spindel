@@ -72,8 +72,5 @@
 (deftest h3-oracle
   (doseq [n [7 8 9 10 11 12 13]]
     (let [log (o/read-log (str "test/spindel/oracle/log-sample-" n ".edn"))]
-      (reduce (fn [w [i c]]
-                (let [w2 (:world (en/world-step w (:item (o/adapt :table {:post (:proj c) :w w} (:item c)))))]
-                  (is (true? (h3/current-members '() w2)) (str "current-members sample " n " commit " i))
-                  w2))
-              s/empty-world (map-indexed vector log)))))
+      (doseq [[i w2] (map-indexed vector (o/worlds log))]
+        (is (true? (h3/current-members '() w2)) (str "current-members sample " n " commit " i))))))

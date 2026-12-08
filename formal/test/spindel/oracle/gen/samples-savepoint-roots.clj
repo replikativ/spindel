@@ -15,16 +15,15 @@
 ;; 88-90 run the reduced programs of the generated oracle's fixtures (seeds 20261206/20261205/20261207, program 0)
 ;; through the driver (since spindel#405 it disposes of no publication before the final release), against engine-v2
 ;; e98a3a1d. 91 is hand-written.
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-savepoint-roots.clj
 ;; Logs: log-sample-N-<world>.edn, and log-sample-N-family.edn ({world {:kind :from :at}}); registered in
 ;; oracle_test.clj (`savepoint-root-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-savepoint-roots.clj
 (ns samples-savepoint-roots
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task task-with spin await]]
             [org.replikativ.spindel.testing.verify :as verify]
             [spindel.oracle.generated.driver :as driver]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -56,11 +55,25 @@
        [29 :root :unobserve [26] #{28 26}]]
    90 [[0 :root :savepoint-cycle [] #{}] [1 :root :observe [0] #{0}]]})
 
+;; the event each reduced program exists for, on its family's logs
+(def scenario
+  {88 (fn [fam] (gs/expect-item! (:log (fam :root)) :fork-host "88: a host fork")
+        (gs/expect-item! (:log (fam 6)) :observe "88: the fork's first item observes C")
+        (gs/expect-item! (:log (fam :root)) :resource-fire "88: the parent resumes the publication"))
+   89 (fn [fam] (gs/expect-item! (:log (fam 23)) :create-source-top "89: the instance creates a signal")
+        (gs/expect-no-item! (:log (fam 23)) :resource-fire "89: the instance is released unborn")
+        (gs/expect-item! (:log (fam :root)) :resource-fire "89: the parent resumes K1"))
+   90 (fn [fam] (gs/expect-item! (:log (fam :root)) #(and (= :arm (first %)) (= :savepoint (nth % 2 nil))) "90: K's publication")
+        (gs/expect-no-item! (:log (fam :root)) :resource-fire "90: released while the publication is pending")
+        (gs/expect-item! (:log (fam :root)) :release-world "90: the root is released"))})
+
 (doseq [[n p] (sort programs)]
   (let [run (driver/run-program {:instructions (mapv instr p)}
                                 {:inline? true :budget 64 :choices []}
                                 (+ (System/nanoTime) 60000000000))]
     (prn :sample n :failures (mapv #(select-keys % [:kind :event :world]) (:failures run)))
+    (gs/expect! (empty? (:failures run)) (str n ": the driver run has no failure") {:failures (:failures run)})
+    ((scenario n) (:family run))
     (finish! n (:family run))))
 
 ;; 91: T28 and the derived world's collection
@@ -94,6 +107,10 @@
       (let [root-log (verify/log w)
             at (first (keep-indexed (fn [i e] (when (= :fork-host (first (:item e))) i)) root-log))]
         (prn :sample 91 :pending (some? (deref pub 10 nil)) :divergences @acc)
+        (gs/expect! (realized? pub) "91: K's publication is pending")
+        (gs/expect! at "91: a host fork")
+        (gs/expect! (= :retire-local (first (:item (first (verify/log child))))) "91: the fork's first entry runs T28")
+        (gs/expect-agrees! acc "91")
         (finish! 91 {:root {:kind :root :log root-log}
                      :child {:kind :fork-host :from :root :at at :log (verify/log child)}})))))
 

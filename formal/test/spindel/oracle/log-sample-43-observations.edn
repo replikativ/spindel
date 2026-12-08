@@ -23,8 +23,7 @@
       :srow-present? true,
       :complete? false}},
     :token :installed,
-    :comps
-    {10 {:epoch 1, :done-epoch nil, :idle? true, :validity nil}},
+    :comps {10 {:epoch 1, :done-epoch nil, :idle? true, :validity []}},
     :kids nil,
     :complete? false,
     :owned {},
@@ -46,8 +45,7 @@
       :srow-present? true,
       :complete? false}},
     :token :installed,
-    :comps
-    {10 {:epoch 1, :done-epoch nil, :idle? true, :validity nil}},
+    :comps {10 {:epoch 1, :done-epoch nil, :idle? true, :validity []}},
     :kids nil,
     :complete? false,
     :owned {},
@@ -76,8 +74,7 @@
       :srow-present? true,
       :complete? false}},
     :token nil,
-    :comps
-    {10 {:epoch 1, :done-epoch nil, :idle? true, :validity nil}},
+    :comps {10 {:epoch 1, :done-epoch nil, :idle? true, :validity []}},
     :kids 2,
     :complete? false,
     :owned {20 1},

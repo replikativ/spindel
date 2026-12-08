@@ -21,7 +21,8 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [3]}
   {:item [:spawn-top 2 3 4 [4]],
    :accepted true,
    :proj

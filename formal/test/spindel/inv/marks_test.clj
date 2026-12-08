@@ -6,7 +6,6 @@
   Rule R's demote and the step (`step-chain-to-marks-waiting`, `step-h-mark-total`)."
   (:require [clojure.test :refer [deftest is]]
             [ansatz.core :as a]
-            [spindel.state :as s]
             [spindel.proof.state]
             [spindel.engine :as en]
             [spindel.proof.engine]
@@ -57,8 +56,5 @@
 (deftest hmk-oracle
   (doseq [n [7 8 9 10 11 12 13]]
     (let [log (o/read-log (str "test/spindel/oracle/log-sample-" n ".edn"))]
-      (reduce (fn [w [i c]]
-                (let [w2 (:world (en/world-step w (:item (o/adapt :table {:post (:proj c) :w w} (:item c)))))]
-                  (is (true? (hmk/marks-waiting '() w2)) (str "marks-waiting sample " n " commit " i))
-                  w2))
-              s/empty-world (map-indexed vector log)))))
+      (doseq [[i w2] (map-indexed vector (o/worlds log))]
+        (is (true? (hmk/marks-waiting '() w2)) (str "marks-waiting sample " n " commit " i))))))

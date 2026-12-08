@@ -418,4 +418,4 @@ concurrency fixes merged in #444–#469.
 - The formal model and the model checks cover routers. Recorded engine logs
   now name their format version (#466).
 - The router invariant is proved (#468).
-<!-- #467: "The model-check fixtures are re-recorded, and the generators check their scenarios (#467)." Add when merged. -->
+- The model-check fixtures are re-recorded, and the generators check their scenarios (#467).

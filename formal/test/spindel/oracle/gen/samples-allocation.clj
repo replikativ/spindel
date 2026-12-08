@@ -1,18 +1,21 @@
-;; From the repository root:
-;; clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-allocation.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-allocation.clj
 (ns samples-allocation
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [await await-all await-any spin task track]]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.testing.verify :as verify]))
+            [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]))
 
-(defn- record! [name scenario]
+(defn- record!
+  "Records `scenario`'s log; `expect` states the logged event the scenario exists for."
+  [name scenario expect]
   (let [w (core/world {:verify? true :slice-ms nil :hook (verify/projecting-hook)})]
     (try
       (core/with-world w
         (scenario w)
         (core/host-call! w (constantly nil))
         (let [items (verify/log w)]
+          (expect items)
           (spit (str "formal/test/spindel/oracle/allocation-" name ".edn")
                 (verify/recording-edn items true))))
       (finally
@@ -119,10 +122,19 @@
         (core/release-world! w)
         (assert (= true (core/await-complete w 5000 ::timeout)))))))
 
-(record! "restore-unread" unread-dependency!)
-(record! "restore-repeated" repeated-restoration!)
-(record! "task-signal" task-read!)
-(record! "restore-valid" #(restore! % false))
-(record! "restore-stale" #(restore! % true))
-(record! "restore-pinned" restore-pinned!)
+(record! "restore-unread" unread-dependency!
+         #(gs/expect-item! % :dispatch "restore-unread: the owner reruns on the next observation"))
+(record! "restore-repeated" repeated-restoration!
+         #(do (gs/expect! (= 3 (count (gs/entries % :observe true))) "restore-repeated: three observations")
+              (gs/expect-no-item! % :dispatch "restore-repeated: every observation restores without a rerun")))
+(record! "task-signal" task-read!
+         #(gs/expect-item! % :spawn-top "task-signal: a task reads the signal"))
+(record! "restore-valid" #(restore! % false)
+         #(gs/expect-no-item! % :dispatch "restore-valid: the second observation restores without a rerun"))
+(record! "restore-stale" #(restore! % true)
+         #(do (gs/expect-item! % :write "restore-stale: the tracked signal is written")
+              (gs/expect-item! % :dispatch "restore-stale: the stale computation reruns")))
+(record! "restore-pinned" restore-pinned!
+         #(do (gs/expect-item! % :pin "restore-pinned: D is pinned")
+              (gs/expect-item! % :fork-host "restore-pinned: a fork after the restoration")))
 (check-restored-site!)

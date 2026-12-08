@@ -24,12 +24,10 @@
 ;; Sidecar (every sample, `log-sample-N-observations.edn`): as samples-refusals.clj, plus per task `:local`
 ;; (K-LOCAL, the fork-local mark).
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-fork-local.clj
 ;; First generated from e758834 (feat/v2-fork-local); regenerated against engine-v2 c6cf776d (2026-12-02, the
 ;; projections carry roots 5 and 6 and close failures).
 ;; Generated logs are registered in oracle_test.clj (`fork-local-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-fork-local.clj
 (ns samples-fork-local
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]
@@ -37,6 +35,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -71,7 +70,13 @@
            wid (f w rw/ID)
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
-           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
+           ;; a finished world has relinquished its lineage (SF2): it views the rows it holds and
+           ;; its own; a seen inherited row it no longer holds reads as removed (`removed-rows`)
+           finished? (f w rw/W-FINISHED)
+           own? (fn [row] (= wid (rw/epoch-world (rw/stamp row))))
+           rows (into {} (keep (fn [[id row]] (when (or (not finished?) (contains? live id) (own? row))
+                                                [id (#'impl/peek-row w row)])))
+                      (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))
            _ (when-let [o (#'impl/owner-world w)] (swap! owners assoc wid (f o rw/ID)))]
        {:complete? (core/complete? w)
@@ -110,11 +115,24 @@
 
 (defn- sidecar [] {:sc (atom []) :seen (atom {}) :owners (atom {})})
 
+(defn- removed-rows
+  "Observation `o` of world `n` with the task and scope rows seen at the previous checkpoint and no
+   longer held read as removed. Only a finished world drops a seen row from its view: it has
+   relinquished its lineage (SF2, spec §8.1 F5), so an inherited row no longer resolves, and the
+   ledger reads a row the world does not hold as removed (a task done, retired and complete; a scope
+   gone and complete)."
+  [sc n o]
+  (let [p (get (:obs (peek sc)) n)
+        gone (fn [m k f] (reduce (fn [m [id e]] (if (contains? m id) m (assoc m id (f e)))) m (get p k)))]
+    (cond-> o
+      p (update :tasks gone :tasks #(assoc % :done? true :retired? true :srow-present? false :complete? true))
+      p (update :scopes gone :scopes (fn [_] {:open? false :present? false :complete? true})))))
+
 (defn checkpoint! [{:keys [sc seen owners]} worlds step]
   (Thread/sleep 60)
   (swap! sc conj {:step step
                   :log-length (into (sorted-map) (map (fn [[n w]] [n (count (verify/log w))])) worlds)
-                  :obs (into (sorted-map) (map (fn [[n w]] [n (obs w seen owners)])) worlds)}))
+                  :obs (into (sorted-map) (map (fn [[n w]] [n (removed-rows @sc n (obs w seen owners))])) worlds)}))
 
 (defn finish! [n worlds {:keys [sc]} acc & [compact?]]
   (doseq [[nm w] worlds]
@@ -124,6 +142,8 @@
   (prn :sample n :divergences @acc))
 
 (defn- settle [] (Thread/sleep 80))
+(defn- items [w] (mapv :item (verify/log w)))
+(defn- retired-first! [n w] (gs/expect! (= [:retire-local] (first (items w))) (str n ": [:retire-local] is the derived world's first item")))
 (defn- in [w g] (core/with-world w (g)))
 
 ;; 51
@@ -142,6 +162,10 @@
     (core/release-world! c) (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 51 c)
+    (gs/expect-item! (verify/log w) #(and (= :spawn-top (first %)) (true? (peek %))) "51: a fork-local task is spawned")
+    (gs/expect-item! (verify/log c) :complete "51: the waiter completes in the child")
+    (gs/expect-agrees! acc "51")
     (finish! 51 ws sc acc)))
 
 ;; 52
@@ -158,6 +182,10 @@
     (core/release-world! c) (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 52 c)
+    (gs/expect-item! (verify/log w) #(= [:arm (second %) :timer] (take 3 %)) "52: the local clock arms timers in the root")
+    (gs/expect-no-item! (verify/log c) #(#{:arm :resource-fire} (first %)) "52: no timer of the local clock in the child")
+    (gs/expect-agrees! acc "52")
     (finish! 52 ws sc acc)))
 
 ;; 53
@@ -175,6 +203,10 @@
     (core/release-world! c) (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 53 c)
+    (gs/expect! (= [2] (map #(nth (:item %) 2) (gs/entries (verify/log c) :resource-fire true)))
+                "53: only the unmarked offload fires in the child, with an error (::forked)")
+    (gs/expect-agrees! acc "53")
     (finish! 53 ws sc acc)))
 
 ;; 54
@@ -192,14 +224,17 @@
     (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (gs/expect! (= [[:retire-local] [:release-world]] (items c)) "54: [:retire-local], then [:release-world], no cleanup entry")
+    (gs/expect! (core/complete? c) "54: the released child completes")
+    (gs/expect-agrees! acc "54")
     (finish! 54 ws sc acc)))
 
 ;; 55
 (let [acc (atom []) sc (sidecar) w (vworld acc) kid (promise) refused (promise)]
   (let [d (in w #(core/deferred))
         _ (in w #(task-with {:fork-local? true}
-                   (try (core/fork) (catch Throwable e (deliver refused (ex-data e))))
-                   (await d)))
+                            (try (core/fork) (catch Throwable e (deliver refused (ex-data e))))
+                            (await d)))
         _ (settle)
         _ (in w #(task (let [[side c] (core/fork)]
                          (if (= :parent side) (do (deliver kid c) (await d)) :child-side))))
@@ -207,12 +242,17 @@
         _ (settle)
         ws {:root w :child c}]
     (prn :55-refused (deref refused 2000 :none))
+    (gs/expect! (map? (deref refused 2000 :none)) "55: a (fork) in a local run is refused")
     (checkpoint! sc ws :forked)
     (core/release-world! c)
     (core/deliver! d 1)
     (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 55 c)
+    (gs/expect! (= 1 (count (gs/entries (verify/log w) :fork true))) "55: one fork effect, the unmarked run's")
+    (gs/expect-item! (verify/log c) :complete "55: the forker resumes and completes in the child")
+    (gs/expect-agrees! acc "55")
     (finish! 55 ws sc acc)))
 
 ;; 56
@@ -231,6 +271,9 @@
     (core/release-world! c) (core/deliver! d 2) (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 56 c)
+    (gs/expect! (= 1 (count (gs/entries (verify/log c) :complete true))) "56: only the unmarked loop resumes in the child")
+    (gs/expect-agrees! acc "56")
     (finish! 56 ws sc acc)))
 
 ;; 57
@@ -246,16 +289,22 @@
         ws {:root w :instance inst}]
     (checkpoint! sc ws :instantiated)
     (core/activate! inst 10)
-    (prn :57-instance-value (core/value (core/in-world inst h) 1000 :timeout))
+    (let [v (core/value (core/in-world inst h) 1000 :timeout)]
+      (prn :57-instance-value v)
+      (gs/expect! (= 11 v) "57: the instance resumes with the activation's value"))
     (settle)
     (checkpoint! sc ws :activated)
     ;; a fork-local run's publication: instantiate is refused (a throw, no item)
     (let [lh (in w #(task-with {:fork-local? true} (inc (core/savepoint :sp 2))))
           _ (settle)
           lpub (second @pubs)]
-      (prn :57-local-instantiate (try (core/instantiate lpub) :accepted (catch clojure.lang.ExceptionInfo e (ex-data e))))
+      (let [r (try (core/instantiate lpub) :accepted (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+        (prn :57-local-instantiate r)
+        (gs/expect! (map? r) "57: instantiate of a local run's publication is refused"))
       (core/resume! lpub 41)
-      (prn :57-local-in-place (core/value lh 1000 :timeout)))
+      (let [v (core/value lh 1000 :timeout)]
+        (prn :57-local-in-place v)
+        (gs/expect! (= 42 v) "57: the local publication resumes in place")))
     (core/release-world! inst)
     (core/await-complete inst 2000 :timeout)
     (core/resume! pub 1)
@@ -263,6 +312,11 @@
     (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 57 inst)
+    (let [is (items inst)
+          at (fn [t] (first (keep-indexed (fn [i x] (when (= t (first x)) i)) is)))]
+      (gs/expect! (and (at :resource-fire) (< (at :retire-local) (at :resource-fire))) "57: the sibling is retired before the activation"))
+    (gs/expect-agrees! acc "57")
     (finish! 57 ws sc acc)))
 
 ;; 58
@@ -271,7 +325,7 @@
         s (in w #(core/signal 0))
         scope (promise) inner (promise) linner (promise)
         _ (in w #(task-with {:fork-local? true}
-                   (let [x (impl/open-scope!)] (deliver scope x) (await d) (impl/close-scope-fx! x))))
+                            (let [x (impl/open-scope!)] (deliver scope x) (await d) (impl/close-scope-fx! x))))
         _ (in w #(task (deliver inner (task (await d))) (await d)))
         _ (in w #(task-with {:fork-local? true} (deliver linner (task (await d))) (await d)))
         k (deref inner 1000 nil)
@@ -281,6 +335,7 @@
         _ (impl/detach-to! lk (impl/root-scope w))
         _ (settle)
         _ (prn :58-marks (core/fork-local? k) (core/fork-local? lk))
+        _ (gs/expect! (and (not (core/fork-local? k)) (core/fork-local? lk)) "58: the detached tasks keep their marks")
         c (core/fork! w)
         ws {:root w :child c}]
     (checkpoint! sc ws :forked)
@@ -290,6 +345,10 @@
     (core/release-world! c) (core/deliver! d 1) (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 58 c)
+    (gs/expect-item! (verify/log w) :detach "58: detach of an unmarked task into a local scope is refused" false)
+    (gs/expect-item! (verify/log w) :detach "58: a local task is detached to root")
+    (gs/expect-agrees! acc "58")
     (finish! 58 ws sc acc)))
 
 ;; 59
@@ -308,7 +367,9 @@
     (checkpoint! sc ws :forked)
     (core/write! (core/in-world c s) 1)
     (settle)
-    (prn :59-child-taker (core/value (core/in-world c taker) 1000 :timeout))
+    (let [v (core/value (core/in-world c taker) 1000 :timeout)]
+      (prn :59-child-taker v)
+      (gs/expect! (map? v) "59: the child's taker is woken with an error (the source closed)"))
     (checkpoint! sc ws :entered)
     (core/release-world! c)
     (core/post! m :x)
@@ -316,6 +377,8 @@
     (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 59 c)
+    (gs/expect-agrees! acc "59")
     (finish! 59 ws sc acc)))
 
 ;; 60
@@ -333,4 +396,7 @@
     (core/release-world! c) (core/deliver! d 1) (core/release-world! w)
     (settle)
     (checkpoint! sc ws :released)
+    (retired-first! 60 c)
+    (gs/expect-item! (verify/log c) :cancel "60: the cancel of the retired local task is a no-op (refused)" false)
+    (gs/expect-agrees! acc "60")
     (finish! 60 ws sc acc)))

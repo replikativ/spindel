@@ -1,12 +1,13 @@
 ;; Oracle sample 1, reconstructed from its legacy log (no generator in the repository): a
 ;; computation tracks a signal, is observed, the signal is written, the observer is withdrawn.
 ;; Samples 2 and 3 were sample 4's scenario; sample 4 is their regeneration.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-legacy-1.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-legacy-1.clj
 (ns samples-legacy-1
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin track]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -26,6 +27,10 @@
       (unobserve)
       (Thread/sleep 50)
       (prn :sample-1 @seen)
+      (gs/expect! (= [2 4] @seen) "1: the observer sees the value before and after the write")
+      (gs/expect-item! (verify/log w) :write "1: the signal is written")
+      (gs/expect-item! (verify/log w) :unobserve "1: the observer is withdrawn")
+      (gs/expect-agrees! acc "1")
       (prn (dump! (str dir "log-sample-1.edn") (verify/log w)))
       (prn :divergences @acc))))
 

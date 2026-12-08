@@ -891,18 +891,30 @@
   [w n]
   (loop [w w] (if (< (:next-id w) n) (recur (s/bump w)) w)))
 
+(defn skip-relatives
+  "F7: `w`'s allocator raised toward `n` through the ids the world did not take for itself (`ev`, the
+  entry's recorded `:relative-ids`: the family's other worlds' ids and the ids naming a world, such
+  as a savepoint basis taken after its arm or a fork whose `init-state` threw), stopping at the
+  first id that is the world's own. Replay skips the shared
+  counter only on that evidence: an id the world itself took is the model's to allocate, so a local
+  over-allocation stays a divergence."
+  [w n ev]
+  (loop [w w] (if (and n (< (:next-id w) n) (contains? ev (:next-id w))) (recur (s/bump w)) w)))
+
 (defn align
   "Family logs: the allocator before `it`, from the committed projection: the largest value at
-  or above the model's from which the item is accepted and ends at the projection's `next-id`
-  (the item itself takes at most 8 ids). `w` when there is none."
-  [w it proj]
+  or above the model's, reached through relatives' ids only (`skip-relatives`), from which the
+  item is accepted and ends at the projection's `next-id` or at a relative's id the item's own
+  ids precede (the item itself takes at most 8 ids). `w` when there is none."
+  [w it proj ev]
   (or (when-let [n (:next-id proj)]
         (first (for [k (range 9)
                      :let [m (- n k)]
                      :when (>= m (:next-id w))
-                     :let [w2 (skip-to w m)
-                           o (en/world-step w2 it)]
-                     :when (and (:accepted o) (= n (:next-id (:world o))))]
+                     :let [w2 (skip-relatives w m ev)]
+                     :when (= m (:next-id w2))
+                     :let [o (en/world-step w2 it)]
+                     :when (and (:accepted o) (= n (:next-id (skip-relatives (:world o) n ev))))]
                  w2)))
       w))
 
@@ -1175,12 +1187,22 @@
 
 (defn stage-b-log? [log] (boolean (some #(#{:owned-done :normalize} (first (:item %))) log)))
 
+(def ^:dynamic *lexical-steps*
+  "When bound to an atom, `replay` adds each lexical-family step it takes, `{:w :owners :world-id :item :out}`:
+  `(family-lexical-raw cells world-id item) = out` where `cells` maps every world id to a cell of `w` owned by
+  `(get owners id 0)` (kernel replay restates them as certificates)."
+  nil)
+
 (defn- lexical-step [w world-id native-resources request-events [tag & args]]
   (let [path (:owners (last args))
         owners (into {} (map vec (partition 2 1 path)))
         cells (fn [id] (sys/map->Cell {:world w :owner (get owners id 0) :unborn false :rpend false}))
         apply-item (fn [kind & fields]
-                     (sys/family-lexical-raw cells world-id (into [(:idx (get @lexical-ctors kind))] fields)))]
+                     (let [it (into [(:idx (get @lexical-ctors kind))] fields)
+                           out (sys/family-lexical-raw cells world-id it)]
+                       (when *lexical-steps*
+                         (swap! *lexical-steps* conj {:w w :owners owners :world-id world-id :item it :out out}))
+                       out))]
     (case tag
       :finally-enter (let [[run region] args] (apply-item :register run region))
       :finalizer-enter (let [[run region outcome [value prior] success failure] args]
@@ -1412,6 +1434,7 @@
                :n-real (count (filter #(= :real (:class %)) divs))
                :n-granularity (count (filter #(= :granularity (:class %)) divs))))
       (let [{:keys [item accepted proj allocator-before witnesses] :as entry} (nth log i)
+            ev (set (:relative-ids entry))
             w (if allocator-before (skip-to w allocator-before) w)
             ctx {:w w :post proj :prev prev}
             a (adapt fmt ctx item)
@@ -1425,7 +1448,7 @@
           (and unborn? (= :release-world (first item))
                (not-any? #(and (:accepted %) (= :resource-fire (first (:item %)))) (take i log)))
           (let [_ (vreset! *e4-released* true)
-                w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
+                w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-relatives (:next-id proj) ev))
                 ;; E4's discard runs no obligation (phase :discard): no supply
                 ds (into (if proj (diff proj (world->proj w1)) []) (supply-diffs (:supply entry) {}))
                 div? (or (not= accepted true) (seq ds))]
@@ -1435,7 +1458,7 @@
                                                      :accepted {:engine accepted :model true}
                                                      :n-diffs (count ds) :diffs (vec (take max-diffs ds)) :diffs-all ds}))))
           (:lexical a)
-          (let [w0 (if (and family? proj (nil? allocator-before)) (skip-to w (:next-id proj)) w)
+          (let [w0 (if (and family? proj (nil? allocator-before)) (skip-relatives w (:next-id proj) ev) w)
                 exit? (= :finalizer-exit (first item))
                 cut (when exit? (nth item 9 nil))
                 observed-cut (when exit? (get finalizer-cuts [world-id (second item) (nth item 2)]))
@@ -1485,7 +1508,7 @@
           (or (:owned-done a) (:normalize a))
           (let [w1 (cond-> (if-let [[sc c] (:owned-done a)] (ow/owned-done-world w sc c) (ow/drain-world w norm0))
                      ;; id-less items: the family counter (W-NEXT) moves with the relatives' allocations
-                     (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
+                     (and family? proj (nil? allocator-before)) (skip-relatives (:next-id proj) ev))
                 ds (if proj (diff proj (world->proj w1)) [])
                 div? (or (not= accepted true) (seq ds))]
             (recur (inc i) w1 (or proj prev)
@@ -1528,7 +1551,7 @@
                 s0 (when pre (checked-step w pre))
                 w0 (if s0 (:world s0) w)
                 n0 (:next-id w0)
-                w0 (if (and family? main (nil? allocator-before)) (align w0 main proj) w0)
+                w0 (if (and family? main (nil? allocator-before)) (align w0 main proj ev) w0)
                 ;; §4.3: the alias identities of the obligations the item runs; refused once released (no live
                 ;; obligation after T21): a supply there is a divergence
                 [w0 ev-refused] (reduce (fn [[w rs] it] (let [o (en/raw w it)] [(:world o) (if (:accepted o) rs (conj rs it))]))
@@ -1543,6 +1566,12 @@
                                           (assoc o2 :failed-flags (into (:failed-flags o) (:failed-flags o2)))))
                              {:world (:world s1) :failed-flags []} first-items))
                 w1 (cond s2 (:world s2) s1 (:world s1) :else w0)
+                ;; F7, after the item: the family counter is shared and the projection reads it at the commit, so a
+                ;; relative's allocation can land after the item's own ids and before the projection (two worlds
+                ;; committing concurrently). Only the recorded relatives' ids are skipped (`skip-relatives`); `align`
+                ;; is the same before the item.
+                n1 (:next-id w1)
+                w1 (if (and family? main (nil? allocator-before) proj) (skip-relatives w1 (:next-id proj) ev) w1)
                 m-acc (if main (:accepted s1) true)
                 issues (refusal-state-issues w0 refusal-state? entry)
                 acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))
@@ -1563,7 +1592,7 @@
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))
                 div? (or (not= accepted m-acc) (seq ds) (seq ff) (and s0 (not (:accepted s0))))
                 acc (cond-> (keep (update (update acc (if main :checked :markers) inc)
-                                          :skipped-ids + (- (:next-id w0) n0)) w1)
+                                          :skipped-ids + (- (:next-id w0) n0) (- (:next-id w1) n1)) w1)
                       pre (update :implicit-schedules inc)
                       (seq cl) (update :implicit-cleanup (fnil + 0) (quot (count cl) 2))
                       (seq ex) (update :implicit-exits (fnil + 0) (count ex))
@@ -1590,6 +1619,13 @@
 
 (defn run-file [path & opts] (summary (apply replay (read-log path) opts)))
 
+(defn worlds
+  "The model world after each entry of the single-world log `log`, one per entry, as `replay` steps it
+  (lexical items, the implicit steps of archived formats, the recorded refusals). For checks over every
+  commit's world; a bare `(adapt ...)` + `world-step` misses the items `adapt` routes to the lexical family."
+  [log & opts]
+  (:worlds (apply replay log :worlds? true opts)))
+
 ;; ===========================================================================
 ;; C1 world completion (spec T21, Z#67): derived state, compared against the engine's
 ;; host-observation sidecar (`log-sample-N-observations.edn`: a vector of {:step :log-length {world
@@ -1599,9 +1635,12 @@
 ;;   complete?  released and (an unborn instance, or no run left and every owned child world
 ;;              complete); a child world counts from its creation commit in its owner's log
 ;;   kids       the accepted children that are not complete (and not collected): exact (nil = 0). A
-;;              child counts for its owner from its acceptance: at its creation, or, for a host fork
-;;              into a busy owner, from the checkpoint `:accepted-from` (the owner's queued internal
-;;              item: sample 23a); an instance from its activation
+;;              child counts for its owner from its creation: a host fork's obligation is reserved
+;;              before its commit, under the source's gate for the default owner and, for a
+;;              designated owner, before its holder is dispatched, also into a busy owner (spec
+;;              §8.1 F7, sample 23a); an instance from its activation. A designated owner already
+;;              closing reserves nothing (F7): no fixture has it, and telling it apart would need
+;;              the reservation's evidence (the engine's close events), so every born host fork counts
 ;; Tokens are the engine's exactly-once bookkeeping of the same relation and are not compared.
 
 (defn read-observations [path]
@@ -1730,12 +1769,10 @@
                             #{})))
         withdrawals (vec (mapcat (fn [[k x]] (map (fn [[step j]] [k step j]) (:withdraw x))) spec))
         c1 (fn [idx log-length]
-             (let [accepted? (fn [c] (let [a (:accepted-from (spec c))]
-                                       (and (or (nil? a) (>= idx (step-idx a)))
-                                            ;; an instance is accepted at its activation (activate!)
-                                            (or (not= :instance (:kind (spec c)))
-                                                (some #(and (:accepted %) (= :resource-fire (first (:item %))))
-                                                      (take (get log-length c 0) (:log (spec c))))))))
+             (let [accepted? (fn [c] ;; an instance is accepted at its activation (activate!)
+                               (or (not= :instance (:kind (spec c)))
+                                   (some #(and (:accepted %) (= :resource-fire (first (:item %))))
+                                         (take (get log-length c 0) (:log (spec c))))))
                    at (fn [k] (at* k (get log-length k 0)))
                    exists? (fn [k] (let [{:keys [at] parent :from} (spec k)]
                                      (or (nil? parent) (> (get log-length parent 0) at))))

@@ -1319,7 +1319,8 @@
       :kind :dep,
       :at 2,
       :debtor 9}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [15]}
   {:item [:handle-drop 9],
    :accepted true,
    :proj
@@ -1412,7 +1413,8 @@
       :kind :dep,
       :at 2,
       :debtor 9}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [16 17 18 19 20 21 22 23 24]}
   {:item [:handle-drop 4],
    :accepted true,
    :proj

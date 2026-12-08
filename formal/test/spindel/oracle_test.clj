@@ -103,8 +103,8 @@
   (let [res (aligned 4 43)
         l (mapv :item (log 4))]
     (is (nil? (:implicit-exits res)) "the logged slice-exit, no implicit one")
-    (is (= [[:cancel 29] [:finalize 29] [:finally-exit 29] [:finally-leave 29] [:slice-exit 29]] (subvec l 37 42))
-        "run 29: cancelled in its clause region, the cleanup slice closes it and returns"))
+    (is (= [[:cancel 29] [:finalize 29] [:finalizer-enter 29] [:finalizer-exit 29] [:slice-exit 29]] (map #(subvec % 0 2) (subvec l 37 42)))
+        "run 29: cancelled in its clause region (a lexical finalizer region since 2405952d), the cleanup slice closes it and returns"))
   (testing "strict: only the mailbox state remains"
     (let [res (o/replay (log 4) :strict? true)]
       (is (= #{[:sources 6 :state]} (set (mapcat cells (:divergences res))))))))
@@ -138,7 +138,7 @@
         w9 (reduce (fn [w c] (:world (en/world-step w (:item (o/adapt :table {:post (:proj c)} (:item c))))))
                    s/empty-world (take 10 log7))]
     (is (nil? (:implicit-exits res)) "Z#49: the logged slice-exit, no implicit one")
-    (is (= [:finally-leave 15] (:item (nth log7 19))) "C1 A5: the clause's end (regenerated, spindel #268)")
+    (is (= [:finalizer-exit 15] (subvec (:item (nth log7 19)) 0 2)) "C1 A5: the clause's end (the lexical region's exit since 2405952d)")
     (is (= [:slice-exit 15] (:item (nth log7 20))))
     (is (not (s/edge-has w9 12)) "Z#48: edge 12 consumed in the track commit")
     (is (= {} (get-in (nth log7 9) [:proj :edges 12] {})) "the engine agrees")
@@ -313,7 +313,7 @@
       (is (= s/ph-armed (:phase (edge w 15))) "E = 15 re-armed for the restart")
       (is (nil? (edge w 16)) "the sibling at E's site is cut (Z#59)"))
     (is (nil? (edge (nth ws 19) 15)) "T12 releases the skipped entry edge")
-    (is (= [:write 4 21] (:item (nth log13 23))))
+    (is (= [:write 4 20] (:item (nth log13 23))))
     (let [w (nth ws 24)]
       (is (empty? (filter :marked (:edges w))) "the write marks nothing")
       (is (= [0 true] ((juxt :pending #(= (:epoch %) (:done-epoch %))) (comp w 6))) "6 stays live"))))
@@ -416,7 +416,24 @@
     (is (= [18 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent, across the fork")
     (is (= [[:complete 10 2 8 0 :none] [:link-demand 3 18]] (map :item (subvec cl 4 6))) "::forked, then a restart")
     (is (= [16 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child, from the parent's world at the fork")
-    (is (= 25 (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")))
+    ;; the two worlds take the family's next two ids in either order: the child's next is the one its own
+    ;; link-realize item names, not the parent's
+    (let [next-of (fn [l] (some #(when (= [:link-realize 3] (take 2 (:item %))) (peek (:item %))) l))
+          cn (next-of cl)]
+      (is (= cn (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")
+      (is (= #{25 26} #{cn (next-of (log "19-parent"))}) "the parent's next is the other id"))))
+
+;; F7: replay skips the family counter only through the ids the entry records as the relatives'
+;; (`:relative-ids`, verify/projecting-hook). One id more on the child's last projection (review of #467:
+;; 28 -> 29) is a local over-allocation no relative explains, and diverges.
+(deftest family-counter-skip-needs-relatives-evidence
+  (let [{:keys [cl pr at]} (c0-family "19-parent" "19-child")
+        replay-child #(o/replay % :family? true :init (o/derive-world (nth (:worlds pr) at) 0))
+        j (dec (count cl))
+        bad (update-in cl [j :proj :next-id] inc)]
+    (is (some :relative-ids (concat (log "19-parent") cl)) "the family records relatives' ids")
+    (is (zero? (:n-divergences (replay-child cl))))
+    (is (= [j] (map :commit (:divergences (replay-child bad)))) "the extra id diverges")))
 
 ;; sample 20: a push stream (its first tail = the stream's id + 1, no item of its own), appended to
 ;; before and after a host fork, then closed in both worlds (the tail realizes the end).
@@ -427,7 +444,8 @@
     (is (= [s/sk-stream 4] ((juxt :kind :tail) (src w0 3))) "the stream and its first tail")
     (is (= [s/sk-link 3 0] ((juxt :kind :tail :version) (src w0 4))) "a push link of stream 3")
     (is (= [14 0 0] ((juxt :checked :n-divergences :resyncs) pr)))
-    (is (= [:append 3 10 16] (:item (first cl))))
+    ;; the value's interned id is not pinned: the family's intern table is shared, and the worlds intern concurrently
+    (is (= [:append 3 16] ((juxt #(nth % 0) #(nth % 1) #(nth % 3)) (:item (first cl)))))
     (is (= [7 0 0] ((juxt :checked :n-divergences :resyncs) cr)))
     (let [w (nth (:worlds cr) 3)]
       (is (= [false 1 0] [(:open (src w 3)) (:version (src w 16)) (:next (src w 16))]) "closed: the tail is the end"))))
@@ -457,9 +475,9 @@
    "23a" (let [s (log "23a-src") fh (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) s)]
            {:src {:log s :kind :root}
             :owner {:log (log "23a-owner") :from :src :kind :fork-host :at (first fh)}
-            ;; a host fork into a busy owner: the acceptance is an owner-internal item, queued until
-            ;; the owner's gate frees (checkpoint :owner-free)
-            :child {:log (log "23a-child") :from :src :owner :owner :kind :fork-host :at (second fh) :accepted-from :owner-free}})
+            ;; a host fork into a busy owner: the owner's obligation is reserved at the fork, before the
+            ;; holder is published through its ingress (F7), so the owner counts the child at once
+            :child {:log (log "23a-child") :from :src :owner :owner :kind :fork-host :at (second fh)}})
    "23b" (let [p (log "23b-parent")]
            {:parent {:log p :kind :root}
             :instance {:log (log "23b-instance") :from :parent :kind :instance :at (c1-idx p #(= [:arm 4 :savepoint] (take 3 %)))}})
@@ -567,10 +585,10 @@
 (deftest c1-sample-shapes
   (is (= [[:cancel 4] [:finalize 4]] (map :item (subvec (log "22-parent") 17 19))) "22: one cancel item for the subtree")
   (is (= [[:release-world]] (map :item (log "24-instance"))) "24: the unborn instance's release")
-  (is (not-any? #(= :await (first (:item %))) (drop 6 (log "25-w"))) "25: the refused finalizer await is no item")
+  (is (= [false] (keep #(when (= :await (first (:item %))) (:accepted %)) (drop 6 (log "25-w")))) "25: the finalizer's await is refused")
   (is (= [:arm 4 :op] (take 3 (:item (first (filter #(= :arm (first (:item %))) (log "26a-w")))))) "26: await-op arms an :op resource")
   (let [l (map :item (log "28-w"))]
-    (is (= [[:release-world] [:finalize 7] [:finally-exit 7] [:finally-leave 7] [:slice-exit 7]] (take-last 5 l))
+    (is (= [[:release-world] [:finalize 7] [:finalizer-enter 7] [:finalizer-exit 7] [:slice-exit 7]] (map #(vec (take 2 %)) (take-last 5 l)))
         "28: the clause ends, the slice returns (no write to the collected signal, Z#68)")
     (is (not-any? #(#{:observe :pin :host-await} (first %)) (drop-while #(not= [:release-world] %) l))
         "28: no root after the release (the cleanup slice's observe/pin are refused, no item)")))
@@ -621,16 +639,24 @@
   (let [pl (log p)
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i x] (when (= :fork-host (first (:item x))) i)) pl))]
+    ;; derive-world: the child starts from the cut (inherited rows' handles 0, fork = snapshot)
     {:pl pl :pr pr :at at :basis (o/derive-world (nth (:worlds pr) at) 0) :cl (when c (vec (filter :proj (log c))))}))
 (defn- cur4 [f] (fn [x] (fn [b] (fn [p] (fn [c] (f x b p c))))))
 
 ;; 39: [:write 3 7] and [:post 4 8], admitted before the seal and processed after it, are refused in the item
 (deftest sample-39-seal
-  (let [{:keys [pr basis]} (c2-fork "39-parent" nil)
+  (let [{:keys [pl pr basis]} (c2-fork "39-parent" nil)
         cl (log "39-child")
-        cr (o/replay cl :family? true :init basis :sealed-from 1 :worlds? true)]
-    (is (= [3 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
-    (is (= [[:write 3 7] [:post 4 8]] (map :item (filter #(false? (:accepted %)) cl))))
+        cr (o/replay cl :family? true :init basis :sealed-from 1 :worlds? true)
+        refused (map :item (filter #(false? (:accepted %)) cl))]
+    ;; the parent's handle drops (T19) follow its fork when the collector runs before the dump
+    (is (= [(count pl) 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
+    (is (= [:create-source-top :create-source-top :fork-host]
+           (map (comp first :item) (remove #(= :handle-drop (first (:item %))) pl)))
+        "besides handle drops, the parent creates two sources and forks")
+    ;; the queued write and post are processed in their admission order, which the two host threads race for
+    (is (= #{[:write 3] [:post 4]} (set (map #(subvec % 0 2) refused))))
+    (is (= #{7 8} (set (map peek refused))) "each refused item takes the next id")
     (is (= [3 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child: both refused, as the model's seal")
     (is (= 2 (:n-divergences (o/replay cl :family? true :init basis))) "unsealed, the model would take both")))
 
@@ -648,6 +674,9 @@
         refuse (cur4 (fn [_ _ _ _] nil))
         value (cur4 (fn [_ b pv cv] (c2-id (+ (c2-val pv) (- (c2-val cv) (c2-val b))))))]
     (is (= [(count pl) 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
+    (is (= [:create-source-top :create-source-top :fork-host :write :write :write]
+           (map (comp first :item) (remove #(= :handle-drop (first (:item %))) pl)))
+        "besides handle drops, the parent creates two sources, forks and writes three times")
     (is (= [(count cl) 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child")
     (is (= [[:write 4 7] [:write 3 5] [:write 4 8]] (map :item (subvec pl (inc at) (+ at 4)))) "the parent's write, then the merge's")
     (is (= #{3 4} (set (sys/diff child basis))))
@@ -1632,7 +1661,7 @@
           cid (second (:item (first dispatches)))
           deps (fn [commit] (into {} (filter #(and (= cid (:creditor (val %)))
                                                    (= :dep (:kind (val %)))))
-                                   (get-in commit [:proj :edges])))]
+                                  (get-in commit [:proj :edges])))]
       (is (= (count entries) (:checked replay)) scenario)
       (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)) scenario)
       (case scenario
@@ -1767,7 +1796,7 @@
         model (o/replay-family family :strict? true :close-events events)
         wid (get-in family [:target :engine-id])
         start (inc (first (keep-indexed #(when (= [:release-world] (:item %2)) %1)
-                                       (get-in family [:target :log]))))
+                                        (get-in family [:target :log]))))
         at (first (keep-indexed #(when (= [:terminal wid] (subvec %2 0 2)) %1) events))]
     (is (= at (:index (o/check-close-events (assoc-in events [at 2] start) family model)))))
   (let [base s/empty-world
@@ -2021,10 +2050,32 @@
 ;; The legacy exception holds for the shipped fixture's canonical path only: the same format-less journal under a
 ;; listed name at another path is refused.
 (deftest a-legacy-fixture-is-matched-by-its-canonical-path
-  (let [raw (edn/read-string (slurp (str dir "log-sample-19-child.edn")))
+  (let [raw (edn/read-string (slurp (str dir "log-sample-z77-unrelated-cleanup-child.edn")))
         read? #(try (o/recorded-log % raw) true (catch clojure.lang.ExceptionInfo _ false))]
     (is (vector? raw) "the shipped fixture has no format")
-    (is (read? (str dir "log-sample-19-child.edn")) "at its path: read, normalized")
-    (is (read? (str dir "../oracle/log-sample-19-child.edn")) "the same file by another spelling")
-    (is (not (read? (str dir "new/log-sample-19-child.edn"))) "elsewhere under the listed name: refused")
-    (is (not (read? "log-sample-19-child.edn")) "a bare name: refused")))
+    (is (read? (str dir "log-sample-z77-unrelated-cleanup-child.edn")) "at its path: read, normalized")
+    (is (read? (str dir "../oracle/log-sample-z77-unrelated-cleanup-child.edn")) "the same file by another spelling")
+    (is (not (read? (str dir "new/log-sample-z77-unrelated-cleanup-child.edn"))) "elsewhere under the listed name: refused")
+    (is (not (read? "log-sample-z77-unrelated-cleanup-child.edn")) "a bare name: refused")))
+
+;; sample 93 (T19, generator oracle/gen/samples-handle-drops.clj): four generations ended by `release!` (ordinary
+;; drops: projected commits, compared in strict replay) and one by collection (the metadata path's bare entry, no
+;; projection). The world's projection taken under its gate after the five drops (the -observations sidecar) is
+;; compared with the model's world at that point, so the collected drop's state is checked too.
+(deftest sample-93-handle-drops
+  (let [l (log "93-w")
+        res (o/replay l :strict? true :worlds? true)
+        drops (filter #(and (:accepted %) (= :handle-drop (first (:item %)))) l)
+        ids (map (comp second :item) drops)
+        kept (last (:item (first (filter #(= :create-source-top (first (:item %))) l))))
+        {:keys [at proj]} (first (o/read-log (str dir "log-sample-93-observations.edn")))]
+    (is (= [(count l) 0 0] ((juxt :checked :n-divergences :resyncs) res)) "every commit, the drops included")
+    (is (= 5 (count ids) (count (set ids))) "one drop per generation")
+    (is (= [4 1] (map count ((juxt filter remove) :proj drops))) "four ordinary drops with projections, one bare")
+    (is (not-any? #{kept} ids) "the kept generation does not end")
+    (is (= (inc (.indexOf ^java.util.List (vec l) (last drops))) at) "the state is taken right after the five drops")
+    (is (= :release-world (first (:item (nth l at)))) "and before the world's release")
+    (is (= [] (o/diff proj (o/world->proj (nth (:worlds res) (dec at))))) "the state after the drops agrees")
+    (doseq [id ids]
+      (is (contains? #{nil 0} (some #(get-in proj [% id :handles]) [:sources :comps :tasks]))
+          (str "93: no handle left on " id " (or its row is gone, Rule R)")))))

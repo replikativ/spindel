@@ -77,6 +77,12 @@
   :bench {:extra-paths ["dev" "test"]
           :extra-deps {missionary/missionary {:mvn/version "b.46"}}}
 
+  ;; the oracle's fixture generators (formal/test/spindel/oracle/gen/*.clj, which load
+  ;; spindel.oracle.gen-support from formal/test), one JVM per generator, run as a script:
+  ;;   clojure -M:oracle-gen formal/test/spindel/oracle/gen/<generator>.clj
+  :oracle-gen {:extra-paths ["test" "formal/test"]
+               :jvm-opts ["-Xmx1g"]}
+
   :bench-js {:main-opts ["-m" "cljs.main" "-t" "node" "-O" "advanced"
                          "-d" "target/bench/out" "-o" "target/bench/compare.js"
                          "-c" "org.replikativ.spindel.missionary-comparison"]}

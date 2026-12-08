@@ -1445,6 +1445,7 @@
       :at 0,
       :debtor 3}},
     :cleanup {}},
+   :relative-ids [21 22 23 24],
    :probe [4 9 [1 9]]}
   {:item [:schedule 11],
    :accepted true,

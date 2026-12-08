@@ -33,6 +33,7 @@
 ;;
 ;; Regenerate from the repository root with the :test classpath:
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-completion.clj
 (ns samples-completion
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]
@@ -40,6 +41,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -49,25 +51,36 @@
     (spit (str dir path) (verify/recording-edn l))
     [path (count l)]))
 
-(defn- record [path mk-old mk-new & [hook]]
+(defn- outcomes
+  "The recorded comparison outcomes (the last field) of `w`'s accepted `tag` items that carry one."
+  [w tag]
+  (vec (keep #(#{:equal :changed :none} (peek (:item %))) (gs/entries (verify/log w) tag true))))
+
+(defn- record
+  "Records a computation's first run and its rerun after a write; `expected` is the outcome of
+   both completions (the scenario's evidence)."
+  [path expected mk-old mk-new & [hook]]
   (let [w (core/world {:verify? true :hook (or hook (verify/projecting-hook))})]
     (core/with-world w
       (let [s (core/signal 0)
             c (spin (if (zero? (iv/get-new (track s))) (mk-old) (mk-new)))]
         (core/observe! c (fn [_ _]))
         (core/write! s 1)
+        (gs/expect! (= expected (outcomes w :complete)) (str path ": the completions record " expected)
+                    {:recorded (outcomes w :complete)})
         (spit-log path w)))))
 
 (defn- folded [] (sorted-map-by #(compare (.toLowerCase ^String %1) (.toLowerCase ^String %2))))
 
-(record "completion-unequal.edn" (constantly [1 2]) (constantly [1 3]))
-(record "completion-lazy.edn" #(map inc [1 2 3]) #(map inc [1 2 3]))
-(record "completion-nested-lazy.edn" #(vector (map inc [1 2 3])) #(vector (map inc [1 2 3])))
-(record "completion-sorted.edn" #(assoc (folded) "a" 1) #(assoc (folded) "A" 1))
+(record "completion-unequal.edn" [:changed :changed] (constantly [1 2]) (constantly [1 3]))
+(record "completion-lazy.edn" [:changed :equal] #(map inc [1 2 3]) #(map inc [1 2 3]))
+(record "completion-nested-lazy.edn" [:changed :equal] #(vector (map inc [1 2 3])) #(vector (map inc [1 2 3])))
+(record "completion-sorted.edn" [:changed :equal] #(assoc (folded) "a" 1) #(assoc (folded) "A" 1))
 (let [a (Double. Double/NaN) b (Double. Double/NaN)]
-  (record "completion-nan.edn" (constantly a) (constantly b)))
-(record "completion-lazy-i15.edn" #(map inc [1 2 3]) #(map inc [1 2 3]) (verify/delivery-coherence-hook nil))
-(record "completion-nested-i15.edn" #(vector (map inc [1 2 3])) #(vector (map inc [1 2 3]))
+  (record "completion-nan.edn" [:changed :changed] (constantly a) (constantly b)))
+(record "completion-lazy-i15.edn" [:changed :equal] #(map inc [1 2 3]) #(map inc [1 2 3])
+        (verify/delivery-coherence-hook nil))
+(record "completion-nested-i15.edn" [:changed :equal] #(vector (map inc [1 2 3])) #(vector (map inc [1 2 3]))
         (verify/delivery-coherence-hook nil))
 
 (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
@@ -80,14 +93,18 @@
       (core/observe! c (fn [_ _]))
       (core/write! s 1)   ; a different capture: :changed
       (core/write! s 2)   ; an equal, fresh capture: :equal, and the task re-spawned
+      (gs/expect! (= [:changed :equal] (outcomes w :create-comp)) "creation-captures: a :changed, then an :equal adoption")
+      (gs/expect! (= [:equal] (outcomes w :spawn)) "creation-captures: the task is re-spawned :equal")
       (spit-log "creation-captures.edn" w))))
 
-(record "completion-closed.edn" #(impl/closed-ex) #(impl/closed-ex) (verify/delivery-coherence-hook nil))
-(record "completion-cancelled.edn" #(impl/cancelled-ex :test) #(impl/cancelled-ex :test)
+(record "completion-closed.edn" [:changed :changed] #(impl/closed-ex) #(impl/closed-ex)
         (verify/delivery-coherence-hook nil))
-(record "completion-throwing-lazy.edn" #(map (fn [_] (throw (ex-info "realize" {}))) [1])
+(record "completion-cancelled.edn" [:changed :changed] #(impl/cancelled-ex :test) #(impl/cancelled-ex :test)
+        (verify/delivery-coherence-hook nil))
+(record "completion-throwing-lazy.edn" [:changed :changed] #(map (fn [_] (throw (ex-info "realize" {}))) [1])
         #(map (fn [_] (throw (ex-info "realize" {}))) [1]))
-(record "completion-throwing-equals.edn" #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {}))))
+(record "completion-throwing-equals.edn" [:changed :changed]
+        #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {}))))
         #(proxy [Object] [] (equals [_] (throw (ex-info "equals" {})))))
 
 ;; fault injection: before the :equal rerun's log entry, the computation's cache is replaced by
@@ -108,26 +125,35 @@
       (core/value c 2000 :timeout)
       (with-redefs [impl/log-commit! override] (core/write! s 1))
       (core/value c 2000 :timeout)
+      (gs/expect! (= [:changed :equal] (outcomes w :complete)) "completion-replaced-cache: the injected rerun is :equal")
       (spit-log "completion-replaced-cache.edn" w))))
 
 (defn- observe-log [path setup]
   (let [w (core/world {:verify? true :hook (verify/projecting-hook)})]
     (core/with-world w
       (setup)
+      (gs/expect-item! (verify/log w) :observe (str path ": the T8 registration is logged"))
       (spit-log path w))))
 
 (observe-log "observe-task-done.edn"
-             #(let [k (task :done)]
+             #(let [k (task :done)
+                    receipt (promise)]
                 (core/value k 2000 :timeout)
-                (core/observe! k (fn [_ _]))))
+                (core/observe! k (fn [v _] (deliver receipt v)))
+                (gs/expect! (= :done (deref receipt 2000 ::timeout)) "observe-task-done: delivered at registration")))
 (observe-log "observe-deferred-open.edn"
-             #(let [d (core/deferred)]
-                (core/observe! d (fn [_ _]))
-                (core/deliver! d 7)))
-(observe-log "observe-deferred-delivered.edn"
-             #(let [d (core/deferred)]
+             #(let [d (core/deferred)
+                    receipt (promise)]
+                (core/observe! d (fn [v _] (deliver receipt v)))
+                (gs/expect! (not (realized? receipt)) "observe-deferred-open: not delivered at registration")
                 (core/deliver! d 7)
-                (core/observe! d (fn [_ _]))))
+                (gs/expect! (= 7 (deref receipt 2000 ::timeout)) "observe-deferred-open: the delivery is the first")))
+(observe-log "observe-deferred-delivered.edn"
+             #(let [d (core/deferred)
+                    receipt (promise)]
+                (core/deliver! d 7)
+                (core/observe! d (fn [v _] (deliver receipt v)))
+                (gs/expect! (= 7 (deref receipt 2000 ::timeout)) "observe-deferred-delivered: delivered at registration")))
 
 ;; T8 live registrations whose first delivery is terminal. Store one commit per
 ;; line so the traces remain short without dropping any projection fields.

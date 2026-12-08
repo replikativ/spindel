@@ -673,7 +673,8 @@
       :kind :wait,
       :at 0,
       :debtor 5}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [15]}
   {:item [:release-world],
    :accepted true,
    :proj

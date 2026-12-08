@@ -6,7 +6,7 @@
 ;;   :normalize #{scope}   W-NORMALIZE, the owner scopes inherited and not yet drained
 ;; Worlds are read under their gate without a turn (a host item would be a fork's first turn),
 ;; so a fork's undrained W-NORMALIZE is visible.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1c-b.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-c1c-b.clj
 (ns samples-c1c-b
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]
@@ -14,6 +14,7 @@
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -42,7 +43,13 @@
            _ (swap! seen update wid merge
                     (into {} (filter (fn [[_ row]] (#{rw/T-TASK rw/T-SCOPE} (f row rw/TYPE)))) live))
            ;; a fork's write copies an inherited row: read this world's version of each
-           rows (into {} (map (fn [[id row]] [id (#'impl/peek-row w row)])) (get @seen wid))
+           ;; a finished world has relinquished its lineage (SF2): it views the rows it holds and
+           ;; its own; a seen inherited row it no longer holds reads as removed (`removed-rows`)
+           finished? (f w rw/W-FINISHED)
+           own? (fn [row] (= wid (rw/epoch-world (rw/stamp row))))
+           rows (into {} (keep (fn [[id row]] (when (or (not finished?) (contains? live id) (own? row))
+                                                [id (#'impl/peek-row w row)])))
+                      (get @seen wid))
            present? (fn [row] (contains? live (f row rw/ID)))]
        {:complete? (core/complete? w)
         :released? (boolean (f w rw/W-RELEASED))
@@ -66,13 +73,27 @@
         :owned (into (sorted-map) (map (fn [[sid [_ n]]] [sid n])) (f w rw/W-OWNED-N))
         :normalize (into (sorted-set) (keys (f w rw/W-NORMALIZE)))}))))
 
+(defn- removed-rows
+  "Observation `o` of world `n` with the task and scope rows seen at the previous checkpoint and no
+   longer held read as removed. Only a finished world drops a seen row from its view: it has
+   relinquished its lineage (SF2, spec §8.1 F5), so an inherited row no longer resolves, and the
+   ledger reads a row the world does not hold as removed (a task done, retired and complete; a scope
+   gone and complete)."
+  [sc n o]
+  (let [p (get (:obs (peek sc)) n)
+        gone (fn [m k f] (reduce (fn [m [id e]] (if (contains? m id) m (assoc m id (f e)))) m (get p k)))]
+    (cond-> o
+      p (update :tasks gone :tasks #(assoc % :done? true :retired? true :srow-present? false :complete? true))
+      p (update :scopes gone :scopes (fn [_] {:open? false :present? false :complete? true})))))
+
 (defn checkpoint! [sidecar seen worlds step]
   (Thread/sleep 60)
   (swap! sidecar conj {:step step
                        :log-length (into (sorted-map) (map (fn [[n w]] [n (count (verify/log w))])) worlds)
-                       :obs (into (sorted-map) (map (fn [[n w]] [n (obs w seen)])) worlds)}))
+                       :obs (into (sorted-map) (map (fn [[n w]] [n (removed-rows @sidecar n (obs w seen))])) worlds)}))
 
 (defn finish! [n worlds sidecar acc]
+  (gs/expect-agrees! acc (str n))
   (doseq [[nm w] worlds]
     (prn (dump! (str dir "log-sample-" n "-" (name nm) ".edn") (verify/log w))))
   (spit (str dir "log-sample-" n "-observations.edn") (with-out-str (clojure.pprint/pprint @sidecar)))
@@ -109,7 +130,7 @@
           ws {:parent w :child child}]
       (checkpoint! sc seen ws :child-running)
       (core/deliver! pgate :go)
-      (prn :sample-34 (core/value t 2000 :timeout))
+      (let [v (core/value t 2000 :timeout)] (prn :sample-34 v) (gs/expect! (= :parent v) "34: the task returns while its child runs"))
       (checkpoint! sc seen ws :task-returned)
       (deliver stop true)
       (core/await-complete child 2000 :timeout)
@@ -117,6 +138,8 @@
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
+      (gs/expect-item! (verify/log w) :owned-done "34: the owner drops the count once the child completed")
+      (gs/expect! (every? core/complete? [w child]) "34: both worlds complete")
       (finish! 34 ws sc acc))))
 
 ;; 35: a counted child parks on an external operation that ignores cancellation and whose
@@ -135,7 +158,7 @@
       (reset! ws {:parent w :child (.get probe)})
       (checkpoint! sc seen @ws :child-parked)
       (core/deliver! pgate :go)
-      (prn :sample-35 (core/value t 2000 :timeout))
+      (let [v (core/value t 2000 :timeout)] (prn :sample-35 v) (gs/expect! (= :parent v) "35: the task returns while its child is parked"))
       (Thread/sleep 60)
       ;; released but not complete: read without the completion wait
       (swap! sc conj {:step :task-returned
@@ -145,10 +168,12 @@
       ;; the rows met so far reach the child through its runs: drop them with it
       (swap! seen dissoc (f (:child @ws) rw/ID))
       (reset! ws {:parent w})
-      (prn :sample-35-collected
-           (loop [n 0] (cond (nil? (.get probe)) true (> n 80) false
-                             :else (do (System/gc) (Thread/sleep 25) (recur (inc n))))))
+      (let [collected (loop [n 0] (cond (nil? (.get probe)) true (> n 80) false
+                                        :else (do (System/gc) (Thread/sleep 25) (recur (inc n)))))]
+        (prn :sample-35-collected collected)
+        (gs/expect! collected "35: the dropped child is collected"))
       (checkpoint! sc seen @ws :collected)
+      (gs/expect-item! (verify/log w) :owned-done "35: the collection runs [:owned-done s child]")
       (prn (dump! (str dir "log-sample-35-child.edn") @child-log))
       (finish! 35 @ws sc acc))))
 
@@ -164,7 +189,7 @@
           child (deref kid 2000 nil)
           _ (deref started 2000 nil)
           _ (core/deliver! pgate :go)
-          _ (prn :sample-36 (core/value t 2000 :timeout))
+          _ (let [v (core/value t 2000 :timeout)] (prn :sample-36 v) (gs/expect! (= :parent v) "36: the task returns while its child runs"))
           touched (core/fork! w)
           untouched (core/fork! w)
           ws {:parent w :child child :touched touched :untouched untouched}]
@@ -182,6 +207,10 @@
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
+      (gs/expect-item! (verify/log touched) :normalize "36: the touched fork drains the inherited count")
+      (gs/expect-item! (verify/log untouched) :normalize "36: the untouched fork drains the inherited count")
+      (gs/expect-item! (verify/log w) :owned-done "36: the parent's child completes")
+      (gs/expect! (every? core/complete? [w touched untouched child]) "36: every world completes")
       (finish! 36 ws sc acc))))
 
 ;; 37 (Q16): the parent is released and its counted child completes (W-KIDS reaches 0) while
@@ -208,11 +237,15 @@
       (core/release-world! child)
       (core/await-complete child 2000 :timeout)
       (Thread/sleep 50)
-      (prn :sample-37-kids-before-retire (hs/kids-count (f w rw/W-KIDS))
-           :queued (mapv :item (verify/log w)))
+      (let [kids (hs/kids-count (f w rw/W-KIDS))]
+        (prn :sample-37-kids-before-retire kids :queued (mapv :item (verify/log w)))
+        (gs/expect! (= 1 kids) "37: the count is held while the last run holds the gate"))
       (deliver go true)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :complete)
+      (let [tags (mapv (comp first :item) (verify/log w))]
+        (gs/expect! (< (.indexOf tags :release-world) (.indexOf tags :owned-done)) "37: the release runs before [:owned-done]" {:tags tags}))
+      (gs/expect! (core/complete? w) "37: the parent completes after [:owned-done]")
       (finish! 37 ws sc acc))))
 
 ;; 38: a savepoint taken while the parent's count keeps a closed scope: the basis, and so the
@@ -226,7 +259,7 @@
           child (deref kid 2000 nil)
           _ (deref started 2000 nil)
           _ (core/deliver! pgate :go)
-          _ (prn :sample-38 (core/value t 2000 :timeout))
+          _ (let [v (core/value t 2000 :timeout)] (prn :sample-38 v) (gs/expect! (= :parent v) "38: the task returns while its child runs"))
           b (task (inc (core/savepoint :choose :b)))
           _ (loop [n 0] (when (and (< n 400) (not (get @pubs :b))) (Thread/sleep 5) (recur (inc n))))
           p (get @pubs :b)
@@ -234,7 +267,9 @@
           ws {:parent w :child child :instance i}]
       (checkpoint! sc seen ws :instantiated)
       (core/activate! i 1)
-      (prn :sample-38-instance (core/with-world i (core/value (core/in-world i b) 2000 :timeout)))
+      (let [v (core/with-world i (core/value (core/in-world i b) 2000 :timeout))]
+        (prn :sample-38-instance v)
+        (gs/expect! (= 2 v) "38: the instance resumes the savepoint"))
       (checkpoint! sc seen ws :activated)
       (deliver stop true)
       (core/await-complete child 2000 :timeout)
@@ -244,6 +279,8 @@
       (core/release-world! w)
       (core/await-complete w 2000 :timeout)
       (checkpoint! sc seen ws :released)
+      (gs/expect-item! (verify/log i) :normalize "38: the instance drains the inherited count at activation")
+      (gs/expect! (every? core/complete? [w i child]) "38: every world completes")
       (finish! 38 ws sc acc))))
 
 (shutdown-agents)

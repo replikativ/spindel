@@ -43,7 +43,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [1 2 3]}
   {:item [:schedule 5],
    :accepted true,
    :proj
@@ -192,7 +193,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [10 11 12]}
   {:item [:schedule 5],
    :accepted true,
    :proj
@@ -360,4 +362,5 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}]}
+    :cleanup {}},
+   :relative-ids [14]}]}

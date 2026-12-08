@@ -8,14 +8,13 @@
 ;;     row goes in the same commit. K's owner stays C's id in the engine (§3.3 step 2 says owner := ⊥; the engine
 ;;     fix is in spindel#405), pinned in oracle_test `cleanup-rows-sample-92`.
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-cleanup-rows.clj
 ;; Log: log-sample-92-w.edn.
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-cleanup-rows.clj
 (ns samples-cleanup-rows
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task spin await]]
-            [org.replikativ.spindel.testing.verify :as verify]))
+            [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle.gen-support :as gs]))
 
 (def dir "formal/test/spindel/oracle/")
 (defn dump! [path l]
@@ -37,6 +36,10 @@
   (reset! self nil)
   (core/release-world! w)
   (settle)
+  (gs/expect-item! (verify/log w) :observe "92: C is observed")
+  (gs/expect-item! (verify/log w) #(and (= :arm (first %)) (= :timer (nth % 2 nil))) "92: K sleeps on a timer")
+  (gs/expect-item! (verify/log w) :release-world "92: the world is released")
+  (gs/expect-agrees! acc "92")
   (prn :sample 92 (dump! (str dir "log-sample-92-w.edn") (verify/log w)) :violations @acc))
 
 (shutdown-agents)

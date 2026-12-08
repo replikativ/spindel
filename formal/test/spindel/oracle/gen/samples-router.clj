@@ -19,9 +19,8 @@
 ;; :cancel-refused the router in the task that takes the savepoint, its rebound handle cancelled before activation:
 ;;          the activation is refused (`:missing`), the obligation stays owed, the discard drops it
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-router.clj
 ;; Output: log-sample-router.edn, {:samples {name {:spec {world {:log :kind :from :at :engine-id}}}}}.
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-router.clj
 (ns samples-router
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await]]

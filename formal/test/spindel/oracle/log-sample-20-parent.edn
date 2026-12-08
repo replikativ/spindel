@@ -515,7 +515,8 @@
       :kind :wait,
       :at 0,
       :debtor 5}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [12]}
   {:item [:append 3 8 13],
    :accepted true,
    :proj
@@ -890,6 +891,7 @@
     :acts {},
     :edges {},
     :cleanup {}},
+   :relative-ids [16 17 18],
    :probe [2 15 [1 3]]}
   {:item [:schedule 7],
    :accepted true,

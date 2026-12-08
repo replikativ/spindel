@@ -1,10 +1,12 @@
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-stale-await.clj
 (ns samples-stale-await
   (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]
             [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [spin task track await await-any]]
             [org.replikativ.spindel.testing.verify :as verify]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+            [org.replikativ.spindel.incremental.interval :as iv]
+            [spindel.oracle.gen-support :as gs]))
 
 (defn chain-reads [n]
   (vec (mapcat (fn [k] (cond-> [[:x k]] (< k n) (conj [:d (inc k)]))) (range n 0 -1))))
@@ -12,7 +14,7 @@
 (defn chain [n file]
   (let [issues (atom [])
         w (core/world {:verify? true :slice-ms nil :budget 100000
-                     :hook (verify/projecting-hook (verify/checking-hook issues))})]
+                       :hook (verify/projecting-hook (verify/checking-hook issues))})]
     (try
       (core/with-world w
         (let [never (core/deferred)
@@ -72,7 +74,7 @@
 (defn record! [file run]
   (let [issues (atom [])
         w (core/world {:verify? true :slice-ms nil :budget 4096
-                     :hook (verify/projecting-hook (verify/checking-hook issues))})]
+                       :hook (verify/projecting-hook (verify/checking-hook issues))})]
     (try (core/with-world w (run w))
          (finally (core/release-world! w)))
     (assert (true? (core/await-complete w 2000 ::timeout)))
@@ -80,44 +82,46 @@
     (spit file (verify/recording-edn (verify/log w) true))))
 
 (record! "formal/test/spindel/oracle/stale-await-adoption.edn"
-  (fn [w]
-    (let [never (core/deferred) gy (core/deferred) dfr1 (core/deferred) rd (core/deferred)
-          _ (core/deliver! dfr1 :d1)
-          _ (core/deliver! rd :rd)
-          xh (atom nil) zh (atom nil)
-          d (spin (let [x (task (await never))] (reset! xh x) :d))
-          ds (core/observe! d (fn [_ _]))
-          _ (core/value d 2000 ::timeout)
-          x @xh
-          y (task (await gy))
-          s (core/signal 1)
-          c (spin (let [v (try (await-any [x dfr1]) (catch Throwable _ :xerr))]
-                    (if (= v :xerr)
-                      :early
-                      (let [b (await-any [y s])]
-                        (await-any [rd d])
-                        (reset! zh (task (await never)))
-                        (await never)
-                        [v b]))))
-          cs (core/observe! c (fn [_ _]))
-          cid (core/host-call! w #(aget ^objects (impl/row-of c) 1))]
-      (assert (some? @zh))
-      (ds)
-      (core/deliver! gy :y)
-      (assert (= :early (core/value c 2000 ::timeout)))
-      (assert (= :cancelled (try (core/value @zh 2000 ::timeout) (catch Throwable t (when (core/cancelled? t) :cancelled)))))
-      (assert (= [:start :dispatch :dispatch]
-                 (keep (fn [{[op c] :item}] (when (and (#{:start :dispatch} op) (= cid c)) op)) (verify/log w))))
-      (cs))))
+         (fn [w]
+           (let [never (core/deferred) gy (core/deferred) dfr1 (core/deferred) rd (core/deferred)
+                 _ (core/deliver! dfr1 :d1)
+                 _ (core/deliver! rd :rd)
+                 xh (atom nil) zh (atom nil)
+                 d (spin (let [x (task (await never))] (reset! xh x) :d))
+                 ds (core/observe! d (fn [_ _]))
+                 _ (core/value d 2000 ::timeout)
+                 x @xh
+                 y (task (await gy))
+                 s (core/signal 1)
+                 c (spin (let [v (try (await-any [x dfr1]) (catch Throwable _ :xerr))]
+                           (if (= v :xerr)
+                             :early
+                             (let [b (await-any [y s])]
+                               (await-any [rd d])
+                               (reset! zh (task (await never)))
+                               (await never)
+                               [v b]))))
+                 cs (core/observe! c (fn [_ _]))
+                 cid (core/host-call! w #(aget ^objects (impl/row-of c) 1))]
+             (assert (some? @zh))
+             (ds)
+             (core/deliver! gy :y)
+             (assert (= :early (core/value c 2000 ::timeout)))
+             (assert (= :cancelled (try (core/value @zh 2000 ::timeout) (catch Throwable t (when (core/cancelled? t) :cancelled)))))
+             (assert (= [:start :dispatch :dispatch]
+                        (keep (fn [{[op c] :item}] (when (and (#{:start :dispatch} op) (= cid c)) op)) (verify/log w))))
+             (cs))))
 
 (chain 3 "formal/test/spindel/oracle/stale-await-chain.edn")
 
 (record! "formal/test/spindel/oracle/retired-first-run.edn"
-  (fn [_]
-    (let [d (core/deferred) c (spin (await d))
-          stop (core/observe! c (fn [_ _]))]
-      (stop)
-      (let [again (core/observe! c (fn [_ _]))]
-        (core/deliver! d 7)
-        (assert (= 7 (core/value c 2000 ::timeout)))
-        (again)))))
+         (fn [w]
+           (let [d (core/deferred) c (spin (await d))
+                 stop (core/observe! c (fn [_ _]))]
+             (stop)
+             (let [again (core/observe! c (fn [_ _]))]
+               (core/deliver! d 7)
+               (assert (= 7 (core/value c 2000 ::timeout)))
+               (gs/expect-item! (verify/log w) :unobserve "retired-first-run: the first observation ends")
+               (gs/expect-item! (verify/log w) :dispatch "retired-first-run: observing again starts a new run")
+               (again)))))

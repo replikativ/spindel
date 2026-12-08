@@ -1,18 +1,55 @@
-[{:item [:release-world],
-  :accepted true,
-  :proj
-  {:scopes {2 {:parent nil, :kind :root, :open false}},
-   :pubs {},
-   :pins {},
-   :next-id 31,
-   :sources {},
-   :pending-act nil,
-   :tasks {},
-   :comps {},
-   :released true,
-   :forks {},
-   :res {},
-   :runs {},
-   :acts {},
-   :edges {},
-   :cleanup {}}}]
+{:proj-format 2,
+ :log
+ [{:item [:release-world],
+   :accepted true,
+   :proj
+   {:scopes {2 {:parent nil, :kind :root, :open false}},
+    :routers {},
+    :pins {},
+    :next-id 31,
+    :sources {},
+    :pending-activation nil,
+    :tasks {},
+    :armed-pubs #{},
+    :close-failures [],
+    :comps {},
+    :released true,
+    :unborn false,
+    :forks {},
+    :owed [],
+    :res {},
+    :runs {},
+    :acts {},
+    :edges {},
+    :cleanup {}},
+   :relative-ids
+   [1
+    2
+    3
+    4
+    5
+    6
+    7
+    8
+    9
+    10
+    11
+    12
+    13
+    14
+    15
+    16
+    17
+    18
+    19
+    20
+    21
+    22
+    23
+    24
+    25
+    26
+    27
+    28
+    29
+    30]}]}

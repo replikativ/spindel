@@ -690,20 +690,37 @@
      :next-id #?(:clj (.get ^java.util.concurrent.atomic.AtomicLong (f w rw/W-NEXT))
                  :cljs (aget (f w rw/W-NEXT) 0))}))
 
+(defn- previous-next-id
+  "The family counter at the last projected entry before `i` of `log` (0 at
+   none)."
+  [log i]
+  (loop [j (dec i)]
+    (if (neg? j)
+      0
+      (or (get-in (anth log j) [:proj :next-id]) (recur (dec j))))))
+
 (defn projecting-hook
   "A world hook that attaches the projection to every log entry, and runs
-   `inner` (e.g. the Rule R check)."
+   `inner` (e.g. the Rule R check). An entry also names the ids of the shared
+   counter the world did not take for itself since its previous projection
+   (`:relative-ids`, when there are any: the family's other worlds' ids and
+   those naming a world, `engine/relative-allocations`): the evidence on
+   which replay may skip the counter (spec §8.1 F7)."
   ([] (projecting-hook nil))
   ([inner]
    (fn [w item]
      (let [log (f w rw/W-LOG)
-           i (dec (acount log))]
-       ;; the observer of T21 runs with the world released already
-       ;; (a projection that throws is recorded on the entry: the engine
-       ;; isolates its observer, so the throw alone would go unnoticed)
-       (aput! log i (assoc (anth log i) :proj (try (cond-> (projection w)
-                                                     (= :release-world (first item)) (assoc :released true))
-                                                   (catch #?(:clj Throwable :cljs :default) t {:projection-error (str t)})))))
+           i (dec (acount log))
+           ;; the observer of T21 runs with the world released already
+           ;; (a projection that throws is recorded on the entry: the engine
+           ;; isolates its observer, so the throw alone would go unnoticed)
+           proj (try (cond-> (projection w)
+                       (= :release-world (first item)) (assoc :released true))
+                     (catch #?(:clj Throwable :cljs :default) t {:projection-error (str t)}))
+           ;; read after the projection: it covers every id below the projected counter
+           rel (engine/relative-allocations w (previous-next-id log i))]
+       (aput! log i (cond-> (assoc (anth log i) :proj proj)
+                      (seq rel) (assoc :relative-ids rel))))
      (when inner (inner w item)))))
 
 (defn versioned-value

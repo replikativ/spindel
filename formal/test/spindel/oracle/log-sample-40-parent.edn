@@ -100,7 +100,8 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [5]}
   {:item [:write 4 7],
    :accepted true,
    :proj

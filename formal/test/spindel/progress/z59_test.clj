@@ -81,9 +81,7 @@
 (deftest z59-oracle
   (doseq [n [7 8 9 10 11 12 13]]
     (let [log (o/read-log (str "test/spindel/oracle/log-sample-" n ".edn"))]
-      (reduce (fn [w [i c]]
-                (let [item (o/adapt :table {:post (:proj c) :w w} (:item c))
-                      o (en/world-step w (:item item))]
-                  (checks w (:item item) o (str "sample " n " commit " i))
-                  (:world o)))
-              s/empty-world (map-indexed vector log)))))
+      ;; every model step the replay takes (lexical items go to the lexical family, not world-step)
+      (o/replay log :checked-step (fn [w it] (let [o (o/step-checked w it)]
+                                               (checks w it o (str "sample " n " item " (pr-str it)))
+                                               o))))))

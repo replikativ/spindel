@@ -29,14 +29,14 @@
 ;;     parks on a late-acknowledging offload: observe, unobserve (run 1 in cleanup), observe, unobserve (run 2
 ;;     in cleanup too), its last handle goes; run 2's cleanup ends first, then run 1's. y stays until both retired.
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-adoption.clj
 ;; Generated logs are registered in oracle_test.clj (`adoption-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-adoption.clj
 (ns samples-adoption
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin task track await aseq take! offload]]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [spindel.oracle.gen-support :as gs]
             [clojure.pprint]))
 
 (def dir "formal/test/spindel/oracle/")
@@ -45,6 +45,7 @@
   [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 (defn- in [w g] (core/with-world w (g)))
+(defn- ins [w tag & [accepted?]] (mapv :item (gs/entries (verify/log w) tag (if (nil? accepted?) true accepted?))))
 
 (defn finish! [n w acc]
   (core/release-world! w)
@@ -66,6 +67,8 @@
   (core/observe! o (fn [_ _]))
   (core/write! s 1)
   (core/write! s 2)
+  (gs/expect! (and (= 2 (count (ins w :spawn))) (= 2 (count (ins w :dispatch)))) "68: run 1 spawns two tasks, two reruns do not re-create")
+  (gs/expect-agrees! acc "68")
   (finish! 68 w acc))
 
 ;; 69
@@ -78,6 +81,11 @@
   (core/observe! c (fn [_ _]))
   (core/write! s 1)
   (core/write! s 2)
+  (let [ms (mapv peek (filter #(= :mailbox (nth % 2)) (ins w :create-source)))]
+    (gs/expect! (and (= 3 (count ms)) (not= (ms 0) (ms 1)) (= (ms 1) (ms 2)))
+                "69: run 2's mailbox rejects the signal (a new source), run 3 readopts it"))
+  (gs/expect! (= 3 (count (ins w :complete))) "69: the runs complete")
+  (gs/expect-agrees! acc "69")
   (finish! 69 w acc))
 
 ;; 70
@@ -90,6 +98,10 @@
                                 v))]))]
   (core/observe! c (fn [_ _]))
   (core/write! s 1)
+  (let [ks (mapv #(nth % 3) (ins w :spawn)) ls (mapv peek (ins w :create-link))]
+    (gs/expect! (and (= 2 (count ks)) (apply distinct? ks) (= 2 (count ls)) (apply distinct? ls))
+                "70: the changed spawn and link creation are fresh rows"))
+  (gs/expect-agrees! acc "70")
   (finish! 70 w acc))
 
 ;; 71
@@ -108,6 +120,10 @@
                  (core/observe! c (fn [_ _]))
                  s))]
   (core/write! s 1)
+  (let [is (mapv :item (verify/log w))
+        d (first (keep-indexed (fn [i x] (when (= :dispatch (first x)) i)) is))]
+    (gs/expect! (and d (some #(= :take (first %)) (drop d is))) "71: the rerun parks on a mailbox take (a wait edge)"))
+  (gs/expect-agrees! acc "71")
   (finish! 71 w acc))
 
 ;; 72
@@ -118,6 +134,8 @@
                      [(spin (await d))
                       (spin (iv/get-new (track t)) (take! mb))]))]
   (doseq [c [x z]] ((core/observe! c (fn [_ _]))))
+  (gs/expect! (= 2 (count (ins w :unobserve))) "72: both parked computations are demoted")
+  (gs/expect-agrees! acc "72")
   (finish! 72 w acc)
   (prn :kept (every? some? [x z])))
 
@@ -141,6 +159,9 @@
   (deliver hold true)
   (assert (= :held (deref seen 2000 :timeout)) "the fresh run completes")
   (Thread/sleep 50)
+  (gs/expect-item! (verify/log w) :finalize "73: y's demoted run runs its finally in cleanup")
+  (gs/expect-item! (verify/log w) :resource-fire "73: h's first offload returns after its run was cancelled" false)
+  (gs/expect-agrees! acc "73")
   (finish! 73 w acc)
   (prn :kept (every? some? [y h])))
 
@@ -157,4 +178,8 @@
   (Thread/sleep 100)
   (deliver h1 true)
   (Thread/sleep 100)
+  (gs/expect-item! (verify/log w) :handle-drop "74: y's last handle goes")
+  (gs/expect! (= (reverse (mapv peek (ins w :arm))) (mapv second (ins w :resource-fire false)))
+              "74: both runs end in cleanup, run 2's first")
+  (gs/expect-agrees! acc "74")
   (finish! 74 w acc))
