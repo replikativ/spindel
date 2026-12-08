@@ -55,7 +55,9 @@ stub you define yourself; the stub should throw when called outside a body.
 | `[:savepoint site payload {:address a}]` | publish with address `a`; `savepoint/publish-op` builds it |
 
 Anything else fails the body with `::sp/invalid :effect`. With no handler for
-`site`, a savepoint operation evaluates to `payload`.
+`site`, a savepoint operation evaluates to `payload`. The address travels
+beside the payload: a raw handler reads `(:address pub)`, a session handler
+`:savepoint/address`.
 
 ## Wrap a callback API
 

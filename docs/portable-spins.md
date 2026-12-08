@@ -107,7 +107,7 @@ For handles whose results can be awaited together, `(spin (await-all handles))` 
 
 ## What crosses an asynchronous boundary?
 
-A handle knows its world, and the engine resumes a suspended body in that world on both hosts. So a later browser event or JVM callback can capture `prices` or `ready` and use the handle directly. A callback that creates new handles creates them in the default world. An application with several worlds selects one explicitly, `(with-world w (cart/quote-once total ready))`: a JavaScript timer or Promise callback runs after any host `binding` around the original call has ended.
+A handle knows its world, and the engine resumes a suspended body in that world on both hosts. So a later browser event or JVM callback can capture `prices` or `ready` and use the handle directly. A callback of a world (`observe!`, `value-async`) creates new handles in that world; a callback the engine does not run, such as a browser event or a JavaScript timer, creates them in the default world. An application with several worlds selects one explicitly, `(with-world w (cart/quote-once total ready))`: a JavaScript timer or Promise callback runs after any host `binding` around the original call has ended.
 
 For application dynamic vars, a lexical `binding` **inside** a Spindel body spans its suspension. To convey an application var from a host binding into newly created bodies on ClojureScript, declare it at namespace scope with `(convey *my-var*)` from `org.replikativ.spindel.core`. The JVM captures the creator's binding frame. Passing ordinary arguments is sufficient for the cart on both platforms.
 

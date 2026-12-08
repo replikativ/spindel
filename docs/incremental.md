@@ -30,7 +30,7 @@ between them.
 (let [items (signal [1 2])
       seen  (spin (let [v (track items)]
                     [(iv/baseline? v) (iv/get-new v) (iv/get-deltas v)]))
-      stop  (sp/observe! seen (fn [_]))
+      stop  (sp/observe! seen (fn [_value _error?]))
       first-read (value seen)]
   (i/swap-recording-deltas! items conj 3)
   (let [second-read (value seen)]
@@ -41,9 +41,10 @@ between them.
 
 The first read has no baseline. After the update, the interval knows the old
 value and the one edit that leads to the new one. A baseline is what the
-computation itself saw last, so it needs a computation that stays alive: here
-`observe!` keeps it. A computation nobody holds starts fresh the next time it
-is asked, with no baseline.
+computation itself saw last, so it needs a computation that stays demanded:
+here `observe!` keeps it. Holding the handle is not enough: a computation
+nobody demands loses its dependencies and starts fresh the next time it is
+asked, with no baseline.
 
 `org.replikativ.spindel.incremental.interval` provides `get-old`, `get-new`, `get-deltas`, and `baseline?`. A present old endpoint can itself be nil, so check `baseline?` when this distinction matters. A tracked interval also exposes `:old-version` and `:version` for source provenance. Ordinary maps with interval-like keys remain ordinary values.
 

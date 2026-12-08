@@ -106,7 +106,10 @@ value, so no write is lost:
   blocking.
 - `(sp/accumulate s merge-fn)` is a computation that folds every
   [interval](incremental.md#intervals) it reads from `s` into one
-  accumulator, for example with `iv/merge-intervals`.
+  accumulator, for example with `iv/merge-intervals`. Its first read has no
+  baseline, so with `iv/merge-intervals` the result has the current value as
+  `:new` but no old endpoint and unknown deltas for its whole life: a
+  consumer recomputes from `:new`.
 - `(sp/blocking f {:pool executor})` runs a blocking host function off the
   world as a computation. In a task body, prefer the `offload` effect,
   `(sp/offload f)`: the task then owns the work and waits for it when it

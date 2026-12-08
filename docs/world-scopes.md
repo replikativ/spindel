@@ -1,8 +1,10 @@
 # World scopes and search
 
-Every task has an owner, and when the owner finishes, the task is cancelled.
-That is what keeps background work from leaking: a task started inside
-another task cannot outlive it unless you hand it to a longer-lived scope.
+Every task has an owner. A task started from host code or from another task
+is cancelled when its owner finishes; a task started from a spin belongs to
+that computation and is cancelled when a later run of it no longer starts it.
+That is what keeps background work from leaking: a task cannot outlive its
+owner unless you hand it to a longer-lived scope (`sp/detach!`).
 
 ## Set up
 

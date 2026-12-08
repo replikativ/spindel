@@ -93,7 +93,9 @@ The sequence functions have their Clojure names: `map`, `filter`, `keep`,
 `merge`, `reductions`, `reduce`, `into`, plus `from-coll`. They clash with
 `clojure.core`, so call them through the `sp` alias. They take a position or a
 plain collection, which they read lazily. A [push stream](pubsub.md) supplies
-positions the same way.
+positions the same way. Any other handle (a signal, a task, a computation) is
+refused with a hint. Without the source argument, `map`, `filter` and the
+others return transducers; see [Sequences](api-reference.md#sequences).
 
 ## A pipeline over a stream
 
@@ -147,8 +149,10 @@ to exactly one taker.
 ## Work outside the world
 
 `(sleep ms)` parks a body on a timer. `(sp/offload f)` runs a plain function
-on another thread and parks the body until it returns, which is how blocking
-IO belongs in a body. `(sp/external start)` wraps a callback-driven operation,
+outside the world, on the world's executor, and parks the body until it
+returns, which is how blocking IO belongs in a body. On the JVM pass
+`{:pool executor}` to choose the threads; on ClojureScript there is no other
+thread, and a returned promise is awaited. `(sp/external start)` wraps a callback-driven operation,
 and `(sp/await-op op)` one that takes success and error callbacks. See
 [Custom effects](custom-effects.md) for the callback contract and
 [Savepoints](savepoints.md) for publishing the rest of a body.

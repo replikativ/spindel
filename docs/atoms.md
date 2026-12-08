@@ -42,7 +42,8 @@ and act in the current world: the default here, `child` inside
 Isolation holds for immutable values. A mutable host object inside the atom,
 or a plain Clojure atom captured by a body, is still shared between worlds.
 When the atom wrapper is garbage-collected, its cells in every world of the
-family are cleaned up.
+family are cleaned up. Values are held strongly, so a value that refers back
+to its own atom keeps the atom alive: store an id instead.
 
 ## Where should state live?
 

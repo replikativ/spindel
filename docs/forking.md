@@ -43,8 +43,9 @@ eight. The child first asks for the spin *after* that write, but its counter
 still reads three, so it gets six. Setting the child's counter to five gives
 ten there; the parent stays at four.
 
-`in-world` gives you the child's copy of a handle. The handle itself is the
-same in both worlds; `in-world` only says which world to address.
+`in-world` gives you the child's alias of a handle: a separate handle for the
+same source, bound to the child. It is not `=` to the parent's handle; to
+identify a source across worlds, compare `(sp/world-ref h)` values.
 
 ## What does a fork share?
 
@@ -115,7 +116,7 @@ first gives it three. Delaying the child's first read never changes which.
 
 Two [kernel-checked theorems](../formal/README.md#runtime-linearizability)
 back this example: one for the physical read of a row at the fork's cut, one
-for the two possible outcomes for a signal in an otherwise empty world, for
+for the two possible outcomes for a root-owned signal in an otherwise empty world, for
 any old and new values. A [JVM history test](../formal/test/spindel/oracle/fork_write.clj)
 compares the child's first read with the executable model in six schedules.
 Arbitrary histories of overlapping operations are still an open proof

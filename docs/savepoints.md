@@ -95,8 +95,9 @@ same point after the code moved. Keep them unique within a trace.
 `org.replikativ.spindel.trace/run` runs a session under a policy and records
 its decisions at each site: `:anchor?` chooses which sites to keep, `:until`
 stops at a pending site. `trace/replay` starts an independent run from a kept
-anchor. Both return operations. `trace/release!` gives back the kept worlds
-and anchors. `trace/anchor-id` names an anchor by an opaque value compared
+anchor and applies a policy from there. Both return operations.
+`trace/release!` gives back the kept worlds and anchors; it takes an
+optional retained trace for anchors shared with another result. `trace/anchor-id` names an anchor by an opaque value compared
 with `=`, holding neither its publication nor its world.
 
 ## Inference with Foerster
