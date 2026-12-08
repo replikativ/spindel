@@ -1,4 +1,4 @@
-# Spindel
+# Spindel <img src="doc/logo/spindel-logo.svg" alt="Spindel logo" width="96" align="right">
 
 [![Clojars Project](https://img.shields.io/clojars/v/org.replikativ/spindel.svg)](https://clojars.org/org.replikativ/spindel)
 [![CircleCI](https://circleci.com/gh/replikativ/spindel.svg?style=shield)](https://circleci.com/gh/replikativ/spindel)
