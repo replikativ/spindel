@@ -809,7 +809,7 @@
 
 ;; ---------------------------------------------------------------------------
 ;; C1 completion stability without `hq` (spindel.completion.quiet, spindel.completion.quiet-world): every live cell is an
-;; E4-released unborn instance or holds `quiet-world-inv` (K, cleanup-runs-exist, I3 besides chain-to-marks-waiting), and every live publication's
+;; E4-released unborn instance or holds `quiet-world-inv` (its parts: spindel.completion.quiet-world), and every live publication's
 ;; basis is released or holds quiet-world-inv. A layer-1 step (and every composite of steps) keeps a released
 ;; world released (`step-released`) and leaves a quiet quiet-world-inv world as it is (`quiet-step`); an unborn
 ;; cell is ready by its flag, so it needs only the released half (`wqc`).

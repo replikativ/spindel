@@ -569,7 +569,7 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 - With the sweep, GK gets its router clause (`routers-revoked`, `formal/src/spindel/completion/quiet.clj`
   Part D): once released, no router is running and none holds a `Router` allowance, so
   `router-roots` is empty in a quiet world. The stronger invariant, a running router has a live worker
-  run, is `routers-live` (R-RT-9).
+  run (or the world is unborn and owes its obligation), is `routers-live` (R-RT-9).
 - `router-ev` is refused once released (`t-router-ev`), and the oracle reports a refused one as a
   supply divergence: after T21 no obligation is live, so there is no alias evidence to deliver.
 - Assessment: **sound**. The model and the engine take the same steps. The strict replays agree.
@@ -622,19 +622,23 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
   samples `:cancel-unborn`, `:cancel-activate` and `:cancel-refused`: T14 before the discard, before the
   activation, and before a refused activation).
 
-**R-RT-9. The running routers' workers are distinct: an obligation raised for a worker reaches its one router.**
+**R-RT-9. The running routers' workers are distinct.**
 - The property (s2, `workers-distinct`): two running routers of distinct IDs have distinct workers
-  (`routers-live-workers-distinct`). With `routers-ok` (no two routers share an ID) a worker names one
-  router, so the obligation that a worker's end raises (T12's `oblig-done`, T14's `oblig-worker`, T28's
-  `oblig-locals`) runs for that router alone. The model has no `S-OBLIG` table: a router's obligation is
-  registered exactly while its row is `:running`.
+  (`routers-live-workers-distinct`). With `routers-ok` (no two routers share an ID, a separate part on
+  reachable worlds) any two running routers have distinct workers. So the lookup by worker that a
+  worker's end uses (`router-of-worker`, from T12's `oblig-done` and T14's `oblig-worker`) can find only
+  the router that allocated that worker. This is a reading of the two facts, not a theorem of its own.
+  T28's `oblig-locals` looks routers up by ID, not by worker. The model has no `S-OBLIG` table: outside
+  an E4-released instance, a router's obligation is registered exactly while its row is `:running`.
 - The invariant (`routers-live`, `formal/src/spindel/inv/routers_live.clj`, a conjunct of `quiet-world-inv`):
   a running router's worker is its ID + 4 (s3), and either the worker task exists and has a run that is
   not done (s1), or the world is unborn and the router's ID is owed (R-RT-8). A router that is not running
   names worker 0 (its transition and a sealed creation write 0).
 - s3 is the proof device. A router's creation allocates its worker as ID + 4 (`router-rows`). From s3,
   the repair after a worker's run ends finds its router by the worker (ID = worker - 4), and s2 follows
-  at once. s3 is not a property the spec states.
+  at once. The spec does not state s3, but `routers-live` is a conjunct of `quiet-world-inv` and so of
+  layer 2's `sys-reach-inv` (through `cq`): a change to how a router's creation allocates its worker
+  changes what that headline states.
 - The proof (`step-routers-live`) goes through the generic tree with an exempt form: inside a step a
   running router may lack its witness while its worker's ended run waits for the obligation (T14's local
   part raises it at once, T12 after its cascade), while T28 retires the fork-local runs before

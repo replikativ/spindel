@@ -52,7 +52,7 @@
 ;; 1. The part. `routers-live-rest` (spindel.inv.routers-live): every running router's worker is ID + 4 and
 ;;    is a task with a live run, or the world is unborn and the router's ID is owed; every other router names
 ;;    worker 0. Its exempt form `routers-live-x P QL O L` (with routers-ok) is read through the view `rl-view`;
-;;    the part at commit is `routers-live-x [] [] []`.
+;;    the part at commit is `routers-live-x [] [] [] false`.
 ;; ---------------------------------------------------------------------------
 
 (a/theorem routers-live-x-rest-frame [P :- (List Nat), QL :- (List Nat), O :- (List Nat), L :- Bool, w :- World, w2 :- World]
@@ -549,9 +549,6 @@
   (simp only [rl-ok Bool.and_eq_true] at h) (simp only [rl-ok Bool.and_eq_true])
   (exact (And.intro (And.left h) (And.intro (And.left (And.right h))
            (tbl-all-mono2 RouterLK (xk-live-x P2 Q2 O2 L2 v) c (xk-live-x P QL O L v) hr _ (And.right (And.right h)) hc)))))
-
-(a/theorem band-intro [x :- Bool, y :- Bool] (=> (= x true) (= y true) (= (Bool.and x y) true))
-  (intros hx hy) (simp only [hx hy Bool.and_self]))
 
 ;; ---- the per-row steps of the drops (running rows; a stopped row is read the same in every form)
 (a/theorem row-drop-p [P :- (List Nat), QL :- (List Nat), O :- (List Nat), L :- Bool, k :- Nat, v :- RLView, y :- RouterLK]
@@ -1741,7 +1738,7 @@
       (have ne (= (Nat.beq (:worker y) (:worker x)) false)) (rw [ex ey beq-add4]) (exact ei)
       (simp only [worker-other sy ei ne Bool.not_true Bool.not_false Bool.false_or Bool.or_true]))))
 
-;; Theorem (s2): the running routers' workers are distinct
+;; Theorem (s2): running routers of distinct IDs have distinct workers (with routers-ok, any two)
 (a/theorem routers-live-workers-distinct [w :- World]
   (=> (= (routers-live-rest w) true) (= (workers-distinct w) true))
   (intro h)

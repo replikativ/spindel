@@ -9,7 +9,7 @@
     quiet-world-inv w      chain-to-marks-waiting w, K (`host-roots-revoked-rest`, spindel.completion.quiet), cleanup-runs-exist and I3 (`i3`: the filter keeps every id,
                 `step-i3-total`), open-scopes-have-runs, savepoint-owner-alive (spindel.completion.savepoint-owner) and
                 GK's savepoint and router clauses (`savepoints-revoked-rest`, `routers-revoked-rest`) and routers-live
-                (spindel.proof.inv.routers-live); `step-quiet-world-inv`, `quiet-world-inv-empty`.
+                (spindel.inv.routers-live); `step-quiet-world-inv`, `quiet-world-inv-empty`.
     quiet-rows  the closure lemma: in a quiet world with quiet-world-inv, live is scopes only (the roots are scopes:
                 no pin, no host edge, no pending activation, no publication; a scope's successors are
                 its parent (I1, a scope; the root scope's parent is 0, root-scope-reserved), no running task (no run),
