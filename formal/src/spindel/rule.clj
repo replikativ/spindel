@@ -312,7 +312,8 @@
 ;; and its allowances. Triggers: the worker's T12 (its staged outcome), its cancel (T14, every
 ;; cascade), T28 and T11's cut (spindel.engine). T16's backstop (§5 c) never acts here: a registered
 ;; obligation's worker run is alive (the creation starts it, and every end of that run runs the
-;; obligation), so a closing scope's cancel reaches it first.
+;; obligation), so a closing scope's cancel reaches it first. Proved as `routers-live`
+;; (spindel.inv.routers-live), whose other case is an unborn world that owes the obligation.
 (a/defn router-is-worker [k :- Nat, x :- RouterRow] Bool
   (Bool.and (Nat.beq (:state x) rs-running) (Nat.beq (:worker x) k)))
 (a/defn router-of-worker [k :- Nat, xs :- (List RouterRow)] (Option RouterRow)

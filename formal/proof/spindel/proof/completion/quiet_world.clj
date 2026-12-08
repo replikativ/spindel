@@ -8,7 +8,8 @@
                 cleanup entry's run (it is in `cleanup-rows`). `step-cleanup-runs-exist`, `cleanup-runs-exist-empty`.
     quiet-world-inv w      chain-to-marks-waiting w, K (`host-roots-revoked-rest`, spindel.completion.quiet), cleanup-runs-exist and I3 (`i3`: the filter keeps every id,
                 `step-i3-total`), open-scopes-have-runs, savepoint-owner-alive (spindel.completion.savepoint-owner) and
-                GK's savepoint clause (`savepoints-revoked-rest`); `step-quiet-world-inv`, `quiet-world-inv-empty`.
+                GK's savepoint and router clauses (`savepoints-revoked-rest`, `routers-revoked-rest`) and routers-live
+                (spindel.inv.routers-live); `step-quiet-world-inv`, `quiet-world-inv-empty`.
     quiet-rows  the closure lemma: in a quiet world with quiet-world-inv, live is scopes only (the roots are scopes:
                 no pin, no host edge, no pending activation, no publication; a scope's successors are
                 its parent (I1, a scope; the root scope's parent is 0, root-scope-reserved), no running task (no run),
@@ -71,6 +72,8 @@
             [spindel.proof.inv.i1-owners]
             [spindel.inv.i1-runs :refer [i1-runs]]
             [spindel.proof.inv.i1-runs]
+            [spindel.inv.routers-live :refer [routers-live-rest]]
+            [spindel.proof.inv.routers-live]
             [spindel.inv.i8]
             [spindel.proof.inv.i8]
             [spindel.inv.comp-facts]
@@ -333,11 +336,14 @@
 (a/theorem quiet-world-inv-savepoints-revoked [w :- World] (=> (= (quiet-world-inv w) true) (= (savepoints-revoked-rest w) true))
   (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right (And.right (And.right (And.right h)))))))))
 (a/theorem quiet-world-inv-routers-revoked [w :- World] (=> (= (quiet-world-inv w) true) (= (routers-revoked-rest w) true))
-  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.right (And.right (And.right (And.right (And.right (And.right (And.right h)))))))))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.left (And.right (And.right (And.right (And.right (And.right (And.right (And.right h))))))))))
+(a/theorem quiet-world-inv-routers-live [w :- World] (=> (= (quiet-world-inv w) true) (= (routers-live-rest w) true))
+  (intro h) (simp only [quiet-world-inv Bool.and_eq_true] at h) (exact (And.right (And.right (And.right (And.right (And.right (And.right (And.right (And.right h))))))))))
 (a/theorem quiet-world-inv-intro [w :- World]
   (=> (= (chain-to-marks-waiting w) true) (= (host-roots-revoked-rest w) true) (= (cleanup-runs-exist-rest w) true) (= (i3 w) true) (= (open-scopes-have-runs-rest w) true)
-      (= (savepoint-owner-alive-rest w) true) (= (savepoints-revoked-rest w) true) (= (routers-revoked-rest w) true) (= (quiet-world-inv w) true))
-  (intros h1 h2 h3 h4 h5 h6 h7 h8) (simp only [quiet-world-inv h1 h2 h3 h4 h5 h6 h7 h8 Bool.and_self]))
+      (= (savepoint-owner-alive-rest w) true) (= (savepoints-revoked-rest w) true) (= (routers-revoked-rest w) true) (= (routers-live-rest w) true)
+      (= (quiet-world-inv w) true))
+  (intros h1 h2 h3 h4 h5 h6 h7 h8 h9) (simp only [quiet-world-inv h1 h2 h3 h4 h5 h6 h7 h8 h9 Bool.and_self]))
 (a/theorem chain-to-marks-waiting-i1-runs [w :- World] (=> (= (chain-to-marks-waiting w) true) (= (i1-runs w) true))
   (intro h)
   (exact (And.right (chain-to-i1-runs-parts _ (And.left (chain-to-i8-closed-parts _ (And.left (chain-to-comp-facts-parts _ (And.left (chain-to-i14-ordered-parts _ (And.left (chain-to-marks-waiting-parts w h))))))))))))
@@ -362,9 +368,14 @@
   (have sv2 := (step-savepoint-owner-alive w it hi sv (step-rule-r-safe w it b)))
   (have sr := (step-savepoints-revoked w it hga hi sv (savepoints-revoked-intro w wf (quiet-world-inv-savepoints-revoked w h)) (step-rule-r-safe w it b)))
   (have rr := (step-routers-revoked w it (routers-revoked-intro w wf (quiet-world-inv-routers-revoked w h)) (step-rule-r-safe w it b)))
+  (have ro := (i1-detached-closed-routers w (And.left (And.right (chain-to-i1-detached-closed-parts _ (And.left (chain-to-i1-runs-parts _
+                (And.left (chain-to-i8-closed-parts _ (And.left (chain-to-comp-facts-parts _ (And.left (chain-to-i14-ordered-parts _
+                  (And.left (chain-to-marks-waiting-parts w (And.left q))))))))))))))))
+  (have rl := (step-routers-live w it hga (routers-live-intro w wf (quiet-world-inv-routers-live w h)) ro (step-rule-r-safe w it b)))
   (exact (quiet-world-inv-intro _ (step-chain-to-marks-waiting w it (And.left q)) (step-k w it b (And.left (And.right q)))
            (step-cleanup-runs-exist-rest w it b (And.left (And.right (And.right q)))) (step-i3-inv w it (And.right (And.right (And.right q))))
-           (open-scopes-have-runs-rest-of _ g) (savepoint-owner-alive-rest-of _ sv2) (savepoints-revoked-rest-of _ sr) (routers-revoked-rest-of _ rr))))
+           (open-scopes-have-runs-rest-of _ g) (savepoint-owner-alive-rest-of _ sv2) (savepoints-revoked-rest-of _ sr) (routers-revoked-rest-of _ rr)
+           (routers-live-rest-of _ rl))))
 (a/theorem quiet-world-inv-empty [] (= (quiet-world-inv empty-world) true) (rfl))
 (a/theorem scope-only [w :- World, x :- Nat]
   (=> (= (well-formed w) true) (= (scope-has w x) true) (= (other-has w x) false))

@@ -43,6 +43,7 @@
             [spindel.inv.i14 :as i14]
             [spindel.completion.savepoint-owner :as svo]
             [spindel.completion.quiet :as quiet]
+            [spindel.inv.routers-live :as rl]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
             [spindel.owned :as ow]))
@@ -960,6 +961,12 @@
 ;; ===========================================================================
 ;; One checked model step: honest flags + invariant tripwire
 
+(def ^:dynamic *e4-released*
+  "Bound by `replay` to a volatile its E4 branch sets: from that commit on the replayed world is an instance
+  discarded by E4, the replay's classification of layer 2's `cq` exemption (a released unborn cell). Unbound
+  (nil) outside a replay: no world is E4-released there."
+  nil)
+
 (defn flags
   "Rule R's honest hypotheses (rule.clj/engine.clj) and the compiled tripwire for an accepted
   raw world `rw` and the step's result `w'`."
@@ -1004,7 +1011,12 @@
      :savepoint-owner-alive (svo/savepoint-owner-alive-rest w')
      :savepoints-revoked (quiet/savepoints-revoked-rest w')
      ;; GK's router clause: once released, no router is running and none holds an allowance (T21's sweep)
-     :routers-revoked (quiet/routers-revoked-rest w')}))
+     :routers-revoked (quiet/routers-revoked-rest w')
+     ;; routers-live (a conjunct of quiet-world-inv): a running router's worker task has a run that is not done, or
+     ;; the world is unborn and the obligation is owed; its worker is its ID + 4, and a router not running names none.
+     ;; Read on every ordinary item's result; a world the replay has discarded by E4 is exempt, as layer 2's `cq`
+     ;; exempts the released unborn cell (its owed obligations are dropped unexecuted)
+     :routers-live (or (boolean (some-> *e4-released* deref)) (rl/routers-live-rest w'))}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)
@@ -1335,6 +1347,7 @@
   [log & {:keys [format from resync-on-divergence? max-diffs strict? deviations init family? worlds? unborn? owned? sealed-from first-items derived?
                  i15? refusal-state? native-resources family-births family-arms world-id close-events finalizer-cuts fail-fast? logged-only? checked-step] :or {world-id 1 from 0 max-diffs 8 checked-step step-checked}}]
   (binding [*deviations* (if strict? (or deviations {}) pending-deviations)
+            *e4-released* (volatile! false)
             *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
         t28-at-0 (t28-first? log)
@@ -1411,7 +1424,8 @@
         (cond
           (and unborn? (= :release-world (first item))
                (not-any? #(and (:accepted %) (= :resource-fire (first (:item %)))) (take i log)))
-          (let [w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
+          (let [_ (vreset! *e4-released* true)
+                w1 (cond-> (en/release-unborn w) (and family? proj (nil? allocator-before)) (skip-to (:next-id proj)))
                 ;; E4's discard runs no obligation (phase :discard): no supply
                 ds (into (if proj (diff proj (world->proj w1)) []) (supply-diffs (:supply entry) {}))
                 div? (or (not= accepted true) (seq ds))]
