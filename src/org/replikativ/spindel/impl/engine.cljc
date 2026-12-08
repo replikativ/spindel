@@ -6375,7 +6375,7 @@
 #?(:clj
    (defn- off-submitter
      "`drain`, unless started on the submitting thread inside `execute`:
-      `on` is that thread until `execute` returns, then nil, or ::inline once
+      `on` is that thread until `execute` returns, then nil, or :org.replikativ.spindel.core/inline once
       the drainer started on its stack."
      [^java.util.concurrent.atomic.AtomicReference on drain]
      (fn []
