@@ -2073,7 +2073,8 @@
     (is (= 5 (count ids) (count (set ids))) "one drop per generation")
     (is (= [4 1] (map count ((juxt filter remove) :proj drops))) "four ordinary drops with projections, one bare")
     (is (not-any? #{kept} ids) "the kept generation does not end")
-    (is (< (.indexOf ^java.util.List (vec l) (last drops)) at) "the state is taken after the five drops")
+    (is (= (inc (.indexOf ^java.util.List (vec l) (last drops))) at) "the state is taken right after the five drops")
+    (is (= :release-world (first (:item (nth l at)))) "and before the world's release")
     (is (= [] (o/diff proj (o/world->proj (nth (:worlds res) (dec at))))) "the state after the drops agrees")
     (doseq [id ids]
       (is (contains? #{nil 0} (some #(get-in proj [% id :handles]) [:sources :comps :tasks]))

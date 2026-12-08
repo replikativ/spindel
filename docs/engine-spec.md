@@ -2422,10 +2422,12 @@ not.
     `O` already closing takes no reservation and the child is closed (its
     release requested). Otherwise `O`'s `kids` counts the child at once,
     also while `O`'s gate is busy, and the child is published. The holder is
-    then dispatched through `O`'s ingress, after `W`'s gate: a released `O`
-    closes the child then, an open one holds it by its root scope. The
-    reservation survives a T21 of `O` between the reservation and the
-    holder's dispatch. Then `[:fork-host W′]` commits in `W`. An instance (S3) is published with all
+    then enqueued on `O`'s ingress, still under `W`'s gate; `[:fork-host W′]`
+    commits in `W`; and `O`'s handoff runs after `W`'s gate. An `O` that is
+    already draining may run the holder before `W` commits. A released `O`
+    closes the child when it runs the holder, an open one holds it by its
+    root scope. The reservation survives a T21 of `O` between the
+    reservation and the holder's run. An instance (S3) is published with all
     its birth fields set. A savepoint basis is published unborn (S1).
   - **The `fork` effect** follows the same order: `W′` is built privately,
     its marker is counted on the run's current scope (F2, C1c), then
