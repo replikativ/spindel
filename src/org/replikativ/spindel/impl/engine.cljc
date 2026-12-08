@@ -8096,7 +8096,8 @@
                                              :else true)))
                           hs)]
      (doseq [h pending] (await-creation! h))
-     (mapv #(when (instance? Handle %) (handle-kind %)) xs))))
+     ;; the kinds as `t` sees them (its lineage), not the handle's own world
+     (mapv #(when (instance? Handle %) (if t (binding [*world* t] (handle-kind %)) (handle-kind %))) xs))))
 
 (defn ^:no-doc admit-sequence-operand!
   "§5.0, unary `sequence` of handle `h`, before its kind is dispatched on:

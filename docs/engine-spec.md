@@ -1433,7 +1433,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   still creates in that world, and `(with-world nil …)` does not opt out of
   it. Operations on a handle that fall back to the handle's own world when
   the caller selected none (kind inspection, unary `sequence`, `sub`'s
-  admission) keep that fallback: the default never replaces it. This covers `signal`, `mailbox`, `semaphore`, `deferred`,
+  admission) keep that fallback: the default never replaces it. A composite that
+  creates in the default world checks its operands against that world. This covers `signal`, `mailbox`, `semaphore`, `deferred`,
   `stream` (whose one-argument form takes a world or the options, decided
   by `world?`), `spin`, `task`, the host path of `aseq` and of `(sequence
   nil)`, `atom`, `pub`, and the origin of `close-world!`. A creation is an

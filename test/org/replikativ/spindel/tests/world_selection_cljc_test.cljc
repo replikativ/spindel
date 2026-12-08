@@ -216,3 +216,17 @@
       (finally
         (sp/set-default-world! nil)
         (run! sp/release-world! [d b])))))
+
+(deftest a-composite-checks-its-operands-against-the-default-world
+  ;; A composite at top level creates in the default world, so its operands
+  ;; are checked against that world's lineage at the call: a signal a fork
+  ;; created after the fork is refused there, not later inside the run.
+  (let [d (sp/world {:slice-ms 0}) b (sp/fork! d)
+        s (sp/with-world b (sp/signal 1))]
+    (try
+      (sp/set-default-world! d)
+      (is (= {:reason :lineage} (select-keys (refusal-data #(sp/parallel s)) [:reason])))
+      (is (= {:reason :lineage} (select-keys (refusal-data #(sp/with-world d (sp/parallel s))) [:reason])))
+      (finally
+        (sp/set-default-world! nil)
+        (run! sp/release-world! [b d])))))
