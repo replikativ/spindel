@@ -351,7 +351,7 @@ Three gaps concern the re-entry rule in particular:
 3. [formal/README.md](../formal/README.md), "What is proved, in plain words".
 4. [`top.clj`](../formal/src/spindel/top.clj): `inv` and `WorldReach`; its proofs
    [`proof/top.clj`](../formal/proof/spindel/proof/top.clj): `inv-step` and `reach-inv`.
-5. [formal/README.md, the reading list](../formal/README.md#reading-list-the-whole-proof-in-14-stops):
+5. [the proof guide's reading list](../formal/docs/proof-guide.md#reading-list-the-whole-proof-in-14-stops):
    the step proof in 14 stops.
 6. [formal/STATUS.md](../formal/STATUS.md): status per invariant and per progress obligation,
    with theorems and gaps.

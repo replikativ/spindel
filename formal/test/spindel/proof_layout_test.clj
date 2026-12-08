@@ -1,5 +1,5 @@
 (ns spindel.proof-layout-test
-  "The split between the executable model (src/) and its proofs (proof/); see README, \"Layout\".
+  "The split between the executable model (src/) and its proofs (proof/); see docs/proof-guide.md, \"Layout\".
 
   - Every namespace under proof/ is required by spindel.proof.all, so `clojure -M:test` kernel-checks
     every theorem, and every top-level `(a/theorem NAME` written under proof/ is then a kernel constant.
