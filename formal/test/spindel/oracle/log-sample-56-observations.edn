@@ -117,7 +117,7 @@
     :normalize #{},
     :released? false}}}
  {:step :released,
-  :log-length {:child 5, :root 15},
+  :log-length {:child 5, :root 11},
   :obs
   {:child
    {:scopes {2 {:open? false, :present? true, :complete? false}},

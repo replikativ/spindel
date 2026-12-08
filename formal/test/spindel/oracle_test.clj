@@ -103,8 +103,8 @@
   (let [res (aligned 4 43)
         l (mapv :item (log 4))]
     (is (nil? (:implicit-exits res)) "the logged slice-exit, no implicit one")
-    (is (= [[:cancel 29] [:finalize 29] [:finally-exit 29] [:finally-leave 29] [:slice-exit 29]] (subvec l 37 42))
-        "run 29: cancelled in its clause region, the cleanup slice closes it and returns"))
+    (is (= [[:cancel 29] [:finalize 29] [:finalizer-enter 29] [:finalizer-exit 29] [:slice-exit 29]] (map #(subvec % 0 2) (subvec l 37 42)))
+        "run 29: cancelled in its clause region (a lexical finalizer region since 2405952d), the cleanup slice closes it and returns"))
   (testing "strict: only the mailbox state remains"
     (let [res (o/replay (log 4) :strict? true)]
       (is (= #{[:sources 6 :state]} (set (mapcat cells (:divergences res))))))))
@@ -138,7 +138,7 @@
         w9 (reduce (fn [w c] (:world (en/world-step w (:item (o/adapt :table {:post (:proj c)} (:item c))))))
                    s/empty-world (take 10 log7))]
     (is (nil? (:implicit-exits res)) "Z#49: the logged slice-exit, no implicit one")
-    (is (= [:finally-leave 15] (:item (nth log7 19))) "C1 A5: the clause's end (regenerated, spindel #268)")
+    (is (= [:finalizer-exit 15] (subvec (:item (nth log7 19)) 0 2)) "C1 A5: the clause's end (the lexical region's exit since 2405952d)")
     (is (= [:slice-exit 15] (:item (nth log7 20))))
     (is (not (s/edge-has w9 12)) "Z#48: edge 12 consumed in the track commit")
     (is (= {} (get-in (nth log7 9) [:proj :edges 12] {})) "the engine agrees")
@@ -313,7 +313,7 @@
       (is (= s/ph-armed (:phase (edge w 15))) "E = 15 re-armed for the restart")
       (is (nil? (edge w 16)) "the sibling at E's site is cut (Z#59)"))
     (is (nil? (edge (nth ws 19) 15)) "T12 releases the skipped entry edge")
-    (is (= [:write 4 21] (:item (nth log13 23))))
+    (is (= [:write 4 20] (:item (nth log13 23))))
     (let [w (nth ws 24)]
       (is (empty? (filter :marked (:edges w))) "the write marks nothing")
       (is (= [0 true] ((juxt :pending #(= (:epoch %) (:done-epoch %))) (comp w 6))) "6 stays live"))))
@@ -568,10 +568,10 @@
 (deftest c1-sample-shapes
   (is (= [[:cancel 4] [:finalize 4]] (map :item (subvec (log "22-parent") 17 19))) "22: one cancel item for the subtree")
   (is (= [[:release-world]] (map :item (log "24-instance"))) "24: the unborn instance's release")
-  (is (not-any? #(= :await (first (:item %))) (drop 6 (log "25-w"))) "25: the refused finalizer await is no item")
+  (is (= [false] (keep #(when (= :await (first (:item %))) (:accepted %)) (drop 6 (log "25-w")))) "25: the finalizer's await is refused")
   (is (= [:arm 4 :op] (take 3 (:item (first (filter #(= :arm (first (:item %))) (log "26a-w")))))) "26: await-op arms an :op resource")
   (let [l (map :item (log "28-w"))]
-    (is (= [[:release-world] [:finalize 7] [:finally-exit 7] [:finally-leave 7] [:slice-exit 7]] (take-last 5 l))
+    (is (= [[:release-world] [:finalize 7] [:finalizer-enter 7] [:finalizer-exit 7] [:slice-exit 7]] (map #(vec (take 2 %)) (take-last 5 l)))
         "28: the clause ends, the slice returns (no write to the collected signal, Z#68)")
     (is (not-any? #(#{:observe :pin :host-await} (first %)) (drop-while #(not= [:release-world] %) l))
         "28: no root after the release (the cleanup slice's observe/pin are refused, no item)")))
@@ -2023,13 +2023,13 @@
 ;; The legacy exception holds for the shipped fixture's canonical path only: the same format-less journal under a
 ;; listed name at another path is refused.
 (deftest a-legacy-fixture-is-matched-by-its-canonical-path
-  (let [raw (edn/read-string (slurp (str dir "log-sample-19-child.edn")))
+  (let [raw (edn/read-string (slurp (str dir "log-sample-z77-unrelated-cleanup-child.edn")))
         read? #(try (o/recorded-log % raw) true (catch clojure.lang.ExceptionInfo _ false))]
     (is (vector? raw) "the shipped fixture has no format")
-    (is (read? (str dir "log-sample-19-child.edn")) "at its path: read, normalized")
-    (is (read? (str dir "../oracle/log-sample-19-child.edn")) "the same file by another spelling")
-    (is (not (read? (str dir "new/log-sample-19-child.edn"))) "elsewhere under the listed name: refused")
-    (is (not (read? "log-sample-19-child.edn")) "a bare name: refused")))
+    (is (read? (str dir "log-sample-z77-unrelated-cleanup-child.edn")) "at its path: read, normalized")
+    (is (read? (str dir "../oracle/log-sample-z77-unrelated-cleanup-child.edn")) "the same file by another spelling")
+    (is (not (read? (str dir "new/log-sample-z77-unrelated-cleanup-child.edn"))) "elsewhere under the listed name: refused")
+    (is (not (read? "log-sample-z77-unrelated-cleanup-child.edn")) "a bare name: refused")))
 
 ;; sample 93 (T19, generator oracle/gen/samples-handle-drops.clj): four host handles dropped and collected; the
 ;; generator waits (bounded) until each generation ended. Every drop replays (strictly) and leaves its row with no

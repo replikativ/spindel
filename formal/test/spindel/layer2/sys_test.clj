@@ -286,14 +286,15 @@
         (is (false? (sys/cleanup-owned-join fe 2 2 4 [4])))))))
 
 ;; Merge and idle release, run on the worlds of the fork sample 14 (the parent at the fork commit
-;; is the basis; the child wrote signal 3 and is quiescent at the end of its log).
+;; is the basis; the child, replayed from the cut (`derive-world`, fork = snapshot), wrote signal 3
+;; and is quiescent at the end of its log).
 (defn- fork-worlds []
   (let [pl (o/read-log "test/spindel/oracle/log-sample-14-parent.edn")
         cl (vec (filter :proj (o/read-log "test/spindel/oracle/log-sample-14-child.edn")))
         at (first (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) pl))
         pr (o/replay pl :family? true :worlds? true)
         basis (nth (:worlds pr) at)
-        cr (o/replay cl :family? true :init basis :worlds? true)]
+        cr (o/replay cl :family? true :init (o/derive-world basis 0) :worlds? true)]
     {:basis basis :parent (peek (:worlds pr)) :child (peek (:worlds cr))}))
 
 (deftest merge-is-not-refused-and-refuses-a-conflict
@@ -405,7 +406,7 @@
         pr (o/replay pl :family? true :worlds? true)
         at (first (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) pl))
         basis (nth (:worlds pr) at)
-        cr (o/replay cl :family? true :init basis :worlds? true)
+        cr (o/replay cl :family? true :init (o/derive-world basis 0) :worlds? true)
         child (peek (:worlds cr))
         before (nth (:worlds pr) (inc at))
         after (nth (:worlds pr) (+ at 3))]

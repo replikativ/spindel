@@ -86,5 +86,4 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
-  {:item [:handle-drop 3], :accepted true}]}
+    :cleanup {}}}]}

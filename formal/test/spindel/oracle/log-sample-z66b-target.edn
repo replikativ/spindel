@@ -385,7 +385,7 @@
     :acts {},
     :edges {},
     :cleanup {6 {:rows []}}}}
-  {:item [:finalizer-exit 6 1 1 0 :cancelled 6 true true 8],
+  {:item [:finalizer-exit 6 1 1 0 :cancelled 6 true true 7],
    :accepted true,
    :proj
    {:scopes
@@ -436,9 +436,8 @@
     [:request 3]
     [:reserve 1 11 2 :local 6]
     [:request 4]
-    [:terminal 4 1 0 nil]
     [:finalizer-cut 11 9 1]
-    [:ack 3 1 :done 0]]}
+    [:terminal 4 1 0 nil]]}
   {:item [:slice-exit 6],
    :accepted true,
    :proj

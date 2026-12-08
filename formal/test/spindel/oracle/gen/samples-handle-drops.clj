@@ -10,11 +10,10 @@
   (:require [org.replikativ.spindel.core :as core :refer [task spin]]
             [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.testing.verify :as verify]
-            [spindel.oracle.gen-support :as gs]
-            [clojure.pprint]))
+            [spindel.oracle.gen-support :as gs]))
 
 (def dir "formal/test/spindel/oracle/")
-(defn dump! [path l] (spit path (with-out-str (clojure.pprint/pprint l))) [path (count l) (frequencies (map (comp first :item) l))])
+(defn dump! [path l] (spit path (verify/recording-edn l)) [path (count l) (frequencies (map (comp first :item) l))])
 (defn vworld [acc] (core/world {:verify? true :hook (verify/projecting-hook (verify/checking-hook acc))}))
 
 (defn- id-of [h] (#'impl/handle-id h))

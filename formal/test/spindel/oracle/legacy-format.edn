@@ -5,27 +5,4 @@
  :no-generator
  #{"log-sample-10.edn" "log-sample-11.edn" "log-sample-12.edn" "log-sample-2.edn" "log-sample-3.edn"
    "log-sample-6.edn" "log-sample-8.edn" "log-sample-9.edn" "log-sample-z77-unrelated-cleanup-child.edn"
-   "log-sample-z77-unrelated-cleanup-root.edn"}
- ;; samples-c1c-b.clj and samples-fork-local.clj stop at samples 36 and 54: their observation probes peek the
- ;; rows of a finished world, whose lineage the engine relinquishes (`relinquish-lineage!`)
- :generator-stops
- #{"log-sample-36-child.edn" "log-sample-36-parent.edn" "log-sample-36-touched.edn"
-   "log-sample-36-untouched.edn" "log-sample-37-child.edn" "log-sample-37-parent.edn" "log-sample-38-child.edn"
-   "log-sample-38-instance.edn" "log-sample-38-parent.edn" "log-sample-54-child.edn" "log-sample-54-root.edn"
-   "log-sample-55-child.edn" "log-sample-55-root.edn" "log-sample-56-child.edn" "log-sample-56-root.edn"
-   "log-sample-57-instance.edn" "log-sample-57-root.edn" "log-sample-58-child.edn" "log-sample-58-root.edn"
-   "log-sample-59-child.edn" "log-sample-59-root.edn" "log-sample-60-child.edn" "log-sample-60-root.edn"}
- ;; regenerated on engine-v2 4c96f8d1, these disagree with the model or with what their tests pin (the drift
- ;; audit of engine-v2): kept as recorded until it re-records them
- :base-drift
- #{"i15-await-any.edn" "i15-child.edn" "i15-final-read.edn" "i15-nested.edn" "i15-parent.edn"
-   "i15-restart-skips-read.edn" "i15-stale.edn" "i15-writes.edn" "log-probe-z61-1.edn" "log-probe-z61-2.edn"
-   "log-probe-z61-3.edn" "log-probe-z61-4.edn" "log-sample-1.edn" "log-sample-13.edn" "log-sample-17-child.edn"
-   "log-sample-17-parent.edn" "log-sample-19-child.edn" "log-sample-19-parent.edn" "log-sample-22-child.edn"
-   "log-sample-22-parent.edn" "log-sample-23a-child.edn" "log-sample-23a-owner.edn" "log-sample-23a-src.edn"
-   "log-sample-23b-instance.edn" "log-sample-23b-parent.edn" "log-sample-24-instance.edn"
-   "log-sample-24-parent.edn" "log-sample-25-w.edn" "log-sample-25b-w.edn" "log-sample-26a-w.edn"
-   "log-sample-26b-w.edn" "log-sample-26c-w.edn" "log-sample-27-w.edn" "log-sample-28-w.edn" "log-sample-4.edn"
-   "log-sample-43-effect.edn" "log-sample-43-hostfork.edn" "log-sample-43-root.edn" "log-sample-44-w.edn"
-   "log-sample-45-w.edn" "log-sample-46-w.edn" "log-sample-47-w.edn" "log-sample-48-w.edn"
-   "log-sample-49-w.edn" "log-sample-5.edn" "log-sample-50-w.edn" "log-sample-7.edn"}}
+   "log-sample-z77-unrelated-cleanup-root.edn"}}

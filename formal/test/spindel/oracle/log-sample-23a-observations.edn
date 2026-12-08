@@ -6,12 +6,12 @@
     :released? false,
     :runs 0,
     :kids nil,
-    :token :none},
+    :token :installed},
    :owner
    {:complete? false,
     :released? false,
     :runs 0,
-    :kids nil,
+    :kids 1,
     :token :installed},
    :src
    {:complete? false, :released? false, :runs 0, :kids 1, :token nil}}}
@@ -28,7 +28,7 @@
    {:complete? false,
     :released? false,
     :runs 0,
-    :kids nil,
+    :kids 0,
     :token :installed},
    :src
    {:complete? false, :released? false, :runs 0, :kids 1, :token nil}}}

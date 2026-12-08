@@ -67,8 +67,7 @@
 ;;                C-EPOCH, C-DONE-EPOCH (nil = never completed), C-IDLE, and C-VALIDITY
 ;;                (nil, :invalid, or [[debtor-id version] ...] of an idle computation).
 ;;
-;; Generated on fix/v2-no-nested-host-slice (47f0609: a host operation inside a slice starts no
-;; nested slice). From the worktree root (one -Xmx1g JVM):
+;; Re-recorded on engine-v2 1bc520a1 (projection format 2). From the worktree root (one -Xmx1g JVM):
 ;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-refusals.clj
 (ns samples-refusals
   (:refer-clojure :exclude [await])
