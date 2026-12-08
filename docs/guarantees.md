@@ -79,6 +79,13 @@ Only the terms this guide uses. The specification's
 
 - **World:** an isolated state space. Its commits are linearizable
   (section 4).
+- **Row:** the engine's record of one thing in a world: a signal, a
+  computation, a task, a scope, a run, an edge. A handle names a row.
+- **Family:** a root world together with every world forked from it,
+  directly or indirectly. Handles work only within their family.
+- **Lineage:** the chain of forks that leads from a world back to its root,
+  each with its cut. A world can see a row only if it created the row or
+  inherited it through its lineage.
 - **Item:** one atomic step of a world. It either commits or is refused
   with no state change ([§5.1](engine-spec.md#51-transitions)).
 - **Slice:** the stretch of one body between two effects.
@@ -89,9 +96,8 @@ Only the terms this guide uses. The specification's
 - **Run:** one execution of a body. A computation can have many; a task
   has one.
 - **Creditor and debtor:** the two ends of an edge. The creditor waits for,
-  depends on or observes a result; the debtor supplies it. In
-  `(spin (iv/get-new (track counter)))`, the spin is the creditor and
-  `counter` the debtor.
+  depends on or observes a result; the debtor supplies it. When a spin calls
+  `(track counter)`, the spin is the creditor and `counter` the debtor.
 - **Dependency and wait:** a dependency is a computation's standing edge to
   what it read; a change in the debtor invalidates the computation. A wait
   is a one-shot edge, removed when the awaiting body resumes.
@@ -100,6 +106,8 @@ Only the terms this guide uses. The specification's
   ([D1](engine-spec.md#41-finality)). Computations are never final,
   because they can always be rerun.
 - **Finalizer:** a `finally` region that is open in a run.
+- **Resource:** a physical operation a run owns: a timer, an
+  external wait, an `offload`.
 - **Retired:** a run that is done and has finished all of its cleanup
   (section 5).
 - **Inherited and own rows:** in a fork, the rows it saw at its cut are
@@ -190,10 +198,10 @@ means every adopted write has committed, while the terminal report of
 
 `write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`,
 `release-permit!`, `activate!` and `detach!` are commands
-([§4.3](engine-spec.md#43-source-kinds-and-host-operations)). Errors of
-admission (a released handle or world, a sealed world, a handle of another
-family, a call from a place where it is not allowed) throw at the call, and
-then nothing was submitted. Otherwise the call returns:
+([§4.3](engine-spec.md#43-source-kinds-and-host-operations)). Some errors
+are found before anything is submitted: a released handle or world, a sealed
+world, a handle of another family, a call from a place where it is not
+allowed. They throw at the call. Otherwise the call returns:
 - `true`: the item committed during this call;
 - `false`: it was refused during this call, with no state change;
 - `nil`: it was submitted, and this call saw no decision. Another thread may
@@ -203,7 +211,8 @@ Never resubmit because you saw `nil`. Two racing `deliver!` calls can both
 return `nil`, and exactly one delivery commits. If you need the outcome,
 issue the command from an item of the target world (`send-world!`, addressing
 the handle with `in-world`), where it decides inline and returns `true` or
-`false`. On the JVM, `host-call!` gives the same
+`false`. `host-call!` gives the same on a JVM host thread, and on a CLJS
+world that runs inline and has no backlog
 ([§4.3](engine-spec.md#43-source-kinds-and-host-operations)):
 
 ```clojure
@@ -229,19 +238,24 @@ conditions they throw and the conditional writes `compare-and-set!` and
 
 ### Handles before their creation commits
 
-A creation returns its handle at once, even when its item is still queued
-behind other work. Such a handle is *pending*, and nothing on it runs
-inline ([H1](engine-spec.md#50-host-ingress-d0)):
-- Commands and callback registrations (`observe!`, `value-async`, `pin!`,
-  `on-joined`) queue behind the creation.
-- Reads that need an answer now (`value`, `deref`, `swap!`, and the
-  combinators that build on an operand) wait for the creation on a free JVM
-  thread. A thread that holds any world's gate is refused
-  (`::sp/invalid :host-call`), and so is a running body (`:unbound`). On
-  CLJS they are refused with `:not-synchronous` unless an inline turn runs
-  the creation.
-- If the world is released before the creation runs, the creation is
-  refused, and the handle reports `::sp/released` from then on.
+A creation returns its handle at once. If the world is busy, the creating
+item may still be queued behind other work. Until it runs, the handle is
+*pending* ([H1](engine-spec.md#50-host-ingress-d0)).
+
+Suppose another thread is running a long item in `w` when you call
+`(def s (sp/signal w 0))`. Then:
+- `(sp/write! s 1)` and `(sp/observe! s cb)` are queued behind the
+  creation. Nothing runs inline.
+- `(sp/value s)` needs an answer now. On a free JVM thread it waits for the
+  creation. On a thread that holds any world's gate it is refused with
+  `::sp/invalid :host-call`. On CLJS it is refused with `:not-synchronous`
+  unless an inline turn runs the creation.
+- Inside a running body, operations on a pending handle are refused with
+  `::sp/invalid :unbound`. The blocking reads `value`, `deref` and
+  `await-joined` are the exception: they keep their usual refusal inside a
+  body ([B7](engine-spec.md#7-body-interface-the-cps-contract)).
+- If `w` is released before the creation runs, the creation is refused. From
+  then on the handle reports `::sp/released`.
 
 ### Callbacks
 
@@ -288,8 +302,9 @@ Inside a world, a computation never consumes a half-updated graph:
   nothing downstream. Values without value equality compare with
   `identical?`. An `=` that throws counts as a change
   ([§3.4](engine-spec.md#34-rows-without-engine-reason)).
-- A dependency that would form a cycle between computations is refused with
-  `::cycle` ([I12](engine-spec.md#6-invariants-and-temporal-laws)).
+- A dependency that would form a cycle between computations is refused:
+  the engine throws `::sp/invalid` with `:reason :cycle`
+  ([I12](engine-spec.md#6-invariants-and-temporal-laws)).
 
 Whether the concurrent engine's histories meet this contract in every case,
 including nested callbacks and two-world operations, is an open proof
@@ -324,7 +339,7 @@ in its run scope's subtree and releases the worlds those scopes own
 `with-scope` opens an explicit scope. Closing a scope cancels the work it
 owns, closes the explicit scopes below it, and closes the sources it owns. A
 closed source is final and read-only, and its waiters without a value get
-`::closed` ([T16](engine-spec.md#51-transitions)).
+`::sp/closed` ([T16](engine-spec.md#51-transitions)).
 
 `detach!` moves a running task to a named open scope of its own world,
 together with its run scope. A move that would make the scope tree cyclic is
@@ -334,7 +349,7 @@ everything it owns ([G2](engine-spec.md#0-workloads-goals-non-goals-gates)).
 
 ### What cancellation guarantees
 
-When a task is cancelled, its waiters receive `::cancelled` immediately,
+When a task is cancelled, its waiters receive `::sp/cancelled` immediately,
 whether or not the task has a result and before its cleanup finishes.
 Cleanup cannot amend that result. Cancelling a task makes it final
 ([T14](engine-spec.md#51-transitions), [D1](engine-spec.md#41-finality)).
@@ -351,8 +366,32 @@ An entered `finally` region runs exactly once per run, on return, throw or
 cancellation, innermost first ([B3](engine-spec.md#7-body-interface-the-cps-contract)).
 Cancellation during a `finally` region lets that region finish and then
 unwinds the outer ones; it never restarts the region or runs the rest of the
-body. One exception: the SCI adapter's elapsed-time budget can hard-abort
-interpreted code, and then finalizers may be skipped or cut short.
+body.
+
+The guarantee covers runs that end. A run that is never resumed again runs
+no finalizers. That happens in these cases:
+- an idle fork is collected once nothing can act in it; its parked runs
+  never resume ([F2](engine-spec.md#81-forks));
+- a savepoint instance that was never activated is dropped or discarded;
+  nothing in it ever ran ([F4](engine-spec.md#81-forks),
+  [S7](engine-spec.md#82-savepoints-r7-r17));
+- a consumed savepoint's run stays parked in its own world and its
+  finalizers never run there; it continues only in the instances
+  ([S8](engine-spec.md#82-savepoints-r7-r17));
+- a fork-local task's run is retired in every fork without running any of
+  its code ([F6](engine-spec.md#81-forks)).
+
+The SCI adapter adds one more exception: its elapsed-time budget can
+hard-abort interpreted code, and then finalizers may be skipped or cut
+short ([B3](engine-spec.md#7-body-interface-the-cps-contract)).
+
+So do not count on a copied `finally` region to free an external resource in
+a branch you drop. The physical resource belongs to the run that started it:
+in a fork, an inherited external wait or offload fails with `::sp/forked`
+and has no physical counterpart there. A branch that needs its own external
+resource has to allocate it itself; copying a raw handle to an external
+resource does not make its cleanup branch-local
+([§8.1](engine-spec.md#81-forks)).
 
 A finalizer has a restricted set of effects, the same on every exit path
 ([B8](engine-spec.md#7-body-interface-the-cps-contract)). It may write,
@@ -379,9 +418,11 @@ retired.
 
 Retirement is guaranteed only under assumptions: each finalizer starts
 finitely many cleanup joins, the declared joins are acyclic, each physical
-operation eventually completes, and each slice terminates. A cleanup adapter
-that never acknowledges keeps its run pending, and you can observe that. No
-timeout certifies retirement
+operation eventually completes, each resource and owned child world
+eventually acknowledges, each slice terminates, and runnable slices and
+queued items are dispatched fairly. A cleanup adapter that never
+acknowledges keeps its run pending, and you can observe that. No timeout
+certifies retirement
 ([L2](engine-spec.md#6-invariants-and-temporal-laws)).
 
 ### What the engine expects of a body
@@ -418,14 +459,18 @@ From a root the engine follows edges: a scope keeps the tasks it owns, a
 running task keeps its run, a run keeps its scope, activations and
 resources, a computation that is not idle keeps its dependencies, and an
 edge keeps its debtor. A scope does not keep its child scopes. A
-computation is kept only by demand: an edge to it, its place in a live
+computation is kept only by an edge to it, its place in a live
 computation's creations, or a pin. Its owner scope does not keep it
-([§3.2](engine-spec.md#32-retention-edges)).
+([§3.2](engine-spec.md#32-retention-edges)). Edges from observers and
+waiters are *demand*: they ask for a result. A pin is not demand. It only
+keeps the computation ([§3.2](engine-spec.md#32-retention-edges)).
 
 At the end of every item, before it commits, the engine recomputes what is
-reachable. It cancels runs nothing reaches, demotes computations nothing
-demands, and removes rows that have no reason left
-([Rule R](engine-spec.md#33-rule-r-a3-x10)). So a row loses its retention in
+reachable. It cancels runs nothing reaches. A computation nothing reaches
+drops its dependency edges and becomes idle, keeping its cached result, or
+is removed if there is nothing to keep. Rows with no reason left are
+removed. The specification calls this pass
+[Rule R](engine-spec.md#33-rule-r-a3-x10). So a row loses its retention in
 the same commit that removes its last reason. There is no deferred sweep
 ([G1](engine-spec.md#0-workloads-goals-non-goals-gates),
 [L1](engine-spec.md#6-invariants-and-temporal-laws)).
@@ -438,23 +483,33 @@ a world's lineage, which grows with its fork depth.
 
 ### Handles
 
-Handles are weak. A handle is never a reason to keep a computation running
-or a task scheduled ([§1](engine-spec.md#1-vocabulary)). It does keep, in
-the world that created it, a few things you may still ask for
+A handle never keeps a computation running or a task scheduled
+([§1](engine-spec.md#1-vocabulary)). It does keep a few things you may still
+ask for, in the world that created them
 ([§3.4](engine-spec.md#34-rows-without-engine-reason)):
 - An idle computation keeps its cached result, its version, the versions it
-  read, its inputs and its body. Without a handle it is dropped.
-- A source stays, because it cannot be recomputed. It is never evicted.
+  read, its inputs and its body.
+- A source stays. It cannot be recomputed, so it is never evicted.
 - A completed task keeps only its result.
 - A savepoint publication keeps the snapshot it was taken from.
 
-Garbage collection of the handle, or `release!` of every alias of it, ends
-that admission ([T19](engine-spec.md#51-transitions)). Then the row goes as
-soon as it has no other reason. One difference between modes: without the
-verification registry, collection never ends the admission of a computation,
-task, deferred or mailbox, because the row itself carries it; only
-`release!` of every alias does. The specification records the consequences
-([G1](engine-spec.md#0-workloads-goals-non-goals-gates)).
+How do you let go of these? It depends on the kind
+([G1](engine-spec.md#0-workloads-goals-non-goals-gates),
+[T19](engine-spec.md#51-transitions)):
+- For a signal, garbage collection of its handle is enough.
+- For a computation, task, deferred or mailbox in an ordinary world, it is
+  not. Collection never ends the handle's hold. Only `release!` of every
+  alias of the handle does.
+
+Then the row goes as soon as it has no other reason. If you skip `release!`,
+note one consequence. Releasing the world cannot find a computation that is
+idle and held only by handles. Such a computation is not removed, so the
+sources it owns are not closed.
+
+Worlds made with `{:verify-rows? true}` or `{:verify? true}` keep a registry
+of their rows for diagnostics. In such a world, collecting the handle of a
+computation, task, deferred or mailbox also ends its hold, and release finds
+idle computations ([Diagnostics](engine-spec.md#diagnostics)).
 
 ### What happens when the observer comes back?
 
@@ -477,9 +532,10 @@ Observe `C` again with `S` unchanged. The engine validates `C` before
 running anything: it checks `D` against `S`, finds the recorded versions
 current, restores both dependencies and delivers `8` again. Neither body
 reruns. Had `S` changed, validation would find the changed version and
-rerun what is stale. Validation never waits, visits each idle computation
-at most once per demand, and takes work linear in the computations and
-recorded reads it visits
+rerun what is stale. Validation never waits and visits each idle
+computation at most once per demand. The number of validation steps is
+linear in the computations and recorded reads it visits; the bound counts
+steps, not the cost of each lookup
 ([§3.4](engine-spec.md#34-rows-without-engine-reason)).
 
 A pin keeps an idle computation and its restored edges in the graph, but a
@@ -494,17 +550,17 @@ when the run retires ([§3.2](engine-spec.md#32-retention-edges)).
 
 ### Forks and memory
 
-A fork costs O(1) to create. Later writes cost in proportion to the pages
-they touch, and the fork's first activation costs in proportion to the
-inherited armed resources and cleanup waits
+A fork costs O(1) to create. A later write pays only for the shared
+storage it copies. The fork's first activation costs in proportion to the
+outstanding resources and cleanup waits it inherited
 ([G3](engine-spec.md#0-workloads-goals-non-goals-gates)). Parent and child
 share storage. Before an owner changes a row that a live fork can still read
 at its cut, it saves the old version, and it drops that version once no fork
 or savepoint can read it ([§8.1](engine-spec.md#81-forks),
 [F3](engine-spec.md#81-forks)).
 
-A fork never drops or hides an inherited row. Inherited rows stay admitted
-until the fork is released, and their storage stays until it finishes
+A fork never drops or hides an inherited row. The engine keeps inherited
+rows until the fork is released, and their storage stays until it finishes
 ([§3.4](engine-spec.md#34-rows-without-engine-reason),
 [F5](engine-spec.md#81-forks)). A fork that has terminally closed pins
 nothing ([G3](engine-spec.md#0-workloads-goals-non-goals-gates)). The
@@ -639,8 +695,11 @@ Settlement is how a fork's results come back or end
   value at the cut and its current value. Sources the child created are not
   in it.
 - **Merge.** `merge!` adopts a child's signal writes into its recorded
-  parent. It refuses unless the child is sealed and quiescent: every run
-  retired, all cleanup and resources cleared, and nothing queued. A signal
+  parent. Create the fork with `{:mergeable? true}` to merge it later
+  ([Forking](forking.md#merge-signal-writes-back)). The merge refuses unless the
+  child is born, not released, sealed and quiescent (every run retired, all
+  cleanup and resources cleared, nothing queued), and the parent is live:
+  not released, not sealed, with no close requested. A signal
   changed on both sides is a conflict. The default refuses it; your
   resolver, which must be pure, can supply a value or refuse. A refused
   merge applies none of the writes. A merge commits in one parent item while
@@ -673,10 +732,12 @@ The guarantees in this guide rest on three kinds of evidence.
 
 **Proved.** The engine is modelled in [ansatz](https://github.com/replikativ/ansatz),
 and the model's theorems are checked by Lean's kernel. For one world, every
-item, accepted or refused, preserves the model's invariant, so every
-reachable world satisfies it. For a family of worlds, every system reachable
-through forks, savepoints, release, merge and transfer keeps every live
-world within that invariant, under premises that differential testing checks
+modelled item, accepted or refused, preserves the model's invariant, so
+every world reachable by those items satisfies it. The lexical cleanup steps
+(T23–T26) are outside that induction and have separate proofs. For a
+family of worlds, every system reachable through forks, savepoints,
+release, merge and transfer keeps every live world within that invariant,
+under premises that differential testing checks
 ([G5](engine-spec.md#0-workloads-goals-non-goals-gates)). Two theorems cover
 the forked-signal example of section 3, one in the semantic model and one in
 a model of the copy-on-write storage.
