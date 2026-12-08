@@ -29,35 +29,35 @@ Everything is under one namespace, `org.replikativ.spindel.core`. The examples r
 - A **task** starts at once and runs once. Inside its body, `await` waits for another result without blocking a thread.
 - A **signal** holds an input; change it with `write!`. A **spin** describes how to compute a value from signals: `track` reads a signal and records the dependency. On the JVM, read a result with `value`. On either host, receive it with `value-async`, or follow it with `observe!`.
 - A **position** is a point in a stream. `(await p)` gives `[value next-position]`, or `nil` at the end. Reading consumes nothing.
-- A **world** holds all of this. Select it with `with-world`. `fork!` branches it, `in-world` selects a branch's copy of a handle, and `release-world!` or `merge!` ends the branch.
+- A **world** holds all of this. A program with one world sets it once with `set-default-world!`. `fork!` branches a world, `in-world` selects a branch's copy of a handle, and `release-world!` or `merge!` ends the branch. With several worlds, `with-world` selects one for the code inside it.
 
 ## Tasks
 
-Start a REPL with `clojure -M` in a checkout and evaluate the examples in order. They share one world, released at the end:
+Start a REPL with `clojure -M` in a checkout and evaluate the examples in order. They share one world, the default, released at the end:
 
 ```clojure
 (ns example
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
-             :refer [world with-world release-world! fork! in-world
+             :refer [world set-default-world! release-world! fork! in-world
                      task await sleep race timeout value
                      signal write! spin track
                      stream position append! close!]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (def w (world))
+(set-default-world! w)
 ```
 
-`await` is Spindel's, so the namespace excludes `clojure.core/await` (for agents).
+`await` is Spindel's, so the namespace excludes `clojure.core/await` (for agents). Everything created at top level now lands in `w`.
 
 Tasks wait without blocking a thread, and their children are cancelled with them:
 
 ```clojure
-(with-world w
-  (let [slow (task (sleep 200) :slow)
-        fast (task (sleep 10) :fast)]
-    (value (task [(await (race slow fast))
-                  (await (timeout slow 50 :timed-out))]))))
+(let [slow (task (sleep 200) :slow)
+      fast (task (sleep 10) :fast)]
+  (value (task [(await (race slow fast))
+                (await (timeout slow 50 :timed-out))])))
 ;; => [:fast :timed-out]
 ```
 
@@ -68,11 +68,10 @@ Tasks wait without blocking a thread, and their children are cancelled with them
 A spin is a cached computation, Spindel's core abstraction and the reason for its name. It re-runs only when a signal it tracked has changed.
 
 ```clojure
-(with-world w
-  (let [counter (signal 3)
-        doubled (spin (* 2 (iv/get-new (track counter))))]
-    [(value doubled)
-     (do (write! counter 4) (value doubled))]))
+(let [counter (signal 3)
+      doubled (spin (* 2 (iv/get-new (track counter))))]
+  [(value doubled)
+   (do (write! counter 4) (value doubled))])
 ;; => [6 8]
 ```
 
@@ -83,14 +82,13 @@ A spin is a cached computation, Spindel's core abstraction and the reason for it
 A stream position is a value. Read it twice and you get the same elements. No reader takes anything away from another:
 
 ```clojure
-(with-world w
-  (let [events (stream)
-        head   (position events)]
-    (doseq [i (range 10)] (append! events i))
-    (close! events)
-    [(value (sp/into [] (sp/take 3 (sp/filter even? head))))
-     (value (sp/reduce + 0 head))
-     (value (sp/into [] (sp/take 3 head)))]))
+(let [events (stream)
+      head   (position events)]
+  (doseq [i (range 10)] (append! events i))
+  (close! events)
+  [(value (sp/into [] (sp/take 3 (sp/filter even? head))))
+   (value (sp/reduce + 0 head))
+   (value (sp/into [] (sp/take 3 head)))])
 ;; => [[0 2 4] 45 [0 1 2]]
 ```
 
@@ -99,16 +97,15 @@ The sequence functions have their Clojure names and also accept plain collection
 A stream is the producer: `append!` and `close!` change it. What it produces are positions. A position names one point of the stream, and once its element is there, every read of it gives the same element and the next position. Keep it in a map, pass it to other tasks, read it again:
 
 ```clojure
-(with-world w
-  (let [events (stream)
-        start  (position events)]
-    (doseq [x [:a :b :c]] (append! events x))
-    (close! events)
-    (let [[x after-x] (value (task (await start)))
-          saved {:start start :after-first after-x}]
-      [x
-       (value (sp/into [] (:after-first saved)))
-       (value (sp/into [] (:start saved)))])))
+(let [events (stream)
+      start  (position events)]
+  (doseq [x [:a :b :c]] (append! events x))
+  (close! events)
+  (let [[x after-x] (value (task (await start)))
+        saved {:start start :after-first after-x}]
+    [x
+     (value (sp/into [] (:after-first saved)))
+     (value (sp/into [] (:start saved)))]))
 ;; => [:a [:b :c] [:a :b :c]]
 ```
 
@@ -124,26 +121,26 @@ The full toolbox, all in `org.replikativ.spindel.core`:
 | Sequences | `aseq`, `stream`/`append!`/`close!`/`position`, `from-coll`, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe`, `reductions`, `concat`, `merge`, `latest`, `take-latest`, `reduce`, `into`, `sequence`, `transduce`, `comp`, `cat` |
 | Pub/sub ([guide](docs/pubsub.md)) | `pub`, `sub` |
 | Incremental ([guide](docs/incremental.md), `spindel.incremental`) | `imap`, `ifilter`, `ireduce`, `islice`, deltaable vector, map and set |
-| Worlds ([guide](docs/forking.md)) | `world`, `with-world`, `fork!`, `in-world`, `merge!`, `release-world!`, savepoints ([guide](docs/savepoints.md)) |
+| Worlds ([guide](docs/forking.md)) | `world`, `set-default-world!`, `with-world`, `fork!`, `in-world`, `merge!`, `release-world!`, savepoints ([guide](docs/savepoints.md)) |
 
 ## Forks
 
 The input is a counter, and the derived value is twice the counter. Predict the two numbers before you evaluate it:
 
 ```clojure
-(with-world w
-  (let [counter (signal 3)
-        doubled (spin (* 2 (iv/get-new (track counter))))
-        child   (fork! w)]
-    (try
-      (write! counter 4)
-      [(value doubled) (value (in-world child doubled))]
-      (finally (release-world! child)))))
+(let [counter (signal 3)
+      doubled (spin (* 2 (iv/get-new (track counter))))
+      child   (fork! w)]
+  (try
+    (write! counter 4)
+    [(value doubled) (value (in-world child doubled))]
+    (finally (release-world! child))))
+;; => [8 6]
 ```
 
-The result is `[8 6]`. The parent has moved on to four. The child still sees three, even though its first read comes *after* the parent write.
+The parent has moved on to four. The child still sees three, even though its first read comes *after* the parent write.
 
-When you are done, `(release-world! w)` ends everything the world still runs.
+When you are done, `(release-world! w)` ends everything the world still runs. Code that uses several worlds at once selects one with `(with-world w …)`; the default only applies where nothing else selects a world, so a callback of a fork still creates in that fork.
 
 ### Forks in practice
 

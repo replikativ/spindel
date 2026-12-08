@@ -1,10 +1,51 @@
 # Incremental collections
 
-Signals hold ordinary values. A computation can use `track` to read the current value together with a baseline and, when available, shallow edits from that baseline.
+When a signal holds a list of ten thousand items and one item changes, a
+computation over it should not redo ten thousand items of work. Signals still
+hold ordinary values, but `track` gives a computation more than the current
+value: the previous value it saw and, when known, the edits between the two.
+A computation can then update its own result from those edits.
+
+## Set up
+
+```clojure
+(ns incremental
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! release-world!
+                     signal write! spin track value]]
+            [org.replikativ.spindel.incremental :as i]
+            [org.replikativ.spindel.incremental.interval :as iv]))
+
+(def w (world))
+(set-default-world! w)
+```
 
 ## Intervals
 
-`org.replikativ.spindel.incremental.interval` provides `get-old`, `get-new`, `get-deltas`, and `baseline?`. The first read has no baseline. A present old endpoint can itself be nil, so check `baseline?` when this distinction matters. A tracked interval also exposes `:old-version` and `:version` for source provenance. Ordinary maps with interval-like keys remain ordinary values.
+`track` returns an *interval*: the old and the new value, plus the edits
+between them.
+
+```clojure
+(let [items (signal [1 2])
+      seen  (spin (let [v (track items)]
+                    [(iv/baseline? v) (iv/get-new v) (iv/get-deltas v)]))
+      stop  (sp/observe! seen (fn [_]))
+      first-read (value seen)]
+  (i/swap-recording-deltas! items conj 3)
+  (let [second-read (value seen)]
+    (stop)
+    [first-read second-read]))
+;; => [[false [1 2] nil] [true [1 2 3] [{:delta :add, :path [2], :value 3}]]]
+```
+
+The first read has no baseline. After the update, the interval knows the old
+value and the one edit that leads to the new one. A baseline is what the
+computation itself saw last, so it needs a computation that stays alive: here
+`observe!` keeps it. A computation nobody holds starts fresh the next time it
+is asked, with no baseline.
+
+`org.replikativ.spindel.incremental.interval` provides `get-old`, `get-new`, `get-deltas`, and `baseline?`. A present old endpoint can itself be nil, so check `baseline?` when this distinction matters. A tracked interval also exposes `:old-version` and `:version` for source provenance. Ordinary maps with interval-like keys remain ordinary values.
 
 Deltas describe the interval's endpoints.
 
@@ -18,23 +59,15 @@ A consumer applying deltas against cached state needs a matching old endpoint, m
 
 ## Record collection updates
 
-Use `swap-recording-deltas!` to run a mutation against a clean, shallow delta-tracking view. Operations on that view record top-level edits. A nested edit, such as updating a vector within a map, is recorded as a change to the enclosing map entry. The resulting signal value is plain data. Use `write!` for ordinary signal replacement when you have the new value without a record of edits.
+`write!` replaces a signal's value without saying what changed, so the next interval has unknown deltas. Use `swap-recording-deltas!` instead to run a mutation against a clean, shallow delta-tracking view. Operations on that view record top-level edits. A nested edit, such as updating a vector within a map, is recorded as a change to the enclosing map entry. The resulting signal value is plain data.
 
 ```clojure
-(require '[org.replikativ.spindel.core :as sp]
-         '[org.replikativ.spindel.incremental :as i]
-         '[org.replikativ.spindel.incremental.interval :as iv])
-
-(let [w (sp/world)]
-  (try
-    (sp/with-world w
-      (let [items (sp/signal [1 2])
-            doubled (sp/spin (i/imap #(* 2 %) (sp/track items)))
-            before (iv/get-new (sp/value doubled))]
-        (i/swap-recording-deltas! items conj 3)
-        [before (iv/get-new (sp/value doubled))]))
-    (finally (sp/release-world! w))))
-;; => [[2 4] [2 4 6]] (JVM)
+(let [items   (signal [1 2])
+      doubled (spin (i/imap #(* 2 %) (track items)))
+      before  (iv/get-new (value doubled))]
+  (i/swap-recording-deltas! items conj 3)
+  [before (iv/get-new (value doubled))])
+;; => [[2 4] [2 4 6]]
 ```
 
 A shallow map edit such as adding `:b` with value `2` is recorded as `{:delta :add :path [:b] :value 2}`. The `org.replikativ.spindel.incremental.deltaable` namespace also provides explicit map, vector, and set wrappers, plus vector operations such as `insert-at`, `remove-at`, and `move-to`.
@@ -82,16 +115,18 @@ These functions transform the supplied endpoints and compute a diff under the ou
 Use `for-keyed` inside a computation to run one child computation per item. The result follows collection order. Reordering can reuse children with the same keys and captures. Use stable distinct keys when items should keep their identities independently of position. Equal keys are positional within the key.
 
 ```clojure
-(let [w (sp/world)]
-  (try
-    (sp/with-world w
-      (let [items (sp/signal [{:id :a :n 2} {:id :b :n 3}])
-            sums (sp/spin
-                   (i/for-keyed [item (sp/track items) :key :id]
-                     (* 10 (:n item))))]
-        (sp/value sums)))
-    (finally (sp/release-world! w))))
-;; => [20 30] (JVM)
+(let [items (signal [{:id :a :n 2} {:id :b :n 3}])
+      sums  (spin (i/for-keyed [item (track items) :key :id]
+                    (* 10 (:n item))))
+      before (value sums)]
+  (write! items [{:id :b :n 3} {:id :a :n 4}])
+  [before (value sums)])
+;; => [[20 30] [30 40]]
 ```
 
 For keyed DOM lists, use `org.replikativ.spindel.dom.foreach/ifor-each`. DOM keys must be distinct and neither nil nor false.
+
+```clojure
+(release-world! w)
+(set-default-world! nil)
+```

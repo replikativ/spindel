@@ -1,12 +1,16 @@
 # API reference
 
-The public API is one namespace, `org.replikativ.spindel.core`, used under the alias `sp`:
+The public API is one namespace, `org.replikativ.spindel.core`. The guides refer the names they use and keep the alias `sp` for the rest:
 
 ```clojure
-(require '[org.replikativ.spindel.core :as sp])
+;; no-check
+(ns my.app
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! signal write! spin task await track value]]))
 ```
 
-It covers worlds, reactive computation and suspension, sequences, combinators and pub/sub. Several of its names (`map`, `filter`, `take`, `reduce`, `into`, `merge`, `comp`, `atom`, `await`, …) shadow `clojure.core`, so use it through the alias rather than `:refer :all`. Its functions are the implementation's own and its macros forward to the implementation's, so `sp/spin` compiles exactly as the engine's `spin` does. The docstrings give complete arities. Other namespaces below are relative to `org.replikativ.spindel`.
+It covers worlds, reactive computation and suspension, sequences, combinators and pub/sub. Several of its names (`map`, `filter`, `take`, `reduce`, `into`, `merge`, `comp`, `atom`, …) shadow `clojure.core`, so call those through the alias rather than `:refer :all`; `await` is used often enough that the guides exclude `clojure.core/await` and refer it. Its functions are the implementation's own and its macros forward to the implementation's, so `sp/spin` compiles exactly as the engine's `spin` does. The docstrings give complete arities. Other namespaces below are relative to `org.replikativ.spindel`.
 
 Values returned by `sp` and library functions are opaque unless this reference lists their keys. Do not store engine internals reached by reflection or interop; their identity can keep storage alive.
 
@@ -14,8 +18,8 @@ Values returned by `sp` and library functions are opaque unless this reference l
 
 | API in `sp` | Use |
 |---|---|
-| `world`, `with-world`, `current-world` | Create a world, select it for host-side creation (`(sp/with-world w body…)`), or get the effective current world. The world var itself is not part of the API. |
-| `set-default-world!` | For programs with one world: `(sp/set-default-world! (sp/world))` once at startup, then create at top level without `with-world`. It is the last choice of `current-world`, after a running body's world, `with-world` and the world whose callback is running. `nil` clears it; releasing it is yours. |
+| `world`, `with-world`, `current-world` | Create a world, select it for host-side creation (`(with-world w body…)`), or get the effective current world. The world var itself is not part of the API. |
+| `set-default-world!` | For programs with one world: `(set-default-world! (world))` once at startup, then create at top level without `with-world`. It is the last choice of `current-world`, after a running body's world, `with-world` and the world whose callback is running. `nil` clears it; releasing it is yours. |
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. A ref taken while its object exists compares `=` to every such ref of it, also through a fork's alias; one taken before the object's creation committed equals only itself and resolves only in the creating world. A failed resolution (`resolve-ref`, `in-world`) reports, in this order, another family or lineage (`:lineage`), then a released world or a refused creation (`::released`). |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |
@@ -63,7 +67,7 @@ See [Effects](effects.md), [Custom effects](custom-effects.md) for `defeffect` a
 
 ## Sequences
 
-A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `sp/aseq` makes a pull sequence realized on demand, `sp/stream` one driven by `append!` (`sp/position` gives a reader its start).
+A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start).
 
 | API in `sp` | Use |
 |---|---|
@@ -79,8 +83,13 @@ Each source argument is coerced once, when the sequence is made: a position is u
 Transducer state must be a value. A fork, a re-run, or the retry after `::forked` can continue the same unread tail, and each must start from the state that tail was reached with. A `clojure.core` transducer keeps hidden mutable state that they would share. With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` (and `cat`) return transducers that satisfy this rule. Each is a Stage, an opaque value: `(xf rf)` is an ordinary `clojure.core` transducer, and `sp/comp`, `sequence`, `transduce` and `into` accept it. Compose them with `sp/comp` and run them with `sequence`, `transduce` or `into`:
 
 ```clojure
-(sp/with-world w
-  (sp/value (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc) (sp/take 2)) (range))))
+(require '[org.replikativ.spindel.core :as sp :refer [world release-world! with-world value]])
+
+(let [w (world)]
+  (try
+    (with-world w
+      (value (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc) (sp/take 2)) (range))))
+    (finally (release-world! w))))
 ;; => [2 4]
 ```
 

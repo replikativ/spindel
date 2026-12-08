@@ -1,83 +1,111 @@
 # Fork-safe atoms
 
-A Spindel atom stores non-reactive state in a world. Use it for state such as a cache or counter when a fork should inherit the current value and update its own copy. Use a [signal](effects.md#track) when a change should re-run dependent computations.
+Some state should follow forks without driving recomputation: a cache, a
+counter, a memo of what a computation has seen. A Spindel atom keeps such
+state in a world. A fork starts with the atom's value at the fork and then
+changes its own copy. Use a [signal](effects.md#track) instead when a change
+should re-run the computations that read it.
 
-## Creating and using an atom
+## Set up
 
 ```clojure
-(require '[org.replikativ.spindel.core :as sp])
+(ns atoms
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! with-world release-world! fork! in-world
+                     signal write! spin track value
+                     assoc-in-world! get-in-world world-state]]
+            [org.replikativ.spindel.incremental.interval :as iv]))
 
-(let [root (sp/world)]
+(def root (world))
+(set-default-world! root)
+```
+
+`atom` would clash with `clojure.core/atom`, so call it as `sp/atom`.
+
+## An atom in two worlds
+
+```clojure
+(let [cache (sp/atom [:initial])
+      child (fork! root)]
   (try
-    (sp/with-world root
-      (let [cache (sp/atom [:initial])
-            child (sp/fork! root)]
-        (try
-          [(sp/with-world child
-             (swap! cache conj :child))
-           @cache]
-          (finally (sp/release-world! child)))))
-    (finally (sp/release-world! root))))
+    [(with-world child (swap! cache conj :child))
+     @cache]
+    (finally (release-world! child))))
 ;; => [[:initial :child] [:initial]]
 ```
 
-Use ordinary atom operations such as `deref`, `swap!`, `reset!`, and `compare-and-set!`. Construction accepts optional metadata as in `(sp/atom [] :meta {:doc "Branch cache"})`. Access uses the current world. Select the world with `sp/with-world` when calling from the host. An unrelated world has no state for the atom.
+`deref`, `swap!`, `reset!` and `compare-and-set!` work as on a Clojure atom,
+and act in the current world: the default here, `child` inside
+`with-world`. Construction takes metadata, `(sp/atom [] :meta {:doc "…"})`.
 
-An atom allocates a cell in the world. Forking preserves its value at the fork point. Use immutable values for isolation, since a mutable host object stored in the atom can still be shared between worlds. A plain Clojure atom captured by a task or computation also remains shared. When the atom wrapper is collected, the runtime can clean up its cell across the world family. Atom values are held strongly, so an atom value that refers back to its wrapper keeps that wrapper reachable.
+Isolation holds for immutable values. A mutable host object inside the atom,
+or a plain Clojure atom captured by a body, is still shared between worlds.
+When the atom wrapper is garbage-collected, its cells in every world of the
+family are cleaned up.
 
-## Choose a storage location
+## Where should state live?
 
-| State | Primitive | How consumers see it |
-| --- | --- | --- |
-| A current value that drives the UI or another computation | `sp/signal` | Read reactively with `sp/track`. |
-| An internal cache or counter captured by a closure | `sp/atom` | Read with `deref` in the selected world. |
-| Scenario settings or other named application state | World state map | Read by path with `sp/get-in-world` or as a map with `sp/world-state`. |
+| State | Use | Read with |
+|---|---|---|
+| a value that drives the UI or other computations | `signal` | `track`, reactively |
+| a cache or counter captured by a closure | `sp/atom` | `deref` in the current world |
+| named scenario settings | the world's state map | `get-in-world`, `world-state` |
 
-An atom is useful when the caller has its identity. The world map is useful when independent callers should agree on a named key or when host code should inspect the scenario's configuration. Reads of either are non-reactive. A computation that reads one of them needs a tracked signal for any change that should trigger another run.
+An atom suits state whose identity the caller holds. The world's state map
+suits named settings that independent callers should agree on, or that host
+code inspects. Reading either does not subscribe: a computation needs a
+signal for any change that should make it run again.
 
-### Compare a live value with a hypothetical configuration
+## A live quote and a hypothetical one
 
-This checkout quote tracks the item count reactively. A quote in a new world can use a different unit price and its own memo. The explicit world passed to `quote-for` selects the configuration. The count is rebound to the child with `in-world`, and the atom resolves through the child's world when read or updated.
+This checkout quote tracks the item count reactively. The unit price is a
+scenario setting in the world's state map, and a memo atom records which
+counts the quote has seen. A fork tries a different price without touching
+the live quote:
 
 ```clojure
-(require '[org.replikativ.spindel.core :as sp]
-         '[org.replikativ.spindel.incremental.interval :as iv])
-
 (defn quote-for [w item-count memo]
-  (sp/with-world w
-    (sp/spin
-      (let [n (iv/get-new (sp/track item-count))
-            unit-price (sp/get-in-world w [:pricing :unit-price])]
+  (with-world w
+    (spin
+      (let [n (iv/get-new (track item-count))
+            unit-price (get-in-world w [:pricing :unit-price])]
         (swap! memo conj n)
         (* n unit-price)))))
 
-(let [root (sp/world)]
-  (try
-    (sp/with-world root
-      (sp/assoc-in-world! root [:pricing :unit-price] 10)
-      (let [n (sp/signal 2)
-            memo (sp/atom [])
-            live (quote-for root n memo)
-            initial (sp/value live)]
-        (sp/write! n 3)
-        (let [updated (sp/value live)
-              child (sp/fork! root)]
-          (try
-            (sp/assoc-in-world! child [:pricing :unit-price] 8)
-            (let [hypothetical (sp/value (quote-for child (sp/in-world child n) memo))]
-              {:live [initial updated]
-               :hypothetical hypothetical
-               :live-memo @memo
-               :hypothetical-memo (sp/with-world child @memo)})
-            (finally (sp/release-world! child))))))
-    (finally (sp/release-world! root))))
+(assoc-in-world! root [:pricing :unit-price] 10)
+
+(let [n       (signal 2)
+      memo    (sp/atom [])
+      live    (quote-for root n memo)
+      initial (value live)]
+  (write! n 3)
+  (let [updated (value live)
+        child   (fork! root)]
+    (try
+      (assoc-in-world! child [:pricing :unit-price] 8)
+      (let [hypothetical (value (quote-for child (in-world child n) memo))]
+        {:live [initial updated]
+         :hypothetical hypothetical
+         :live-memo @memo
+         :hypothetical-memo (with-world child @memo)})
+      (finally (release-world! child)))))
 ;; => {:live [20 30], :hypothetical 24, :live-memo [2 3], :hypothetical-memo [2 3 3]}
 ```
 
-If price changes should also refresh the live quote automatically, store the unit price in another signal and track it alongside the count.
+The child inherits the memo `[2 3]` at the fork and appends its own `3`; the
+live memo is unchanged. If price changes should refresh the live quote too,
+keep the price in a signal and track it next to the count.
 
 ## Watches
 
-Use `add-watch` and `remove-watch` for world-local callbacks. A fork starts without the parent's watches. Add a watch in the child for notifications from writes in that child. Signal watches follow the same isolation rule.
+`add-watch` and `remove-watch` register callbacks in the current world. A
+fork starts without the parent's watches; add a watch in the child to hear
+about writes there. Signal watches follow the same rule.
 
-See [Forking](forking.md) for world ownership and release.
+```clojure
+(release-world! root)
+(set-default-world! nil)
+```
+
+See [Forking](forking.md) for ownership and release of worlds.
