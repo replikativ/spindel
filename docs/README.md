@@ -34,4 +34,4 @@ The [formal model](../formal/README.md) describes the abstract transitions and t
 
 For measured JVM and Node comparisons with Missionary and commands to reproduce them, see [Performance](performance.md).
 
-The [earlier engine formalism](engine-formalism.md) and [structural savepoint benchmark](perf-savepoints.md) are historical design and measurement records.
+The [0.1 engine formalism](engine-formalism.md) states the algebraic laws of `track`, `await` and deltas; the specification adopts its Parts 1–3 where it gives no rule of its own. The [design history](history/engine-design-history.md) and the [structural savepoint benchmark](history/perf-savepoints.md) record how the engine came about.
