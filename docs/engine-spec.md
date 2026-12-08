@@ -807,7 +807,7 @@ They are never dependencies. All operations are atomic commits (D0).
 §5.0). `src` is `nil` (an empty source, which ends at once) or a position:
 a handle operand checked, waited for and kind-checked after binding
 (§5.0), anything else `::invalid :pub` at the call, as a `topic-fn` that
-is not a function. In a body it runs inline in the slice's item; on the
+is not callable (`ifn?`: a keyword is accepted). In a body it runs inline in the slice's item; on the
 host it is one item of the effective world `H` (its home), its seal
 checked at the call (`::sealed`). Its value is an opaque `Router`: the
 family, `H`'s clearable anchor, `H`'s ID and a cell `[state id carrier
@@ -1354,7 +1354,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     for good). Operations are checked in this order, before any probe,
     journal entry or allocation: a handle, its family (`:lineage`), the
     handle object not let go (`::released`), the creation not refused
-    (`::released`; a command keeps its probe path and is refused in its
+    (`::released`; `resolve-ref` and `in-world` follow their own order,
+    below; a command keeps its probe path and is refused in its
     item with the `:unbound` reason and the creation's `:refused`
     evidence; `on-joined` joins at the world's completion), then, pending:
     - a running body or slice is refused `::invalid` with reason
@@ -1386,7 +1387,9 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       alias whose kind is not known yet; `dom.router/start!`) or a
       **constructing composite** (the sequence functions, `parallel`,
       `race`, `timeout`, `attempt`, `absolve`, `accumulate`, `swap-await!`,
-      the rate operators, `pub`, `sub`) needs the creating item now: a
+      `pub`, `sub`, and the internal rate operators `debounce`, `throttle`,
+      `sample` and `relieve`, `^:no-doc` in `combinators` and not public in
+      0.2) needs the creating item now: a
       thread holding any gate is refused B7 (`::invalid :host-call`); a
       free thread waits, on the JVM, for a host item of the home queued
       behind the creation (work that waits so is subject to the capacity
@@ -1407,7 +1410,18 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     after that write. `world-ref`, `in-world`, `resolve-ref`, `release!` and
     unary `sequence` of a position (queued or not: the position itself)
     take a pending handle without waiting; `release!` lets go of a refused
-    one too, also after its home completed. A queued item whose operand's creation
+    one too, also after its home completed. `resolve-ref` and `in-world`
+    are derivations with a fixed order of their own: the family
+    (`:lineage`); for `in-world`, the handle object not let go
+    (`::released`); the lineage (`:lineage`: a bound row must be one the
+    destination created or inherited, and a pending creation resolves only
+    in its creating world); the destination's liveness (`::released`, except
+    in a run's own slice of the destination: a finalizer in its own released
+    world still derives while the world's metadata is open, Z#40); then the
+    creation not refused (`::released`). So `in-world` of a refused
+    handle, or `resolve-ref` of its ref, from a world other than the
+    creating one is `:lineage`, and in the released creating world it is
+    `::released` (`engine_followups_test/a-pending-ref-resolves-in-a-fixed-order`). A queued item whose operand's creation
     was refused, or whose handle was let go, before it ran is decided in
     its item as above; no composite is ever queued on a pending operand.
 - **Effective world.** An operation that does not name its world acts in
@@ -3258,7 +3272,8 @@ and re-entry. The current rules appear with the operation they govern.
 | `race`, `timeout` | eager one-shot task over `await(any)`. The first completion wins, including an error. Already-ready ties use input order. Losing computations lose this race's demand. Shared input tasks keep their owner. Create the race inside the task or scope whose cancellation should cancel it. |
 | explicit reactive selection | `spin (await-any ...)`; computation dependency semantics |
 | `signal`, `atom`, `deferred`, `mailbox`, `semaphore` | sources (§4.3) |
-| `mult`, `debounce`, `throttle` | library tasks over mailboxes and timers |
+| `mult` | none: a position is already a tap, and every reader holding it sees every element |
+| `debounce`, `throttle` | not in 0.2 |
 | `pub`, `sub` | a router row with a close obligation (§4.3) |
 | `rerun!`, `trace/update`, `what-if`, `mark-dirty!` | writes to rerun sources (§4.1) |
 | `spindel.blocking` | `offload` |
