@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.mvcc-test
-  "MVCC forks (v2-fork-memory-design): the owner changes its rows in place and
+  "MVCC forks (the fork-memory design): the owner changes its rows in place and
    saves versions only for forks that can still read them; forks read the
    state at their fork through their lineage."
   (:refer-clojure :exclude [await])

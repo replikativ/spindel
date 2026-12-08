@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.tests.lifecycle-test
-  "Fork ownership (F2) and abandonment (S7): lifecycle design v2 E1-E6."
+  "Fork ownership (F2) and abandonment (S7): the lifecycle design, E1-E6."
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core :refer [spin task track await sleep]]

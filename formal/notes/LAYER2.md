@@ -146,7 +146,7 @@ markers). Both must be lifted first: savepoint edges as a fourth edge kind throu
 ## 9. Physical layer, MVCC representation (`spindel.layer2.mvcc`, 2026-11-15)
 
 Engine engine-v2 3eb18b7 (#260) + e2bd63e replaced the forward-map representation `cow` models by MVCC rows
-(spec §8.1 "Representation (MVCC, 2026-11-15)", `v2-fork-memory-design` §2, §7; spec answers A1–A8 from the
+(spec §8.1 "Representation (MVCC, 2026-11-15)", the fork-memory design §2, §7; spec answers A1–A8 from the
 spindel session, recorded below). `spindel.layer2.mvcc` models the new one; `sys` (a fork is a value copy) is
 unchanged and remains the semantics; `cow` stayed as the model of the old representation (since retired).
 
