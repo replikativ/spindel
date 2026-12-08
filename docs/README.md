@@ -1,6 +1,6 @@
 # Spindel documentation
 
-Start with [Getting started](getting-started.md) for a runnable JVM example. [Concepts](concepts.md) explains when a computation runs, what an edge retains, and how a fork sees its parent. The [API reference](api-reference.md) maps operations to their namespaces.
+Start with [Getting started](getting-started.md) for a runnable JVM example. [Concepts](concepts.md) explains when a computation runs, what an edge retains, and how a fork sees its parent. The [API reference](api-reference.md) maps operations to their namespaces. Coming from 0.1? [Porting from 0.1](porting-from-0.1.md) walks through the changes.
 
 ## Read the guides in order
 
