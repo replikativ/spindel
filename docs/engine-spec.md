@@ -1,5 +1,9 @@
 # Spindel engine: specification
 
+> A reader's version of this specification, with the same rules in reading
+> order, is [specification.md](specification.md). It is a draft: where the two
+> differ, this document decides.
+
 A world holds the signals, computations and tasks that can affect one another.
 The engine advances a world by committing one item at a time. An item might
 write a signal, register an observer, or resume a suspended run. Other callers
