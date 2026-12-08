@@ -45,16 +45,17 @@ the table gives the median and the range of the six.
 | task-in-task | 9.32× (5.52–10.77) | 6,644 | 17.90× (16.79–23.70) | 24,214 |
 | particle | 45.90× (42.52–47.18) | 18,529 | 31.71× (29.41–36.63) | 39,097 |
 
-Reactive propagation, the graph workloads, costs two to five times
-Missionary on the JVM and is at parity or faster on Node for the wide graphs.
-The task workloads cost the most relative to Missionary, whose one-shot task
-is a closure call: around ten times on the JVM and eleven to eighteen times on
-Node. A Spindel task is a row in a world, with an owner, a cancellation path
+Reactive propagation, the graph workloads, costs 1.6 to 5.2 times Missionary
+on the JVM and 0.5 to 7.3 times on Node, where `diamond` and `fanin` are
+faster than Missionary. The task workloads cost the most relative to
+Missionary, whose one-shot task is a closure call: around ten times on the
+JVM and eleven to eighteen times on Node (`l0` 10.7 times). A Spindel task is a row in a world, with an owner, a cancellation path
 and a handle that can be read from another thread, created and retired on
 every update.
 
 On the JVM, Spindel also allocates 2.7 to 8.8 times what Missionary does per
-update on these workloads (the driver records it as
+update on these workloads, except `fanout` (15.3 times) and `particle` (17.8
+times) (the driver records it as
 `:all-thread-bytes-per-update`; Node allocation needs a separate heap
 profile).
 
@@ -72,7 +73,7 @@ profile).
   and `task-in-task` are above it. Reducing the per-task cost is planned
   work after 0.2.
 - Cold runs (10,000 updates of warmup) are slower and noisier, mostly from
-  JIT compilation; they are recorded but not compared against the goal.
+  JIT compilation; they are recorded but do not gate.
 - The Node figures run without Spindel's time slice, so a long synchronous
   turn never yields. Responsiveness under the default scheduler is a
   separate question these numbers do not answer.
