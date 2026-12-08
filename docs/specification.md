@@ -397,9 +397,13 @@ commit (D0).
 
 A **position** is a link: a once-cell of an asynchronous sequence. Awaiting
 it gives `[v next]` (`next` the following position), `nil` at the end, or the
-sequence's error. A link is realized once and never consumed, so a position
-is a value: any number of readers can hold it, store it and read it again,
-and they all see the same elements. A **stream** is a producer: `append!` and
+sequence's error. A link is realized at most once per world and never
+consumed, so any number of readers can hold a position, store it and read it
+again, and within its world they all see the same elements. Two handles of
+one position in one world are `=` and hash alike. A fork copies the links
+with the world, so a position that was still unrealized at the fork can be
+realized differently in parent and child; a position of a released world can
+no longer be read. A **stream** is a producer: `append!` and
 `close!` change it, and its current tail is the next position to be realized.
 A pull sequence (`aseq`) realizes its links on demand.
 
