@@ -2208,7 +2208,7 @@ The child `W′` gets:
   (2026-11-14), as for instances (S3): copies of a world then outlive it. An
   owner already released releases the fork.
 
-**Representation (MVCC, 2026-11-15, `v2-fork-memory-design`).** A row is an
+**Representation (MVCC, 2026-11-15, the fork-memory design).** A row is an
 identity and its owner world's current state: the owner (the world whose
 epoch stamps it — its creator, or the fork that copied it) changes it in
 place. A world's epoch carries an ordinal that advances at each fork it
@@ -2798,7 +2798,7 @@ actions from the host.
   - the compact owned path at 8–12×;
   - the public owned path at 17–56×, dominated by scope and binding
     transport.
-- The hot-path spike of 2026-11-03 (branch `spike/v2-hotpath`, about 470
+- The hot-path spike of 2026-11-03 (a spike branch, about 470
   lines; results in `.internal/bench/`):
   - median paired ratio against `m/cp`, ≥ 5 interleaved trials;
   - the spike is serial (D0), uses mutable rows and the epoch / pending
@@ -2989,7 +2989,7 @@ settlement state; `fork?` asks whether a world is a fork.
 
 ## 11. Verification plan (non-normative)
 
-Shaped by the ansatz feasibility read (`ansatz/.internal/design/spindel-v2-feasibility.md`).
+Shaped by the ansatz feasibility read.
 
 1. **The ansatz model.**
    - Rows are structures in association-list maps.

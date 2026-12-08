@@ -249,7 +249,7 @@ passes the full JVM suite (1,172 tests / 4,982 assertions).
    engine coordination. This requires a separate design; it is not implied by
    reaching a savepoint.
 
-## Weekly engine-v2 baseline
+## Weekly engine baseline
 
 On Mondays at 08:17 UTC CircleCI checks the latest `engine-v2` revision.
 A revision that already passed the weekly job skips the workloads. Ordinary

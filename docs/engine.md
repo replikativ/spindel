@@ -29,7 +29,7 @@ Each definition is the spec's ([§1](engine-spec.md#1-vocabulary) unless another
 ```mermaid
 flowchart TB
   U["user docs: concepts, effects, guides"]
-  F1["engine-formalism.md: v1 laws and diagrams"]
+  F1["engine-formalism.md: 0.1 laws and diagrams"]
   S["engine-spec.md: contract"]
   M["engine-memory.md: storage representation"]
   O["engine.md: this page"]
@@ -52,7 +52,7 @@ flowchart TB
 | Document | What it is for | When to read it |
 |---|---|---|
 | [README.md](README.md) and the user docs it lists | The public API and its mental model. | First, if you do not know spindel. |
-| [engine-formalism.md](engine-formalism.md) | Laws, flow charts and a correctness argument for v1 (Parts 1–3); a lifetime contract (Part 4). | For the algebra of `track`, `await` and deltas. The spec says that Parts 1–3 carry over unless it says otherwise, and that it supersedes Part 4. Its "v1" is the legacy runtime (branch `archive/legacy-runtime`). |
+| [engine-formalism.md](engine-formalism.md) | Laws, flow charts and a correctness argument for the 0.1 engine (Parts 1–3); a lifetime contract (Part 4). | For the algebra of `track`, `await` and deltas. The spec says that Parts 1–3 carry over unless it says otherwise, and that it supersedes Part 4. Its "v1" is the legacy runtime (branch `archive/legacy-runtime`). |
 | [engine-spec.md](engine-spec.md) | The normative contract of the engine: vocabulary, state, transitions, invariants, forks and savepoints. | Before changing engine behaviour. Sections 1–7 are one world, section 8 is forks and savepoints, section 9 is the settlement interface, sections 10–11 are not normative. |
 | [engine-memory.md](engine-memory.md) | The implemented storage and ownership representation: rows, ownership epochs and copy-on-write forks, tokens, handles, lifetime metadata. Audited against the code; non-normative. | For storage representation only; the spec decides where they differ. |
 | [formal/README.md](../formal/README.md) | The machine-checked model: what is proved, how the step proof works, a reading list, the namespace map, the invariant table, the trust boundary. | When you need the exact statement or status of a property. |
@@ -251,8 +251,8 @@ theorem.
 
 ## Algebraic laws
 
-`engine-formalism.md` states its laws for the v1 engine. The [scope of the v2 specification](engine-spec.md#structure)
-carries over Parts 1–3 wherever v2 gives no different rule. It supersedes Part 4.
+`engine-formalism.md` states its laws for the 0.1 engine. The [scope of the specification](engine-spec.md#structure)
+carries over Parts 1–3 wherever the specification gives no different rule. It supersedes Part 4.
 The lists below sort the laws by what the engine does with them. "Proved" means a kernel-checked
 theorem of the model. The model treats values, continuations and deltas as opaque, so most of the
 algebra is outside its reach.
@@ -277,7 +277,7 @@ algebra is outside its reach.
   model does not model deltas (`step.clj`, T2: "deltas are not modelled").
 - **Glitch-freedom (1.4).** the engine restates it as coherence and scheduling (spec
   [§4.5](engine-spec.md#45-coherence-and-scheduling-r6-v1-v2-w1-w7)) with I13 and I15, and it
-  drops v1's limit to the synchronous sub-graph: a result is consumed only when it is `live`
+  drops the 0.1 engine's limit to the synchronous sub-graph: a result is consumed only when it is `live`
   (rule 5), and a computation with a blocked debtor runs its coherent prefix and parks (rules 6
   and 7). Proved pieces: the I13 guard lemmas (`i13-fire-dep-live` and its siblings in `inv.clj`)
   and the rank order of I12 (`step-rank-total`). I15 has certified traces for restart and completion. Universal preservation of result coherence remains open.
@@ -297,7 +297,7 @@ algebra is outside its reach.
 - **Resume idempotence (1.9), the continuation half.** B2 (a continuation is resumed at most once
   per fire) is a property-test claim of the body contract.
 - **Part 3, correctness per composition.** Claimed through the carry-over clause. The arguments
-  cite v1 code (continuation truncation) that the engine replaces by re-entry through T11, and they have
+  cite 0.1 code (continuation truncation) that the engine replaces by re-entry through T11, and they have
   not been redone for the engine. The spec's decision Q9 (§12) covers one of them: effect-index truncation
   in forks and savepoints carries over formalism §3.4 and is to be re-verified against foerster
   replay.
@@ -308,9 +308,9 @@ engine law has the same name and subject.
 - **L4 ↔ TL5, no resurrection.** The engine's L4 is proved (`step-l4`), in the spec's wording (invalid token).
 - **L2 ↔ TL19, join.** The model proves per-run retirement under fair selection. The whole-world theorem requires additional premises, as recorded in the [L2 status entry](../formal/STATUS.md).
 
-**(d) v1-only, or not taken over by the engine.**
+**(d) 0.1-only, or not taken over by the engine.**
 
-- **Part 2, the flow charts.** They draw v1 mechanisms (the drain cycle, the await cascade,
+- **Part 2, the flow charts.** They draw 0.1 mechanisms (the drain cycle, the await cascade,
   track-resume). The engine's pictures are the two above.
 - **Part 4's L1–L26 and TL1–TL20 as a contract.** Superseded by the spec, which states lifetimes
   in its own I1–I16 and L1–L5. The items are not mapped: no document says which Part 4 item

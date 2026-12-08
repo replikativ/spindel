@@ -854,7 +854,7 @@
 
 (declare lineage-ex copy-containers!)
 
-;; --- MVCC fork tokens (v2-fork-memory-design §2.1, §2.6, §7) ----------------
+;; --- MVCC fork tokens (fork-memory design §2.1, §2.6, §7) -----------------------
 ;; A fork's token holds a cell `[ordinal state rows owner]`, also listed (in
 ;; ordinal order) by the owner: state :live, :shared or :dead; `rows` is an
 ;; identity set of the owner's rows with a saved version this fork is
@@ -2147,7 +2147,7 @@
 
 (declare release-world* request-close! owner-world)
 
-;; Fork ownership (F2; lifecycle design v2 E1-E3, Z#58). A holder is
+;; Fork ownership (F2; lifecycle design E1-E3, Z#58). A holder is
 ;; [strong-child weak-child released-flag]. A fork made by the (fork) effect is
 ;; held strongly by the forking run's scope: its lifetime is bounded by that
 ;; scope, whose close releases it and runs its finalizers. A host fork and an
