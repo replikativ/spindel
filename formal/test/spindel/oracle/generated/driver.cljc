@@ -233,9 +233,10 @@
                              (zero? (:runs ev)) (zero? (:resources ev)) (zero? (:admitting ev)) (not queued)
                              (zero? changed-other)))))
 
-;; A task body also runs in a host fork taken after its spawn and before its first slice (the fork copies
-;; the unstarted task), so its `pub` can make one router per world. :router-task keeps them by creator world;
-;; a `sub` of world w takes w's own router, else its nearest ancestor's (the one w inherits).
+;; A body also runs in a host fork that copies it before it ran: a task spawned and not yet started, or a
+;; computation invalidated and not yet rerun. Its `pub` then makes a router in each world, so the boxes such
+;; bodies fill are kept by creator world: :router-task's router, :router-comp's routers in run order. A `sub`
+;; of world w takes w's own entry, else its nearest ancestor's (the one w inherits).
 (defn- router-of [^objects w by-creator]
   (some by-creator (cons (aget w row/ID) (map first (aget w row/W-LINEAGE)))))
 
@@ -492,8 +493,8 @@
                                        (handle b) (handle c)))
       :task (let [d (handle a)] (out (task (await d))))
       ;; §4.3 routers: a `Router` is no handle (it names its router in any world of the family): kept as a
-      ;; result. :pub's, or the box a body's `pub` (a task's by creator world, `router-of`; a computation's
-      ;; runs') fills
+      ;; result. :pub's, or the box a body's `pub` fills (a task's, a computation's runs'), by creator world
+      ;; (`router-of`)
       :stream (out (core/stream))
       :pub (put (ps/pub (core/position (handle a)) :t))
       :router-task (let [box (volatile! nil)
@@ -505,19 +506,19 @@
                             (task (let [r (ps/pub src :t)]
                                     (vswap! box assoc (.-creator ^#?(:clj org.replikativ.spindel.impl.engine.Router :cljs impl/Router) r) r)
                                     (await d))))))
-      :router-comp (let [seen (volatile! [])
+      :router-comp (let [seen (volatile! {})
                          sig (handle a)
                          src (core/position (handle b))
                          park (handle c)]
                      (put seen)
                      (out (spin (let [_ (iv/get-new (track sig))
                                       p (ps/pub src :t)]
-                                  (vswap! seen conj p)
+                                  (vswap! seen update (.-creator ^#?(:clj org.replikativ.spindel.impl.engine.Router :cljs impl/Router) p) (fnil conj []) p)
                                   (await park)))))
       :sub (let [r (get-result a)
                  r (if (volatile? r) @r r)]
              (out (ps/sub (if (map? r) (router-of w r) r) b)))
-      :comp-sub (out (ps/sub (nth @(get-result a) b) c))
+      :comp-sub (out (ps/sub (nth (router-of w @(get-result a)) b) c))
       :append (let [[t x] b] (core/append! (handle a) {:t t :x x}))
       :close-stream (if (some? b)
                       (core/close! (handle a) (ex-info "generated close" {:value b}))
