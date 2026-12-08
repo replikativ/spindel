@@ -2820,7 +2820,7 @@ specification's §10 and in [engine.md](engine.md).
 | `engine.addressing/with-key`, `spin/keyed` | `with-key` (§8.2) |
 | savepoint in-place resume | S2; new `instantiate`/`activate`/`abandon` (S3, S4, S7) |
 | `stop-context!`, `release-context!` | `seal` / `release` |
-| the global default context | an explicit world; `set-default-world!` for programs with one (§6.1, effective world) |
+| `with-context`, binding `*execution-context*` | `with-world`, or `set-default-world!` for a program with one world (§6.1, effective world) |
 | `snapshot-context` / `serialize-context` | frozen fork plus basis serialization |
 
 Behaviour changes (approved 2026-11-03 to 11-05): lazy invalidation (Q2) of
