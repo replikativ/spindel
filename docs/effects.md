@@ -94,8 +94,9 @@ The sequence functions have their Clojure names: `map`, `filter`, `keep`,
 `clojure.core`, so call them through the `sp` alias. They take a position or a
 plain collection, which they read lazily. A [push stream](pubsub.md) supplies
 positions the same way. Any other handle (a signal, a task, a computation) is
-refused with a hint. Without the source argument, `map`, `filter` and the
-others return transducers; see [Sequences](api-reference.md#sequences).
+refused with a hint. Without the source argument, `map`, `filter`, `keep`,
+`mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` return
+transducers; see [Sequences](api-reference.md#sequences).
 
 ## A pipeline over a stream
 
