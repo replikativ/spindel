@@ -96,7 +96,7 @@ A stream position is a value. Read it twice and you get the same elements. No re
 
 The sequence functions have their Clojure names and also accept plain collections. Their one-argument forms are transducers, composed with `sp/comp`.
 
-A stream is the producer: `append!` and `close!` change it. What it produces are positions, and a position is an immutable value. Keep it in a map, pass it around, read it again. Reading one element gives that element and the next position, which is a value too:
+A stream is the producer: `append!` and `close!` change it. What it produces are positions. A position names one point of the stream, and once its element is there, every read of it gives the same element and the next position. Keep it in a map, pass it to other tasks, read it again:
 
 ```clojure
 (with-world w
@@ -112,7 +112,7 @@ A stream is the producer: `append!` and `close!` change it. What it produces are
 ;; => [:a [:b :c] [:a :b :c]]
 ```
 
-Positions compare with `=` and keep their hash. A fork of the world sees each stream as it was at the fork.
+Two handles of the same position in the same world are `=` and hash alike. A fork sees each stream as it was at the fork; from there each world's stream grows on its own, so a position that was still the tail at the fork can receive different elements in parent and child. Positions belong to their world: after `release-world!` they can no longer be read.
 
 The full toolbox, all in `org.replikativ.spindel.core`:
 
