@@ -668,11 +668,6 @@
 
 (declare expose-effect!)
 
-(def ^:private retired-core-ns
-  "The interim namespace of the body surface; each of its names is retired
-   in favour of the same name in `core-ns`."
-  'org.replikativ.spindel.v2.core)
-
 (def ^:no-doc retired-spellings
   "Interpreter spellings retired with the legacy runtime, per namespace:
    `{retired-name current-spelling}` (`:ns` for the namespace itself). The
@@ -681,9 +676,7 @@
    (let [spin (str core-ns "/task for a one-shot body or " core-ns "/spin for a reactive computation")]
      {:ns spin 'spin spin})
    'org.replikativ.spindel.effects.await
-   {:ns (str core-ns "/await") 'await (str core-ns "/await")}
-   retired-core-ns
-   {:ns (str core-ns)}})
+   {:ns (str core-ns "/await") 'await (str core-ns "/await")}})
 
 (defn- retired-use
   "The current spelling for the retired symbol `sym` (a namespace or a
@@ -691,8 +684,7 @@
   [sym]
   (if-let [ns-sym (some-> (namespace sym) symbol)]
     (when-let [names (retired-spellings ns-sym)]
-      (or (names (symbol (name sym)))
-          (str (if (= ns-sym retired-core-ns) (str core-ns "/" (name sym)) (:ns names)))))
+      (or (names (symbol (name sym))) (:ns names)))
     (:ns (retired-spellings sym))))
 
 (defn- retired-ex [sym use]
@@ -872,12 +864,9 @@
    definitions, no reload) with macros that refuse its retired names at
    compile time, and a `:sci.impl/required-fn` that makes every `require`,
    `:refer` or `:as` of it throw. The current spelling is in the error."
-  [ctx surface]
+  [ctx]
   (doseq [[ns-sym names] retired-spellings
-          :let [names (if (= ns-sym retired-core-ns)
-                        (into names (map (fn [n] [n (str core-ns "/" n)])) surface)
-                        names)
-                n* (sci/create-ns ns-sym {:sci/built-in true
+          :let [n* (sci/create-ns ns-sym {:sci/built-in true
                                           :sci.impl/required-fn
                                           (fn [_] (throw (retired-ex ns-sym (:ns names))))})]]
     (sci/add-namespace! ctx ns-sym
@@ -950,7 +939,7 @@
                                   (into {} (map (fn [[n f]] [n (sci/new-macro-var n f (read-only n*))])) ms)
                                   (into {} (map (fn [n] [n (sci/new-var n (outside n) (read-only n*))]))
                                         (keys builtin-effects)))))
-     (install-retired! ctx (concat (keys ms) (keys builtin-effects)))
+     (install-retired! ctx)
      (doseq [[s h] effects] (expose-effect! ctx s h))
      ctx)))
 

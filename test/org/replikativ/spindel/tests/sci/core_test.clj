@@ -178,17 +178,11 @@
        (let [{:keys [type use]} (compile-error w (s/interpreter) src)]
          (is (= ::ssci/retired type) src)
          (is (= "org.replikativ.spindel.core/await" use) src)))
-     (doseq [[src use] [["(require '[org.replikativ.spindel.v2.core :refer [task]]) (task 1)" "org.replikativ.spindel.core"]
-                        ["(org.replikativ.spindel.v2.core/await (org.replikativ.spindel.core/task 1))"
-                         "org.replikativ.spindel.core/await"]]]
-       (let [e (compile-error w (s/interpreter) src)]
-         (is (= ::ssci/retired (:type e)) src)
-         (is (= use (:use e)) src)))
      (testing "names in strings and keywords are not code"
        (is (= "org.replikativ.spindel.spin.cps"
               (ssci/eval-string w (s/interpreter) "(str \"org.replikativ.spindel.spin.cps\")")))
-       (is (= :org.replikativ.spindel.v2.core/x
-              (ssci/eval-string w (s/interpreter) ":org.replikativ.spindel.v2.core/x"))))
+       (is (= :org.replikativ.spindel.spin.cps/x
+              (ssci/eval-string w (s/interpreter) ":org.replikativ.spindel.spin.cps/x"))))
      (testing "the current spelling of the same program runs"
        (is (= 42 (v (ev w (s/interpreter) "(task (inc (await (task 41))))")))))
      (core/release-world! w))))
@@ -222,9 +216,9 @@
    (let [ctx (s/interpreter)]
      (doseq [[src use] [["(require '[org.replikativ.spindel.spin.cps :refer [spin]])" #"core/task"]
                         ["(require '[org.replikativ.spindel.effects.await :as aw])" #"core/await"]
-                        ["(require 'org.replikativ.spindel.v2.core)" #"org\.replikativ\.spindel\.core"]
+                        ["(require 'org.replikativ.spindel.spin.cps)" #"core/task"]
                         ["(org.replikativ.spindel.spin.cps/spin 1)" #"core/spin"]
-                        ["(org.replikativ.spindel.v2.core/task 1)" #"org\.replikativ\.spindel\.core/task"]]]
+                        ["(org.replikativ.spindel.spin.cps/spin 1)" #"org\.replikativ\.spindel\.core/task"]]]
        (let [e (retired-data ctx src)]
          (is (= ::ssci/retired (:type e)) src)
          (is (re-find use (str (:use e))) src))))))
@@ -245,15 +239,15 @@
   ;; names inside reader conditionals, syntax-quote, metadata and #_ count
   (doseq [src ["#?(:cljs org.replikativ.spindel.spin.cps/spin :clj 1)"
                "`(org.replikativ.spindel.spin.cps/spin 1)"
-               "^{:tag org.replikativ.spindel.v2.core/task} []"
+               "^{:tag org.replikativ.spindel.spin.cps/spin} []"
                "#_(org.replikativ.spindel.effects.await/await 1) 2"
-               "'(org.replikativ.spindel.v2.core/spin)"]]
+               "'(org.replikativ.spindel.spin.cps/spin)"]]
     (is (= ::ssci/retired (:type (try (ssci/check-retired! src) nil (catch Exception e (ex-data e))))) src)))
 
 (deftest check-retired-is-exported-for-stored-programs
   (is (nil? (ssci/check-retired! "(task (await (task 1)))")))
-  (is (= 'org.replikativ.spindel.v2.core/spin
-         (:retired (try (ssci/check-retired! "(org.replikativ.spindel.v2.core/spin 1)") nil
+  (is (= 'org.replikativ.spindel.spin.cps/spin
+         (:retired (try (ssci/check-retired! "(org.replikativ.spindel.spin.cps/spin 1)") nil
                         (catch Exception e (ex-data e)))))))
 
 (deftest old-names-option-is-retired
@@ -291,8 +285,8 @@
         comment (apply str (repeat 70000 \b))]
     (is (nil? (ssci/check-retired! (str "(str \"" big "\")\n;" comment "\n(+ 1 2)"))))
     (is (nil? (ssci/check-retired! (str "(str \"" escaped "\")"))))
-    (is (= 'org.replikativ.spindel.v2.core/task
-           (:retired (try (ssci/check-retired! (str "(str \"" big "\") ;" comment "\n(org.replikativ.spindel.v2.core/task 1)"))
+    (is (= 'org.replikativ.spindel.spin.cps/spin
+           (:retired (try (ssci/check-retired! (str "(str \"" big "\") ;" comment "\n(org.replikativ.spindel.spin.cps/spin 1)"))
                           nil
                           (catch Exception e (ex-data e)))))
         "a retired name after the long literal and comment is still found")
@@ -329,7 +323,7 @@
       (finally (remove-ns copy)))
     (is (not (str/includes? (str err) "Reflection warning")) (str err))))
 
-(def ^:private R "org.replikativ.spindel.v2.core/task")
+(def ^:private R "org.replikativ.spindel.spin.cps/spin")
 
 (def ^:private parse-ctx (sci/init {}))
 
@@ -366,7 +360,7 @@
                                             ["a" "x" "/" "." ":" "::" "(" ")" "[" "]" "{" "}" "\"" "\\" ";" "'"
                                              "`" "~" "@" "^" "#" "#_" "#?" "#:" "#!" "%" "1" "-" "+" "_" "?"
                                              "=" "newline" "u0041" " " "\u0085" "😀" "\uD83D"
-                                             R "org.replikativ.spindel.v2.core" "org.replikativ.spindel.spin.cps/spin"]))
+                                             R "org.replikativ.spindel.effects.await" "org.replikativ.spindel.spin.cps/spin"]))
                         0 40)))
 
 (deftest reader-quirks-do-not-hide-a-retired-name
@@ -415,7 +409,7 @@
                            (gen/fmap #(str "#\"" (escape %) "\"") retired-text)
                            (gen/fmap #(str ";" (str/replace % #"[\n\r]" "") "\n") retired-text)
                            (gen/fmap #(str "#!" (str/replace % #"[\n\r]" "") "\r") retired-text)
-                           (gen/elements [(str ":" R) (str ":x'" R) (str ":" R "'") ":org.replikativ.spindel.v2.core"])]))
+                           (gen/elements [(str ":" R) (str ":x'" R) (str ":" R "'") ":org.replikativ.spindel.effects.await"])]))
              0 30)))
 
 (defspec the-scanner-skips-strings-comments-and-keywords 3000
@@ -443,14 +437,14 @@
              [(str "@" R) true] [(str "#'" R) true] [(str "^" R " x") true] [(str "^{:t " R "} x") true]
              [(str "`(" R ")") true] [(str "`(~" R ")") true] [(str "`(~@" R ")") true]
              [(str "1'" R) true] [(str R "'") true] [(str "x'" R) false]
-             [(str "#:org.replikativ.spindel.v2.core{task 1}") true]
+             [(str "#:org.replikativ.spindel.spin.cps{spin 1}") true]
              [(str ":" R) false] [(str ":x'" R) false] [(str "\"" R "\"") false] [(str ";" R) false]
              [(str ";x\r" R) true] [(str "#!" R) false]
-             [(str "(require 'org.replikativ.spindel.v2.core)") true]
-             [(str "(require '[org.replikativ.spindel.v2.core :as c])") true]
+             [(str "(require 'org.replikativ.spindel.spin.cps)") true]
+             [(str "(require '[org.replikativ.spindel.spin.cps :as c])") true]
              ;; conservative: discarded, unselected, a namespaced map's
              ;; prefix with keyword keys, a tag
              [(str "#_" R " 1") true] [(str "#?(:cljs " R " :clj 1)") true]
-             [(str "#:org.replikativ.spindel.v2.core{:task 1}") true] [(str "#" R " 1") true]]]
+             [(str "#:org.replikativ.spindel.spin.cps{:task 1}") true] [(str "#" R " 1") true]]]
       (is (= rejected? (rejects? src)) (pr-str src))
       (is (or (rejects? src) (not (some names-retired? (first (read-forms src))))) (pr-str src)))))
