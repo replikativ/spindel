@@ -134,7 +134,7 @@
                               (check-forks! state [0 (quot writes 2) (dec writes)]))}
                  #(write-and-commit! % writes))})
 
-(prn {:benchmark :engine-v2-jvm
+(prn {:benchmark :engine-jvm
       :java-version (System/getProperty "java.version")
       :vm-name (System/getProperty "java.vm.name")
       :available-processors (.availableProcessors (Runtime/getRuntime))
