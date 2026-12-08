@@ -28,7 +28,7 @@ Start with [Getting started](getting-started.md) for a runnable JVM example. [Co
 
 ## Design and verification
 
-The [engine overview](engine.md) connects the public operations to the machinery that implements them. The [specification](engine-spec.md) defines the contract, including what a caller can observe when operations overlap. The [memory guide](engine-memory.md) explains row versions, epochs, and reclamation in the runtime.
+[What Spindel guarantees](guarantees.md) explains what you can rely on and links each guarantee to its rule in the specification. The [engine overview](engine.md) connects the public operations to the machinery that implements them. The [specification](engine-spec.md) defines the contract, including what a caller can observe when operations overlap. The [memory guide](engine-memory.md) explains row versions, epochs, and reclamation in the runtime.
 
 The [formal model](../formal/README.md) describes the abstract transitions and the kernel-checked theorems. The generated [proof status](../formal/STATUS.md) tracks their exact scope. The [readings](../formal/docs/readings.md) record where replay of the implementation still differs from the model.
 

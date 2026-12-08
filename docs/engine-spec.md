@@ -1,5 +1,8 @@
 # Spindel engine: specification
 
+> If you use Spindel and want to know what you can rely on, start with
+> [What Spindel guarantees](guarantees.md), which links back to these rules.
+
 A world holds the signals, computations and tasks that can affect one another.
 The engine advances a world by committing one item at a time. An item might
 write a signal, register an observer, or resume a suspended run. Other callers
