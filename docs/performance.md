@@ -48,16 +48,15 @@ the table gives the median and the range of the six.
 Reactive propagation, the graph workloads, costs 1.6 to 5.2 times Missionary
 on the JVM and 0.5 to 7.3 times on Node, where `diamond` and `fanin` are
 faster than Missionary. The task workloads cost the most relative to
-Missionary, whose one-shot task is a closure call: around ten times on the
-JVM and eleven to eighteen times on Node (`l0` 10.7 times). A Spindel task is a row in a world, with an owner, a cancellation path
-and a handle that can be read from another thread, created and retired on
-every update.
+Missionary, whose one-shot task is a closure call: 9.0 to 10.1 times on the
+JVM and 10.7 to 17.9 times on Node. A Spindel task is a row in a world, with
+an owner, a cancellation path and a handle that can be read from another
+thread, created and retired on every update.
 
 On the JVM, Spindel also allocates 2.7 to 8.8 times what Missionary does per
-update on these workloads, except `fanout` (15.3 times) and `particle` (17.8
-times) (the driver records it as
-`:all-thread-bytes-per-update`; Node allocation needs a separate heap
-profile).
+update, except for `fanout` (15.3 times) and `particle` (17.8 times). The
+driver records it as `:all-thread-bytes-per-update`; Node allocation needs a
+separate heap profile.
 
 ## What these numbers do and do not say
 
