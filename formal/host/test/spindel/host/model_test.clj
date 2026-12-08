@@ -62,6 +62,17 @@
 
 (defn- kinds [sc] (set (map :kind (:violations (x/explore sc)))))
 
+;; sc-two plus a third thread releasing A, budget 2: too large to exhaust on
+;; two or unbounded workers, so it is checked by seeded random walks
+(def sc-two-rel (-> sc-two
+                    (assoc :budget 2)
+                    (assoc-in [:threads :t3] [[:release-world :A :r]])
+                    (assoc-in [:items :r] {:kind :release})))
+
+(def ^:private walk-runs
+  "Random walks per configuration; the release gate runs the default."
+  (parse-long (System/getProperty "spindel.host.walk-runs" "100000")))
+
 (deftest current-design-is-clean
   (doseq [[k sc] {:lane sc-lane :own sc-own :value-ok sc-value-ok :two sc-two
                   :value-no-inline (assoc sc-value :blocking-inline false)
@@ -84,3 +95,9 @@
     (is (contains? (kinds (assoc sc-complete :bugs #{:fast-on-mark})) [[:completion-seen-before-published :A]])))
   (testing "r12: announcement apart from taking the list"
     (is (= #{[:deadlock]} (kinds (assoc sc-complete :bugs #{:split-announce}))))))
+
+(deftest ^:slow two-world-release-random-walks
+  (doseq [n [2 :inf]]
+    (testing (str "workers " n)
+      (is (= {:runs walk-runs :violations []}
+             (x/simulate (assoc sc-two-rel :execs {:V n}) :runs walk-runs :seed 7))))))
