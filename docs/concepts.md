@@ -30,6 +30,19 @@ Use body effects such as `track`, `await` and `sleep` within `spin` or `task`. A
 
 A child task belongs to its creating run's scope unless detached. `with-scope` lets you tie children to a narrower scope, which cancels them when it closes. The result of a task can arrive while it is still cleaning up. Use `on-joined` to be notified when it has retired.
 
+## A spin body may run any number of times
+
+A re-run of `doubled` does not start from the top of the body. It resumes where the body read the input that changed, so work before that `track` is not repeated. How often a spin runs is not part of a program's meaning: the engine coalesces changes, and a spin nobody observes skips the inputs it was never asked about. Write `counter` from 1 to 2 to 3 and then read `doubled` once: an observed spin ran for each value, an unobserved one ran only for 3.
+
+So a spin body must give the same final state however often it runs:
+
+- **Reading and computing** is always safe.
+- **Creating** spins, tasks, signals or streams is safe. The engine identifies each creation by its place in the body and adopts it when a later run creates it again. It releases the ones a later run no longer creates, and cancels their tasks.
+- **Overwriting** a value, with `write!` on a signal or `assoc-in-world!`, gives the same final state. Observers of that signal may see intermediate values. A spin that writes a signal it tracks runs again until the value stops changing.
+- **Accumulating or one-time commands** depend on the number of runs: `append!` adds one element per run, `deliver!` keeps the first run's value, and `update-in-world!` or `swap!` on a counter counts runs. The same holds for host side effects such as logging, I/O or a Clojure atom, which the engine cannot see.
+
+Put work that must happen once in a task, and reactions to each new result in an `observe!` callback.
+
 ## A fork has its own demand and results
 
 The tutorial forks after `counter` reaches `4`. The child's first read of `doubled` returns `8`, even after the parent writes `5`. `in-world` changes which world the host handle addresses, so the two reads and any later writes operate independently. A host subscription belongs to the world where it was registered. Observe the child handle if you want updates from the child.
