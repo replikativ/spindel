@@ -1430,7 +1430,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
   callback), else the process-wide default world set with
   `set-default-world!` (held until replaced or cleared with nil; releasing
   it is the caller's). The default comes last, so a callback of another world
-  still creates in that world. This covers `signal`, `mailbox`, `semaphore`, `deferred`,
+  still creates in that world, and `(with-world nil …)` does not opt out of
+  it. Operations on a handle that fall back to the handle's own world when
+  the caller selected none (kind inspection, unary `sequence`, `sub`'s
+  admission) keep that fallback: the default never replaces it. This covers `signal`, `mailbox`, `semaphore`, `deferred`,
   `stream` (whose one-argument form takes a world or the options, decided
   by `world?`), `spin`, `task`, the host path of `aseq` and of `(sequence
   nil)`, `atom`, `pub`, and the origin of `close-world!`. A creation is an

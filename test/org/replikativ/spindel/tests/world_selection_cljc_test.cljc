@@ -199,3 +199,20 @@
       (finally
         (sp/set-default-world! nil)
         (run! sp/release-world! [d a b])))))
+
+(deftest the-default-world-never-replaces-a-handles-own-world
+  ;; Operations on a handle that fall back to the handle's own world when no
+  ;; world is selected (unary `sequence`, kind inspection) keep doing so with
+  ;; a default set: a position of B still reads at top level.
+  (let [d (sp/world {:slice-ms 0}) b (sp/world {:slice-ms 0})
+        p (sp/with-world b (sp/map inc [1 2 3]))]
+    (try
+      (sp/set-default-world! d)
+      (is (identical? p (sp/sequence p)) "a position is itself, admitted in its own world")
+      (is (identical? b (sp/with-world b (sp/current-world))))
+      (testing "a refusal reports the default only where it was chosen"
+        (is (= {:reason :signal :world (sp/world-id b)}
+               (select-keys (refusal-data #(sp/with-world b (sp/signal nil 1))) [:reason :world]))))
+      (finally
+        (sp/set-default-world! nil)
+        (run! sp/release-world! [d b])))))
