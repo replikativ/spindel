@@ -1,6 +1,6 @@
-# Contributing to Spindel engine v2
+# Contributing to Spindel
 
-Start with the [runnable fork example](README.md#engine-v2) and the [engine overview](docs/engine.md). The [specification](docs/engine-spec.md) defines observable behavior. The [memory guide](docs/engine-memory.md) maps it to the runtime representation. The [formal status table](formal/STATUS.md) records each theorem's assumptions and remaining gaps.
+Start with the [runnable fork example](README.md#forks) and the [engine overview](docs/engine.md). The [specification](docs/engine-spec.md) defines observable behavior. The [memory guide](docs/engine-memory.md) maps it to the runtime representation. The [formal status table](formal/STATUS.md) records each theorem's assumptions and remaining gaps.
 
 ## Working with worlds and effects
 

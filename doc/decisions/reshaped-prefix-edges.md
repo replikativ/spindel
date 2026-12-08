@@ -12,7 +12,7 @@ One possible rule is to retain prefix edges as candidates, match each read by ef
 
 Keeping the current model would preserve extra dependencies and re-entry points. Specifying the engine's immediate suffix deletion would discard later baselines even if those sites are revisited. Either decision should explicitly describe the old-source write and interval delivered at a later matching site.
 
-The reproducer below runs with a projecting verify hook and a bound world. Vars are from v2.core. Replaying the resulting log from the empty model world compares both the initial cut and the subsequent reads.
+The reproducer below runs with a projecting verify hook and a bound world. Vars are from `org.replikativ.spindel.core`. Replaying the resulting log from the empty model world compares both the initial cut and the subsequent reads.
 
 ```clojure
 (let [a (signal :a) b (signal :b) trigger (signal 0)

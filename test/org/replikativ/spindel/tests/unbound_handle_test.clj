@@ -70,7 +70,7 @@
 ;; [op make f host gate body], each an outcome after the change (§4.0.7 of
 ;; the #464 design, r8: a synchronous value on a pending handle is B7 under
 ;; any gate, :unbound in a body, and waits from a free thread). Before it,
-;; at engine-v2 4073b439: under the home gate value-async, observe!, pin!
+;; at revision 4073b439: under the home gate value-async, observe!, pin!
 ;; and unpin! threw a NullPointerException, the commands returned false (a
 ;; journaled :unbound refusal) and cancel-task! threw :cancel-task; in a
 ;; body the same, and await, await-all and await-any threw a

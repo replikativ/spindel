@@ -251,7 +251,7 @@ passes the full JVM suite (1,172 tests / 4,982 assertions).
 
 ## Weekly engine baseline
 
-On Mondays at 08:17 UTC CircleCI checks the latest `engine-v2` revision.
+On Mondays at 08:17 UTC CircleCI checks the latest `main` revision.
 A revision that already passed the weekly job skips the workloads. Ordinary
 PR builds retain the existing correctness checks. The weekly job also compares
 256 generated programs in each of the default and savepoint pools with the

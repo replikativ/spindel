@@ -1,10 +1,9 @@
-# Decision for the three v2 stress workloads
+# Decision for the three ported stress workloads
 
-The three port tests keep their workload guarantees using the existing v2
-API. They run on the JVM and Node in
+The three port tests keep their workload guarantees using the current API. They run on the JVM and Node in
 [`stress_test.cljc`](../../test/org/replikativ/spindel/tests/port/stress_test.cljc).
 
-| Workload | v2 test |
+| Workload | Test |
 | --- | --- |
 | Consume queued values in a CPS loop with bounded host stack | Preload a mailbox with 100,000 values and verify FIFO delivery with `take!` while sampling the host stack. |
 | Drain a large backlog with bounded concurrency | Preload 100,000 items, start six worker tasks on the mailbox, and join them with `await-all`. Verify peak concurrency, exactly-once processing and a census containing only the root scope after handle release. |
