@@ -651,6 +651,9 @@
         refused (map :item (filter #(false? (:accepted %)) cl))]
     ;; the parent's handle drops (T19) follow its fork when the collector runs before the dump
     (is (= [(count pl) 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
+    (is (= [:create-source-top :create-source-top :fork-host]
+           (map (comp first :item) (remove #(= :handle-drop (first (:item %))) pl)))
+        "besides handle drops, the parent creates two sources and forks")
     ;; the queued write and post are processed in their admission order, which the two host threads race for
     (is (= #{[:write 3] [:post 4]} (set (map #(subvec % 0 2) refused))))
     (is (= #{7 8} (set (map peek refused))) "each refused item takes the next id")
@@ -671,6 +674,9 @@
         refuse (cur4 (fn [_ _ _ _] nil))
         value (cur4 (fn [_ b pv cv] (c2-id (+ (c2-val pv) (- (c2-val cv) (c2-val b))))))]
     (is (= [(count pl) 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
+    (is (= [:create-source-top :create-source-top :fork-host :write :write :write]
+           (map (comp first :item) (remove #(= :handle-drop (first (:item %))) pl)))
+        "besides handle drops, the parent creates two sources, forks and writes three times")
     (is (= [(count cl) 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child")
     (is (= [[:write 4 7] [:write 3 5] [:write 4 8]] (map :item (subvec pl (inc at) (+ at 4)))) "the parent's write, then the merge's")
     (is (= #{3 4} (set (sys/diff child basis))))
@@ -1655,7 +1661,7 @@
           cid (second (:item (first dispatches)))
           deps (fn [commit] (into {} (filter #(and (= cid (:creditor (val %)))
                                                    (= :dep (:kind (val %)))))
-                                   (get-in commit [:proj :edges])))]
+                                  (get-in commit [:proj :edges])))]
       (is (= (count entries) (:checked replay)) scenario)
       (is (= [{} 0 []] ((juxt :skipped :resyncs :divergences) replay)) scenario)
       (case scenario
@@ -1790,7 +1796,7 @@
         model (o/replay-family family :strict? true :close-events events)
         wid (get-in family [:target :engine-id])
         start (inc (first (keep-indexed #(when (= [:release-world] (:item %2)) %1)
-                                       (get-in family [:target :log]))))
+                                        (get-in family [:target :log]))))
         at (first (keep-indexed #(when (= [:terminal wid] (subvec %2 0 2)) %1) events))]
     (is (= at (:index (o/check-close-events (assoc-in events [at 2] start) family model)))))
   (let [base s/empty-world
