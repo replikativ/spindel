@@ -22,7 +22,7 @@ Each definition is the spec's ([§1](engine-spec.md#1-vocabulary) unless another
 | **`live(W)`** | The least set of rows that contains the roots (§3.1: the root scope, pins, `observe` edges, open explicit scopes and others) and is closed under the retention edges of [§3.2](engine-spec.md#32-retention-edges). |
 | **Rule R** | The reclamation rule, run as the last part of every transition before it commits ([§3.3](engine-spec.md#33-rule-r-a3-x10)): cancel and demote what is outside `live(W)`, remove every row that nothing retains, detach rows whose owner was removed. |
 | **Savepoint** | An effect that publishes the rest of a body to a handler. The publication can be resumed in place, or instantiated as a fork ([§8.2](engine-spec.md#82-savepoints-r7-r17)). |
-| **`Z#n`** | A numbered clarification or patch of the spec that came from the model or the engine ([design history](engine-design-history.md#history-and-tags)). `R#`, `V#`, `W#`, `X#`, `Y#` and `A#` are findings of earlier reviews. |
+| **`Z#n`** | A numbered clarification or patch of the spec that came from the model or the engine ([design history](history/engine-design-history.md#history-and-tags)). `R#`, `V#`, `W#`, `X#`, `Y#` and `A#` are findings of earlier reviews. |
 
 ## How the documents are arranged
 

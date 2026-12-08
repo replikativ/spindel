@@ -55,7 +55,7 @@ rule. `I` names an invariant, `L` a temporal law, `F` a fork rule, and
 `S` a savepoint rule. The `G` identifiers in §0 describe release gates.
 Sections 10 and 11 describe implementation and verification.
 Review tags such as `Z#66` identify changes in the
-[design history](engine-design-history.md). The numbered rules below state
+[design history](history/engine-design-history.md). The numbered rules below state
 the current contract.
 
 The algebraic and composition laws in Parts 1–3 of the [earlier
@@ -3279,7 +3279,7 @@ Shaped by the ansatz feasibility read.
 
 ## 12. Decisions
 
-The [design decisions](engine-design-history.md#design-decisions) record the
+The [design decisions](history/engine-design-history.md#design-decisions) record the
 alternatives considered for serial worlds, source ownership, fork lifetime
 and re-entry. The current rules appear with the operation they govern.
 
@@ -3330,5 +3330,5 @@ and re-entry. The current rules appear with the operation they govern.
 
 ## History and tags
 
-The [engine design history](engine-design-history.md#history-and-tags) preserves
+The [engine design history](history/engine-design-history.md#history-and-tags) preserves
 the signed-off revisions, numbered patches and the rationale for changes.
