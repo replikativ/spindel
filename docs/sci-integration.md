@@ -1,25 +1,37 @@
 # SCI integration
 
-On the JVM, `org.replikativ.spindel.sci` installs Spindel body macros and effects into a forkable SCI context. Run the repository with the `:sci` alias to include its pinned `org.replikativ/sci` dependency.
+[SCI](https://github.com/babashka/sci) interprets Clojure at runtime, so an
+application can run scripts it receives as data: user automations, agent
+code, notebook cells. `org.replikativ.spindel.sci` installs Spindel's body
+macros and effects into a forkable SCI context, so a script can create tasks
+and computations, await them, and run in a world like compiled code. On the
+JVM, run with the `:sci` alias to include the pinned `org.replikativ/sci`
+dependency.
 
 ```clojure
-(require '[org.replikativ.spindel.core :as sp]
+;; no-check: needs the :sci alias
+(require '[org.replikativ.spindel.core :refer [world release-world! value]]
          '[org.replikativ.spindel.sci :as ssci]
          '[sci.core :as sci])
 
-(let [w (sp/world)
+(let [w   (world)
       ctx (ssci/install! (sci/init {:runtime-mode :forkable}))]
   (try
     (let [h (ssci/eval-string
              w ctx
-             "(require '[org.replikativ.spindel.core :as sp])
-              (sp/task (sp/sleep 1) (inc (sp/await (sp/spin 41))))")]
-      (sp/value h 2000 :timed-out))
-    (finally (sp/release-world! w))))
+             "(ns script
+                (:refer-clojure :exclude [await])
+                (:require [org.replikativ.spindel.core :refer [task spin await sleep]]))
+              (task (sleep 1) (inc (await (spin 41))))")]
+      (value h 2000 :timed-out))
+    (finally (release-world! w))))
 ;; => 42
 ```
 
-`install!` supplies the body surface in `org.replikativ.spindel.core`, including `spin`, `task`, `task-with`, `aseq`, `with-scope`, and `with-path`. The installed effects include `await`, `track`, `await-all`, `await-any`, `take!`, `acquire!`, `sleep`, `offload`, `external`, `await-op`, `await-finalization`, and `savepoint`. Host values and additional functions can be supplied through the SCI context configuration. The host can receive native Spindel handles from interpreted code and observe them through the normal host API.
+The script gets back a native handle, which the host reads with the normal
+API.
+
+`install!` supplies the body surface in `org.replikativ.spindel.core`, including `spin`, `task`, `task-with`, `aseq`, `with-scope`, and `with-path`. The installed effects include `await`, `track`, `await-all`, `await-any`, `take!`, `acquire!`, `sleep`, `offload`, `external`, `await-op`, `await-finalization`, and `savepoint`. Host values and additional functions go in through the SCI context configuration.
 
 ## Capabilities and effects
 

@@ -4,7 +4,7 @@ The [getting-started tutorial](getting-started.md) builds one signal, `counter`,
 
 ## Worlds contain reactive state
 
-A world holds the current contents of signals, cached spin results and running tasks. The tutorial selects `parent` with `sp/with-world` during creation. The resulting handles identify both the objects and their world, so a later host call to `sp/write! counter 4` updates the counter in `parent` without a binding.
+A world holds the current contents of signals, cached spin results and running tasks. The tutorial makes `parent` the default world, so its top-level creations land there. With several worlds, `with-world` selects one for the code inside it. Either way, the resulting handles identify both the objects and their world, so a later `(write! counter 4)` updates the counter in `parent` wherever it is called.
 
 A world serializes its commits. A running body executes in slices between suspensions, and host work can enter the world between slices. Different worlds can progress independently. The [engine overview](engine.md) describes scheduling and commits.
 
@@ -16,9 +16,9 @@ When `doubled` runs, `track` reads `counter` and creates a dependency edge from 
 
 ## A read and a subscription hold demand for different periods
 
-Creating `doubled` gives you a handle. Calling `sp/value` adds a one-shot host wait edge for the result. That read's demand ends at delivery or withdrawal. `sp/value-async` holds the same kind of demand while a callback waits for delivery.
+Creating `doubled` gives you a handle. Calling `value` adds a one-shot host wait edge for the result. That read's demand ends at delivery or withdrawal. `value-async` holds the same kind of demand while a callback waits for delivery.
 
-`sp/observe!` creates a continuing edge from the host to `doubled`, which keeps the spin and its dependencies active across deliveries. In the tutorial its demand lasts through the write to `counter`, so the observer receives the recomputed value. Calling the returned function removes that edge.
+`observe!` creates a continuing edge from the host to `doubled`, which keeps the spin and its dependencies active across deliveries. In the tutorial its demand lasts through the write to `counter`, so the observer receives the recomputed value. Calling the returned function removes that edge.
 
 A spin may also have demand from another computation or a waiting task. When its last demand goes away, it can go idle, its pending run can be cancelled, and unused graph state can be reclaimed. A subsequent observation can reuse the cached result if the inputs still have the versions the spin consumed. The edge from a spin to a signal and the saved version of that signal have different lifetimes. The specification follows those lifetimes through withdrawal and a second observation in [What happens when the observer comes back?](engine-spec.md#what-happens-when-the-observer-comes-back).
 
