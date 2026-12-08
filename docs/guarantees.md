@@ -107,7 +107,7 @@ Only the terms this guide uses. The specification's
   because they can always be rerun.
 - **Finalizer:** a `finally` region that is open in a run.
 - **Resource:** a physical operation a run owns: a timer, an
-  external wait, an `offload`.
+  external wait, an `offload`, a native operation.
 - **Retired:** a run that is done and has finished all of its cleanup
   (section 5).
 - **Inherited and own rows:** in a fork, the rows it saw at its cut are
@@ -387,7 +387,8 @@ short ([B3](engine-spec.md#7-body-interface-the-cps-contract)).
 
 So do not count on a copied `finally` region to free an external resource in
 a branch you drop. The physical resource belongs to the run that started it:
-in a fork, an inherited external wait or offload fails with `::sp/forked`
+in a fork, an inherited external wait, offload or native operation fails
+with `::sp/forked`
 and has no physical counterpart there. A branch that needs its own external
 resource has to allocate it itself; copying a raw handle to an external
 resource does not make its cleanup branch-local
@@ -496,7 +497,8 @@ ask for, in the world that created them
 How do you let go of these? It depends on the kind
 ([G1](engine-spec.md#0-workloads-goals-non-goals-gates),
 [T19](engine-spec.md#51-transitions)):
-- For a signal, garbage collection of its handle is enough.
+- For a signal or a cell (`sp/atom`), garbage collection of its handle is
+  enough.
 - For a computation, task, deferred or mailbox in an ordinary world, it is
   not. Collection never ends the handle's hold. Only `release!` of every
   alias of the handle does.
@@ -506,7 +508,7 @@ note one consequence. Releasing the world cannot find a computation that is
 idle and held only by handles. Such a computation is not removed, so the
 sources it owns are not closed.
 
-Worlds made with `{:verify-rows? true}` or `{:verify? true}` keep a registry
+Worlds made with `{:verify-rows? true}` keep a registry
 of their rows for diagnostics. In such a world, collecting the handle of a
 computation, task, deferred or mailbox also ends its hold, and release finds
 idle computations ([Diagnostics](engine-spec.md#diagnostics)).
@@ -699,7 +701,7 @@ Settlement is how a fork's results come back or end
   ([Forking](forking.md#merge-signal-writes-back)). The merge refuses unless the
   child is born, not released, sealed and quiescent (every run retired, all
   cleanup and resources cleared, nothing queued), and the parent is live:
-  not released, not sealed, with no close requested. A signal
+  not released, not shut, not sealed, with no close requested. A signal
   changed on both sides is a conflict. The default refuses it; your
   resolver, which must be pure, can supply a value or refuse. A refused
   merge applies none of the writes. A merge commits in one parent item while
