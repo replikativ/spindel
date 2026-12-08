@@ -807,14 +807,22 @@ Enqueueing never waits for the world.
   item of `W`, never in the current one.
 - **Effective world.** An operation that names no world acts in
   `current-world`: the slice's world inside a body, else the bound `*world*`,
-  else the world whose gate the thread holds (a host item or callback). This
-  covers `signal`, `mailbox`, `semaphore`, `deferred`, `stream` (whose
+  else the world whose gate the thread holds (a host item or callback), else
+  the process-wide default world set with `set-default-world!` (held until
+  replaced or cleared with nil; releasing it is the caller's). The default
+  comes last, so a callback of another world still creates in that world, and
+  `(with-world nil …)` does not opt out of it. An operation on a handle that
+  falls back to the handle's own world when the caller selected none (kind
+  inspection, unary `sequence`, `sub`'s admission) keeps that fallback: the
+  default never replaces it. A composite that creates in the default world
+  checks its operands against that world. This covers `signal`, `mailbox`, `semaphore`, `deferred`, `stream` (whose
   one-argument form takes a world or the options, decided by `world?`), `spin`,
   `task`, the host path of `aseq` and `(sequence nil)`, `atom`, `pub`, and the
   origin of `close-world!`. A creation is an item of the selected world, never
   a synchronous call into it, so a callback under one world's gate can create
   in another. A refusal for a missing or wrong world, and B7's refusal of a
-  synchronous call, name the target world's id as `:world` and, when it
+  synchronous call, name the target world's id (else the bound world's,
+  else, when no world is processed, the default's) as `:world` and, when it
   differs, the processed world's id as `:processing`.
 
 **Unbound handles.** A creation returns its handle at once; the handle is
@@ -2812,6 +2820,7 @@ specification's §10 and in [engine.md](engine.md).
 | `engine.addressing/with-key`, `spin/keyed` | `with-key` (§8.2) |
 | savepoint in-place resume | S2; new `instantiate`/`activate`/`abandon` (S3, S4, S7) |
 | `stop-context!`, `release-context!` | `seal` / `release` |
+| the global default context | an explicit world; `set-default-world!` for programs with one (§6.1, effective world) |
 | `snapshot-context` / `serialize-context` | frozen fork plus basis serialization |
 
 Behaviour changes (approved 2026-11-03 to 11-05): lazy invalidation (Q2) of
