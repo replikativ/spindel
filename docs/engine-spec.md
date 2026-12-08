@@ -1427,15 +1427,22 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
 - **Effective world.** An operation that does not name its world acts in
   `current-world`: the slice's world inside a body, else the bound
   `*world*`, else the world whose gate the thread holds (a host item or a
-  callback). This covers `signal`, `mailbox`, `semaphore`, `deferred`,
+  callback), else the process-wide default world set with
+  `set-default-world!` (held until replaced or cleared with nil; releasing
+  it is the caller's). The default comes last, so a callback of another world
+  still creates in that world, and `(with-world nil …)` does not opt out of
+  it. Operations on a handle that fall back to the handle's own world when
+  the caller selected none (kind inspection, unary `sequence`, `sub`'s
+  admission) keep that fallback: the default never replaces it. A composite that
+  creates in the default world checks its operands against that world. This covers `signal`, `mailbox`, `semaphore`, `deferred`,
   `stream` (whose one-argument form takes a world or the options, decided
   by `world?`), `spin`, `task`, the host path of `aseq` and of `(sequence
   nil)`, `atom`, `pub`, and the origin of `close-world!`. A creation is an
   item of the selected world (H1), never a synchronous call into it, so a
   callback under one world's gate can create in another; `pub` included
   (its `Router` is pending until its item runs, §4.3). The refusal of a missing or wrong world and
-  the B7 refusal of a synchronous call name the target (else the bound)
-  world's id as `:world` and, when it differs, the processed world's id as
+  the B7 refusal of a synchronous call name the target (else the bound,
+  else, when no world is processed, the default) world's id as `:world` and, when it differs, the processed world's id as
   `:processing`.
 - **H2 – bounded combining.** After enqueueing, the host thread
   *tries* to take the gate.

@@ -29,7 +29,7 @@
 
 #?(:clj (set! *warn-on-reflection* true))
 
-(declare create-source-top-host! current-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
+(declare create-source-top-host! current-world selected-world row-of row-view-of world-of require-handle cancel-resource! resource-ack! demand! settle! pending-zero! rule-r! complete! validate!
          deliver-observe! cancel! finish-task! request-atom-sweep! finish-metadata! maybe-finish-token!
          host-released? router-transition! router-backstop! remove-router! pk)
 #?(:clj (declare value))
@@ -385,6 +385,10 @@
   "The world host operations act on outside a body. Bind it with `with-world`
    and read it with `current-world`."
   nil)
+
+;; The process-wide fallback of `current-world` (`set-default-world!`): held
+;; strongly until replaced or cleared, consulted after every other selection.
+(defonce ^:private default-world* (clojure.core/atom nil))
 
 #?(:clj
    (defmacro ^:no-doc with-world
@@ -3849,8 +3853,12 @@
    of the target world `w` (else of the bound `*world*`), and `:processing`,
    the id of the world whose gate this thread holds, when that differs."
   [w]
-  (let [w (cond (world? w) w (world? *world*) *world*)
-        pw (processing-world*)]
+  (let [pw (processing-world*)
+        dw @default-world*
+        w (cond (world? w) w
+                (world? *world*) *world*
+                ;; the default only where current-world would have chosen it
+                (and (nil? w) (nil? *world*) (nil? pw) (world? dw)) dw)]
     (cond-> {}
       w (assoc :world (g w rw/ID))
       (and pw (not (identical? pw w))) (assoc :processing (g pw rw/ID)))))
@@ -7469,7 +7477,7 @@
    (kind, creator, ID): whether the row is still live there is checked by
    the operation that reads it."
   [h]
-  (let [w (or (current-world) (when (instance? Handle h) (anchor-world h)))
+  (let [w (or (selected-world) (when (instance? Handle h) (anchor-world h)))
         _ (require-handle :handle-kind w h)
         home (anchor-world h)
         x (aget ^objects (.-cell ^Handle h) 0)]
@@ -8088,7 +8096,8 @@
                                              :else true)))
                           hs)]
      (doseq [h pending] (await-creation! h))
-     (mapv #(when (instance? Handle %) (handle-kind %)) xs))))
+     ;; the kinds as `t` sees them (its lineage), not the handle's own world
+     (mapv #(when (instance? Handle %) (if t (binding [*world* t] (handle-kind %)) (handle-kind %))) xs))))
 
 (defn ^:no-doc admit-sequence-operand!
   "§5.0, unary `sequence` of handle `h`, before its kind is dispatched on:
@@ -8616,7 +8625,7 @@
   (let [^Router rt rt
         home (aget ^objects (.-anchor rt) 0)
         run (processing-run*)
-        e (or (current-world) home (throw (released-ex)))]
+        e (or (selected-world) home (throw (released-ex)))]
     (when-not (identical? (.-family rt) (g e rw/W-FAMILY))
       (throw (invalid-ex :lineage "sub: the router belongs to an unrelated family" {:op :sub})))
     (let [[st rid] (router-cell rt)
@@ -8739,12 +8748,35 @@
 
 (defn ^:no-doc ref? [x] (instance? Ref x))
 
-(defn ^:no-doc current-world
-  "The world an operation acts on: the slice's world inside a body, else the
+(defn ^:no-doc selected-world
+  "The world the caller selected: the slice's world inside a body, else the
    bound *world*, else the world this thread is processing (a host item or a
-   callback on a drainer thread)."
+   callback on a drainer thread); nil when none. Operations on a handle that
+   fall back to the handle's own world (`handle-kind`, unary `sequence`) use
+   this, so the default world never replaces that fallback."
   []
-  (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
+  (if (and (processing-run*) (processing-world*))
+    (processing-world*)
+    (or *world* (processing-world*))))
+
+(defn ^:no-doc current-world
+  "The world an operation acts on: the selected world (`selected-world`),
+   else the default world (`set-default-world!`)."
+  []
+  (or (selected-world) @default-world*))
+
+(defn ^:no-doc set-default-world!
+  "Makes `w` the world operations act on when nothing else selects one: no
+   running body, no `with-world`, no world this thread is processing (see
+   `current-world`). For programs with one world: set it once at startup,
+   `(set-default-world! (world))`, and create at top level without
+   `with-world`. `nil` clears it. The default is held until it is replaced
+   or cleared; releasing it is the caller's (`release-world!`). Returns `w`."
+  [w]
+  (when-not (or (nil? w) (world? w))
+    (throw (wrong-kind :set-default-world! :world (input-kind w))))
+  (reset! default-world* w)
+  w)
 
 (defn- require-creator!
   "S5 lineage of a pending creation: only `creator`, the creating world,

@@ -175,3 +175,58 @@
                 (is (= 1 @runs))
                 (is (= 1 (sp/with-world b @x)))
                 (finally (sp/release-world! b)))))))
+
+(deftest the-default-world-is-the-last-choice
+  ;; `set-default-world!` is consulted only when no body, binding or
+  ;; processed world selects one: a single-world program creates at top
+  ;; level, and a callback of another world still creates in that world.
+  (let [d (sp/world {:slice-ms 0}) a (sp/world {:slice-ms 0}) b (sp/world {:slice-ms 0})]
+    (try
+      (is (identical? d (sp/set-default-world! d)))
+      (testing "top level: the default"
+        (is (identical? d (sp/current-world)))
+        (is (identical? d (home (sp/signal 1))))
+        (is (identical? d (home (spin 1)))))
+      (testing "with-world wins over the default"
+        (is (identical? b (sp/with-world b (home (sp/signal 1))))))
+      (testing "a callback of A creates in A"
+        (is (identical? a (first (in-callback a #(home (sp/signal 1)))))))
+      (testing "nil clears it; anything else is refused"
+        (is (nil? (sp/set-default-world! nil)))
+        (is (nil? (sp/current-world)))
+        (is (= {:reason :set-default-world!} (select-keys (refusal-data #(sp/set-default-world! 42)) [:reason])))
+        (is (nil? (sp/current-world)) "a refused argument leaves the default unset"))
+      (finally
+        (sp/set-default-world! nil)
+        (run! sp/release-world! [d a b])))))
+
+(deftest the-default-world-never-replaces-a-handles-own-world
+  ;; Operations on a handle that fall back to the handle's own world when no
+  ;; world is selected (unary `sequence`, kind inspection) keep doing so with
+  ;; a default set: a position of B still reads at top level.
+  (let [d (sp/world {:slice-ms 0}) b (sp/world {:slice-ms 0})
+        p (sp/with-world b (sp/map inc [1 2 3]))]
+    (try
+      (sp/set-default-world! d)
+      (is (identical? p (sp/sequence p)) "a position is itself, admitted in its own world")
+      (is (identical? b (sp/with-world b (sp/current-world))))
+      (testing "a refusal reports the default only where it was chosen"
+        (is (= {:reason :signal :world (sp/world-id b)}
+               (select-keys (refusal-data #(sp/with-world b (sp/signal nil 1))) [:reason :world]))))
+      (finally
+        (sp/set-default-world! nil)
+        (run! sp/release-world! [d b])))))
+
+(deftest a-composite-checks-its-operands-against-the-default-world
+  ;; A composite at top level creates in the default world, so its operands
+  ;; are checked against that world's lineage at the call: a signal a fork
+  ;; created after the fork is refused there, not later inside the run.
+  (let [d (sp/world {:slice-ms 0}) b (sp/fork! d)
+        s (sp/with-world b (sp/signal 1))]
+    (try
+      (sp/set-default-world! d)
+      (is (= {:reason :lineage} (select-keys (refusal-data #(sp/parallel s)) [:reason])))
+      (is (= {:reason :lineage} (select-keys (refusal-data #(sp/with-world d (sp/parallel s))) [:reason])))
+      (finally
+        (sp/set-default-world! nil)
+        (run! sp/release-world! [b d])))))
