@@ -463,6 +463,15 @@
       (vreset! made (:savepoint/handlers state))
       state)))
 
+(defn- fork-index-collector
+  "The collection action of a world's fork count at key `k`, built in its own
+   function: it holds the counts and the key, never the world (a closure
+   nested in a call would share its context, on V8 with the world). The key
+   carries the savepoint's address, which may be a user's object whose
+   equality a dissociation can call: off the collector (H2)."
+  [fi k]
+  (fn [] (hs/off-collector! #(swap! fi dissoc k))))
+
 (defn- next-instance-seed!
   "The seed of the next instance of `sp`: derived from `sp`'s seed, its
    address and how many instances of it the session made before. Keyed by
@@ -480,8 +489,7 @@
         fi (.-fork-indices ^Session s)
         k [(engine/world-id w) (:savepoint/address sp) (:savepoint/seq sp)]
         [before after] (swap-vals! fi update k (fnil inc 0))]
-    ;; the action holds the counts and the key, never the world
-    (when-not (contains? before k) (hs/on-collect! w #(swap! fi dissoc k)))
+    (when-not (contains? before k) (hs/on-collect! w (fork-index-collector fi k)))
     (derive-seed (::seed sp) (:savepoint/address sp) (dec (get after k)))))
 
 ;; ---------------------------------------------------------------------------

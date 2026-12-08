@@ -312,6 +312,17 @@
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.
+(defn ^:no-doc aref
+  "An atomic reference, initially nil."
+  []
+  #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
+(defn ^:no-doc aref-get [r]
+  #?(:clj (.get ^java.util.concurrent.atomic.AtomicReference r) :cljs (aget r 0)))
+(defn ^:no-doc aref-cas!
+  "Sets `r` from `old` (identity) to `new`; false when it held another value."
+  [r old new]
+  #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicReference r old new)
+     :cljs (if (identical? (aget r 0) old) (do (aset r 0 new) true) false)))
 (defn ^:no-doc kid-cell [] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
 (defn ^:no-doc kid-accept!
   "Installs token `t`; false when the world was already done."
@@ -458,6 +469,22 @@
    started and no queued copy of `f` runs, the failure is thrown."
   [ex f]
   (execute-surely-or! ex nil f))
+
+(defn ^:no-doc off-collector!
+  "H2: runs `f`, a collection action's work beyond pure metadata, off the
+   collector: JVM on spindel's own executor (`executor`, never an
+   application's), JS as a macrotask. The collector only submits: it takes
+   no monitor, retries no CAS and never calls an application executor, so
+   one world's work cannot stall the JVM's collection actions."
+  [f]
+  ;; as a collector: the engine's own refusals have no caller to receive
+  ;; them (a late T19 meets a released world or a frozen basis)
+  (let [g (fn [] (try (f)
+                      (catch #?(:clj Throwable :cljs :default) e
+                        (when-not (or (condition? e :released) (condition? e :frozen))
+                          (throw e)))))]
+    #?(:clj (execute-surely! (executor) g)
+       :cljs (macrotask! g))))
 
 ;; A turn's time slice (H2): a cheap monotonic clock, in ticks
 

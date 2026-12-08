@@ -525,7 +525,16 @@
              p (sp/with-world w (ps/pub (sp/position bus) :t))]
          (v (sp/with-world w (ps/sub p :a)))
          (sp/close! bus)))
-     (is (wait-until #(do (gc!) (sp/host-call! w (fn [] nil)) (empty? (routers w)))))
+     ;; deterministic: full collections until every carrier is cleared (a
+     ;; bounded number, as `collected?`), then their T19s applied in one
+     ;; item instead of waiting for the collection actions to reach the world
+     (is (loop [n 0]
+           (cond (zero? (verify/uncollected-generations w)) true
+                 (>= n 40) false
+                 :else (do (System/gc) (Thread/sleep 25) (recur (inc n)))))
+         "every handle's carrier is collected")
+     (verify/apply-collected! w)
+     (is (empty? (routers w)))
      (let [c (diag/census w)]
        (is (not (contains? (:rows-by-kind c) :router)))
        (is (not (contains? (:rows-by-kind c) :task)))

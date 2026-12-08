@@ -1457,6 +1457,21 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       waiting for the item. The item may commit before the call returns (an
       asynchronous drainer, or an inline caller of the same world, processes
       it) or after.
+  - **Collection actions never drain a world.** A host collection callback
+    (a JVM Cleaner action, a JS FinalizationRegistry callback) runs no turn
+    and holds no gate: it requests an ingress action, and the item keeps its
+    own admission rules (T19 is a host item, refused after release; S7's
+    item is reserved and dropped silently once T21 was published; an owner's
+    acknowledgement of a collected child is internal, admitted after
+    release). JVM: the callback only submits its work to the engine's own
+    executor (never an application's), before any generation claim,
+    acknowledgement or admission, so the collector takes no monitor, retries
+    no CAS and calls no application executor; that worker enqueues by the
+    ordinary reservation and queue protocol. JS: the callback enqueues and
+    hands the world off as a macrotask. Work a callback does on user values
+    (the savepoint layer's fork-count eviction, keyed by a user's address)
+    also runs off the collector. Pure metadata (internal maps, jobs of the
+    metadata executor) stays on it.
     - **What an opted-in caller observes:**
       - a bare `gated`/`host!` item returns no value and throws nothing to
         its caller; its throw is reported by the processing thread;
@@ -1645,7 +1660,12 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       runtime check: it covers the drainer submission only. A default
       offload or an op start submitted to an executor that runs it inside
       `execute`, and an executor that runs a submission on another thread
-      and waits for it, are not detected.
+      and waits for it, are not detected. An executor must eventually run
+      what it accepted: a manual (test) executor keeps pumping, or the
+      world's queued work, collection items included, waits. A world that
+      completes with an empty queue takes back a drainer that has not
+      started (its claim, and the runnable's reference to the world), so an
+      executor that no longer runs it does not keep the completed world.
     - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
@@ -2454,6 +2474,11 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
    . Discarding it releases it (F4).
   - **Collection** of a publication while `E_sp` is armed abandons it. The
     publication is read-only host data, so it is never copied by accident.
+    The collection requests S7's item (H2: never on the collector) under a
+    finish reservation, so an accepted request runs before T21 finishes the
+    world; one arriving after T21 was published submits nothing and
+    journals nothing (T21 already cancelled the run and ended `P`). In the
+    item `P` still pending decides, as for `abandon(P)`.
   - The handler returning without resuming is **not** abandonment. `P`
     stays valid while it has handles.
 
@@ -2839,9 +2864,12 @@ cases.
     host GC frees row and handle together and nothing depends on their
     collection. In verify-registry worlds a row holds its handle weakly and
     each handle has one Cleaner or FinalizationRegistry registration whose
-    callback only enqueues T19 (H1). Watchable sources hold their handle
-    weakly in every world and track it through a source token in the
-    lifetime metadata (`impl.lifetime`).
+    callback only requests T19 (H1, H2: collection actions never drain a
+    world); so does a router's handle in every world. Watchable sources
+    hold their handle weakly in every world and track it through a source
+    token in the lifetime metadata (`impl.lifetime`); their T19 is a
+    metadata job. A pending publication's collection requests S7 the same
+    way.
 13. **Logging and direct compilation:** trace and debug logging is elided at
     compile time; bodies that cannot park are compiled direct.
 14. **Task captures:** a task runs its body once, so its row drops the body

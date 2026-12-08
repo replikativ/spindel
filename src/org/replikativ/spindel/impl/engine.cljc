@@ -603,7 +603,7 @@
     (s! w rw/W-PINS (hs/vmap))
     (s! w rw/W-CALLBACKS (alist))
     (s! w rw/W-INGRESS (hs/mpsc))
-    (s! w rw/W-SCHEDULED (hs/flag false))
+    (s! w rw/W-SCHEDULED (hs/aref))
     (s! w rw/W-SEALED (hs/flag false))
     (s! w rw/W-ADMITTING (hs/kids))
     (s! w rw/W-SUBMITTING (hs/submissions))
@@ -3907,6 +3907,7 @@
                   (when (== 1 (long (aget gen 4))) (gput! gen 4 2) true)))
 
 (declare host!)
+#?(:cljs (declare admit-host-domain! admit-world! ingress handoff!))
 
 (defn- gen-drop!
   "T19 of `gen` in its world `w`, inside an item: the count goes, Rule R
@@ -3951,18 +3952,32 @@
                     (aadd! log {:item [:handle-drop (id-of x)] :accepted true}))))))
           (finally (unlock-gate! w lk)))))))
 
-(defn- gen-collected
-  "The collection action of a generation's carrier: ends it, and applies its
-   T19 in its world (a late action finds it applied and does nothing)."
+(defn- gen-collected*
+  "A collected generation: ends it, and applies its T19 in its world (a late
+   action finds it applied and does nothing). A source's T19 is a metadata
+   job; any other's an item, as an explicit release (refused once the world
+   was released: T21 revoked the count). JVM: on spindel's executor, an
+   ordinary host item (`gen-collected`); JS: in the collection callback, an
+   explicit enqueue handed to the drainer, never an inline turn (H2)."
   [^objects gen]
-  (fn []
-    (when (gen-end! gen)
-      (when-let [w (hs/deref-weak (aget gen 1))]
-        (if (aget gen 7)
-          (hs/metadata-later! #(gen-meta-drop! w gen))
-          ;; verify mode: an item, as an explicit release (refused once the
-          ;; world was released: T21 revoked the count)
-          (host! w #(gen-drop! w gen)))))))
+  (when (gen-end! gen)
+    (when-let [w (hs/deref-weak (aget gen 1))]
+      (if (aget gen 7)
+        (hs/metadata-later! #(gen-meta-drop! w gen))
+        #?(:clj (host! w #(gen-drop! w gen))
+           :cljs (do (require-world :host w)
+                     (admit-host-domain! w false)
+                     (admit-world! w)
+                     (hs/mpsc-add! (ingress w) #(gen-drop! w gen))
+                     (handoff! w)))))))
+
+(defn- gen-collected
+  "The collection action of a generation's carrier (H2: collection actions
+   never drain a world). JVM: it only submits `gen-collected*` to spindel's
+   executor, before the generation's claim (a monitor); JS: it runs it."
+  [^objects gen]
+  (fn [] #?(:clj (hs/off-collector! #(gen-collected* gen))
+            :cljs (gen-collected* gen))))
 
 (defn- new-gen!
   "Starts a generation of own row `row` in `w` with `n` joined aliases;
@@ -6307,6 +6322,23 @@
            (or (g w rw/W-INHERITED-WAITS) (pos? (acount (g w rw/W-READY))) (pos? (acount (g w rw/W-RESUME)))
                (pos? (acount (g w rw/W-START))) (pos? (acount (g w rw/W-CLEANUP)))))))
 
+(declare handoff!)
+
+(defn- retract-drainer!
+  "H2: takes back the drainer scheduled for `w` while it has not started
+   (its claim is still open) and empties its box, so the queued runnable no
+   longer reaches the world; the slot is free for a new drainer. Work
+   enqueued meanwhile, whose own handoff found the slot taken, is handed off
+   again: this write of the slot and that enqueue are both sequentially
+   consistent, so one of the two sides sees the other."
+  [w]
+  (let [sched (g w rw/W-SCHEDULED)]
+    (when-let [^objects rec (hs/aref-get sched)]
+      (when (hs/flag-cas! (aget rec 0) true false)
+        (aset ^objects (aget rec 1) 0 nil)
+        (hs/aref-cas! sched rec nil)
+        (when (work-pending? w) (handoff! w))))))
+
 (defn- handoff!
   "H2: after releasing the gate, queued work is never stranded: schedule the
    world's drainer when work remains and none is scheduled. The scheduling
@@ -6323,29 +6355,38 @@
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
     ;; T21: a deferred finish whose reservations all left is work too
-    (when (and (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING)))
-               (hs/flag-cas! sched false true))
-      (let [claim (hs/flag true)
-            ;; JVM: the submitting thread while it is inside `execute`, then
-            ;; nil, or :org.replikativ.spindel.core/inline once the drainer started on its stack
-            #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
-            drain (fn [] (when (hs/flag-cas! claim true false)
-                           (hs/flag-set! sched false)
-                           (process! w)))
-            run #?(:clj (fn []
-                          (let [t (Thread/currentThread)]
-                            (when-not (and (identical? t (.get on)) (.compareAndSet on t :org.replikativ.spindel.core/inline))
-                              (drain))))
-                   :cljs drain)]
-        (try
-          (hs/execute-surely! (g w rw/W-EXEC) run)
-          (catch #?(:clj Throwable :cljs :default) t
-            ;; no thread could be started: give back a claim still ours
-            (when (hs/flag-cas! claim true false) (hs/flag-set! sched false))
-            (throw t)))
-        #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
-                  (hs/fresh-thread! drain)
-                  (throw (invalid-ex :executor "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)"))))))))
+    (if (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING)))
+      (when (nil? (hs/aref-get sched))
+        (let [claim (hs/flag true)
+            ;; the drainer reaches the world through `box`, which a
+            ;; retraction empties (`retract-drainer!`)
+              box (object-array [w])
+              rec (object-array [claim box])]
+          (when (hs/aref-cas! sched nil rec)
+            (let [;; JVM: the submitting thread while it is inside `execute`, then
+                ;; nil, or :org.replikativ.spindel.core/inline once the drainer started on its stack
+                  #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
+                  drain (fn [] (when (hs/flag-cas! claim true false)
+                                 (hs/aref-cas! sched rec nil)
+                                 (process! (aget box 0))))
+                  run #?(:clj (fn []
+                                (let [t (Thread/currentThread)]
+                                  (when-not (and (identical? t (.get on)) (.compareAndSet on t :org.replikativ.spindel.core/inline))
+                                    (drain))))
+                         :cljs drain)]
+              (try
+                (hs/execute-surely! (g w rw/W-EXEC) run)
+                (catch #?(:clj Throwable :cljs :default) t
+                ;; no thread could be started: give back a claim still ours
+                  (when (hs/flag-cas! claim true false) (hs/aref-cas! sched rec nil))
+                  (throw t)))
+              #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
+                        (hs/fresh-thread! drain)
+                        (throw (invalid-ex :executor "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)"))))))))
+      ;; nothing to drain: a completed world takes back a drainer still
+      ;; queued on its executor, so an executor that no longer runs it
+      ;; (manual, stopped) does not keep the world
+      (when (g w rw/W-COMPLETE) (retract-drainer! w)))))
 
 (defn- shut-ex
   "The refusal of a host admission to `w`, whose admission is shut
@@ -9698,7 +9739,7 @@
 (defn- kid-done!
   "Child token `t` ends once (the child completed, or was collected): its
    owner's obligation ends. Completion calls this after the child's gate and
-   collection calls it on the Cleaner. Transfer uses the same acknowledgement
+   collection off the collector (`kid-collector`). Transfer uses the same acknowledgement
    for the old token or a rolled-back reservation. A counted child also
    needs [:owned-done s child] in owner ingress before its scope can close.
    `async?`: from the engine lane after a gate, the owner's item is queued
@@ -9722,13 +9763,11 @@
                           (with-close-lock o #(acknowledge-child! o t reason)))
                         (when sid (owned-done! o sid (aget t 3)))
                         (maybe-complete! o))]
-             (cond
-               ;; An inline owner must never run its turn on the Cleaner.
-               (= reason :collected)
-               (do (hs/mpsc-add! (ingress o) item)
-                   (hs/execute-surely! (hs/executor) #(handoff! o)))
-               async? (do (hs/mpsc-add! (ingress o) item) (handoff! o))
-               :else (dispatch-after! o item)))))))))
+             ;; collected (H2: never an inline turn, `kid-collector`) or
+             ;; from the engine lane: queued, the owner's drainer runs it
+             (if (or async? (= reason :collected))
+               (do (hs/mpsc-add! (ingress o) item) (handoff! o))
+               (dispatch-after! o item)))))))))
 
 (defn- announce-completion-at-discard!
   "E4 (§5.1), the exception to H2's announcement contract, under the gate:
@@ -9888,9 +9927,13 @@
   "The collection action's owner acknowledgement for a world's kid cell,
    built in its own function: a JS closure shares its enclosing function's
    context, so one made in fork-world* would also hold the child world and
-   keep it alive (the FinalizationRegistry holds the action strongly)."
+   keep it alive (the FinalizationRegistry holds the action strongly).
+   JVM: submitted to spindel's executor before the acknowledgement (it takes
+   the owner's close monitor and hands the owner off, H2); JS: an explicit
+   enqueue and a macrotask handoff, in the callback."
   [kc]
-  (fn [] (kid-collected! kc)))
+  (fn [] #?(:clj (hs/off-collector! #(kid-collected! kc))
+            :cljs (kid-collected! kc))))
 
 (defn- reserve-child!
   "Reserve under the owner's close monitor. The owner's gate serializes
@@ -10655,7 +10698,7 @@
      (s! c rw/W-TOKENS nil)
      (s! c rw/W-LOCK (hs/lock))
      (s! c rw/W-INGRESS (hs/mpsc))
-     (s! c rw/W-SCHEDULED (hs/flag false))
+     (s! c rw/W-SCHEDULED (hs/aref))
      (s! c rw/W-DRAINING false)
      (s! c rw/W-CALLBACKS (alist))
      (s! c rw/W-HOST-CBS nil)                 ; Z#45: the parent's host's
@@ -10758,7 +10801,7 @@
     (s! c rw/W-TOKENS nil)
     (s! c rw/W-LOCK (hs/lock))
     (s! c rw/W-INGRESS (hs/mpsc))
-    (s! c rw/W-SCHEDULED (hs/flag false))
+    (s! c rw/W-SCHEDULED (hs/aref))
     (s! c rw/W-DRAINING false)
     (s! c rw/W-CALLBACKS (alist))
     (s! c rw/W-HOST-CBS nil)
@@ -11754,7 +11797,20 @@
   [pub]
   (aset ^objects (.-cell ^Publication pub) 0 nil))
 
-(declare abandon-act!)
+(declare collected-abandon!)
+
+(defn- publication-collector
+  "The collection action of a publication (S7 when still pending), built in
+   its own function: it holds the world weakly, the activation id and the
+   state, never the publication. JVM: it only submits to spindel's executor
+   (H2: collection actions never drain a world)."
+  [ww aid state]
+  (let [act (fn []
+              (when (= :pending @state)
+                (when-let [w (hs/deref-weak ww)]
+                  (try (collected-abandon! w aid state)
+                       (catch #?(:clj Throwable :cljs :default) _ nil)))))]
+    (fn [] #?(:clj (hs/off-collector! act) :cljs (act)))))
 
 (defn- publication
   "S1: a read-only publication (no assoc, so it is never copied by accident).
@@ -11766,11 +11822,7 @@
         ;; and a strong reference here would keep that cycle alive forever
         ww (hs/weak w)
         p (Publication. (object-array [w basis]) ww (g w rw/W-NEXT) (:rank (g w rw/W-FAMILY)) (id-of w) aid site payload address state local)]
-    (hs/on-collect! p (fn []
-                        (when (= :pending @state)
-                          (when-let [w (hs/deref-weak ww)]
-                            (try (abandon-act! w aid state nil)
-                                 (catch #?(:clj Throwable :cljs :default) _ nil))))))
+    (hs/on-collect! p (publication-collector ww aid state))
     p))
 
 (defn ^:no-doc install-handlers!
@@ -11910,6 +11962,19 @@
                   false))))
   nil)
 
+(defn- abandon-item
+  "S7's item: under the gate, the savepoint still pending decides. After T21
+   it is not (T21 cancelled its run): a refused entry, nothing changes."
+  [w zid state on-accept]
+  #(when (= :pending @state)
+     (if-let [z (sp-res w zid)]
+       (let [r (rv w (g z rw/OWNER))]
+         (reset! state :abandoned)
+         (when on-accept (on-accept))
+         (cancel! w r :org.replikativ.spindel.core/abandoned)
+         (commit! w [:cancel (g r rw/ID)]))
+       (refuse! w [:cancel zid]))))
+
 (defn- abandon-act!
   "S7 = T14: the run parked on the savepoint is cancelled; the resource joins
    at once."
@@ -11917,15 +11982,27 @@
   (when (= :pending @state)
     ;; S7 is release-like, including when called from a local finalizer.
     (admit-owner! w)
-    (dispatch-after! w
-                     #(when (= :pending @state)
-                        (if-let [z (sp-res w zid)]
-                          (let [r (rv w (g z rw/OWNER))]
-                            (reset! state :abandoned)
-                            (when on-accept (on-accept))
-                            (cancel! w r :org.replikativ.spindel.core/abandoned)
-                            (commit! w [:cancel (g r rw/ID)]))
-                          (refuse! w [:cancel zid])))))
+    (dispatch-after! w (abandon-item w zid state on-accept)))
+  nil)
+
+(defn- collected-abandon!
+  "S7 of a publication collected while pending (H2: never on the collector;
+   JVM on spindel's executor, JS in the collection callback): S7's item,
+   enqueued and handed to the drainer under a finish reservation, so it runs
+   before T21 finishes the world. Once T21 was published it is refused
+   silently, with no entry (T21 cancelled the run and ended the publication),
+   as a shut world refuses it (`admit-owner!`); the collector has no caller."
+  [w zid state]
+  (when (= :pending @state)
+    #?(:clj (when (hs/submit-enter! (g w rw/W-SUBMITTING))
+              (try (admit-owner! w)
+                   (hs/mpsc-add! (ingress w) (abandon-item w zid state nil))
+                   (finally (unreserve! w)))
+              (handoff! w))
+       :cljs (when-not (g w rw/W-RELEASED)
+               (admit-owner! w)
+               (hs/mpsc-add! (ingress w) (abandon-item w zid state nil))
+               (handoff! w))))
   nil)
 
 (defn ^:no-doc abandon!

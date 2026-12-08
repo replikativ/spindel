@@ -239,7 +239,7 @@
      :cljs (let [scheduled (aget (:w env) rw/W-SCHEDULED)]
              (letfn [(step []
                        (when @(:active? env)
-                         (if (hs/flag? scheduled)
+                         (if (some? (hs/aref-get scheduled))
                            (js/setTimeout step 0)
                            (f))))]
                (js/setTimeout step 0)))))

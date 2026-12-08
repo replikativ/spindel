@@ -918,6 +918,64 @@
            (when-not (or (= now prev) (>= n 19))
              (recur (inc n) now)))))))
 
+#?(:clj
+   (defn- collected-generations
+     "Inside an item of `w`: [gen cleared?] of every current own generation
+      whose T19 a collection action applies as an item: the rows `w`
+      registers (verify registry) and its routers; the row is `w`'s own, the
+      generation is its current one (`HREF`, which names it), collectable and
+      not a watchable source's (a metadata job). `cleared?` is the carrier's
+      weak reference, cleared by the collector: the GC witness."
+     [w]
+     (let [xs (distinct (concat (some-> (f w rw/W-REG) hs/mvals) (vals (f w rw/W-ROUTERS))))]
+       (for [x xs
+             :when (row-array? x)
+             :let [gen (f x rw/HREF)]
+             :when (and (row-array? gen)
+                        (#'engine/own-row? w x)
+                        (identical? x (hs/deref-weak (aget ^objects gen 0)))
+                        (#'engine/gen-collectable? w x)
+                        (not (aget ^objects gen 7)))
+             :let [c (aget ^objects gen 5)]
+             :when (instance? java.lang.ref.WeakReference c)]
+         [gen (nil? (.get ^java.lang.ref.WeakReference c))]))))
+
+#?(:clj
+   (defn uncollected-generations
+     "Test helper, not API: how many of `w`'s current own collectable
+      generations (`collected-generations`) still have a reachable carrier."
+     [w]
+     (core/host-call! w (fn [] (count (remove second (collected-generations w)))))))
+
+#?(:clj
+   (defn apply-collected!
+     "Test helper, not API: applies, in one host item of `w`, the T19 of every
+      current own collectable generation whose carrier is already cleared
+      (`collected-generations`), through `gen-drop!`: each its own
+      `[:handle-drop id]` commit, as its collection item would make it. The
+      generation's monitor claims the end once (`gen-apply!`'s ended-first
+      path), so a collection item still queued finds it applied and does
+      nothing. Queued behind every item submitted before it. Returns how many
+      it applied."
+     [w]
+     (core/host-call! w
+                      (fn []
+                        (reduce (fn [n [^objects gen cleared?]]
+                                  (if (and cleared? (not= 2 (long (aget gen 4))))
+                                    (do (#'engine/gen-drop! w gen)
+                                        (if (== 2 (long (aget gen 4))) (inc n) n))
+                                    n))
+                                0 (vec (collected-generations w)))))))
+
+(defn run-collection-action!
+  "Test helper, not API: runs an intercepted collection action `action`,
+   its work off the collector (`hs/off-collector!`, H2) on this thread, as
+   spindel's executor would run it, so its effect (or its throw) is there
+   when this returns. JS actions run their work in the callback already."
+  [action]
+  #?(:clj (with-redefs [hs/off-collector! (fn [f] (f))] (action))
+     :cljs (action)))
+
 (defn rows-left
   "Rows `w` still registers besides its root scope (`census`
    `:rows-by-kind`), or nil without a row registry (`:verify-rows?`)."

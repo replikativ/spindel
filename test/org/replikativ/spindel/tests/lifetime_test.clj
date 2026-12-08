@@ -26,7 +26,9 @@
                    ([f _] (swap! queue conj f) nil))]
     (with-redefs [hs/weak (fn [x] (let [r (weak x)] (swap! refs conj r) r))
                   hs/on-collect! (fn [x action] (swap! cleaners conj [(hs/weak x) action]) nil)
-                  hs/metadata-later! enqueue!]
+                  hs/metadata-later! enqueue!
+                  ;; work off the collector (H2) is a step of the same queue
+                  hs/off-collector! enqueue!]
       (f {:collect! collect! :step! step! :drain! drain! :queue queue :cleaners cleaners}))))
 
 (deftest collection-sweeps-every-idle-world-with-coalesced-requests

@@ -21,7 +21,7 @@
      ~@body
      (is (empty? @*divergences*) (str "Rule R divergences: " (vec (take 3 @*divergences*))))))
 
-(defn- scheduled? [w] (.get ^java.util.concurrent.atomic.AtomicBoolean (aget ^objects w rw/W-SCHEDULED)))
+(defn- scheduled? [w] (some? (.get ^java.util.concurrent.atomic.AtomicReference (aget ^objects w rw/W-SCHEDULED))))
 
 (defn- rejecting-executor
   "Rejects the first `n` submissions (all with `n` nil), then runs on the
