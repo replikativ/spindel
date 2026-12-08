@@ -34,6 +34,7 @@ flowchart TB
   M["engine-memory.md: storage representation"]
   O["engine.md: this page"]
   R["formal/README.md: the model"]
+  G["formal/docs/proof-guide.md: how the proofs are built"]
   N["formal/notes: design and proof notes"]
   C["formal/src: definitions, the executable model"]
   P["formal/proof: theorems about those definitions"]
@@ -43,6 +44,7 @@ flowchart TB
   O --> S
   O --> R
   S -->|"section 11"| R
+  R --> G
   R --> N
   R --> C
   R --> P
@@ -55,7 +57,8 @@ flowchart TB
 | [engine-formalism.md](engine-formalism.md) | Laws, flow charts and a correctness argument for the 0.1 engine (Parts 1–3); a lifetime contract (Part 4). | For the algebra of `track`, `await` and deltas. The spec says that Parts 1–3 carry over unless it says otherwise, and that it supersedes Part 4. Its "v1" is the legacy runtime (branch `archive/legacy-runtime`). |
 | [engine-spec.md](engine-spec.md) | The normative contract of the engine: vocabulary, state, transitions, invariants, forks and savepoints. | Before changing engine behaviour. Sections 1–7 are one world, section 8 is forks and savepoints, section 9 is the settlement interface, sections 10–11 are not normative. |
 | [engine-memory.md](engine-memory.md) | The implemented storage and ownership representation: rows, ownership epochs and copy-on-write forks, tokens, handles, lifetime metadata. Audited against the code; non-normative. | For storage representation only; the spec decides where they differ. |
-| [formal/README.md](../formal/README.md) | The machine-checked model: what is proved, how the step proof works, a reading list, the namespace map, the invariant table, the trust boundary. | When you need the exact statement or status of a property. |
+| [formal/README.md](../formal/README.md) | The machine-checked model: what is proved, the invariants and their predicates, the open obligations, the trust boundary. | When you need the exact statement or status of a property. |
+| [formal/docs/proof-guide.md](../formal/docs/proof-guide.md) | How the step proof is built, a reading list, the layout, the namespace map and the naming grammar. | Before changing a proof. |
 | [formal/notes/LAYER2.md](../formal/notes/LAYER2.md) | Design note for the model of forks, savepoints and merge, and of the MVCC row representation. | Before reading `layer2.*`. |
 | [formal/notes/proof-layout.md](../formal/notes/proof-layout.md) | How the preservation proofs are organised, with measurements. | Before changing a proof. |
 
