@@ -6324,9 +6324,18 @@
 
 (defn- drain-due?
   "Work for a drainer: queued work, or a deferred T21 finish whose
-   reservations all left."
+   reservations all left. Read after the gate's state: the gate-owned work
+   lists (plain) as of the last release of the gate; a holder that releases
+   it later reads the drainer slot after its release and hands off itself."
   [w]
+  (hs/sync-gate! (g w rw/W-LOCK))
   (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING))))
+
+(defn- complete-acq?
+  "W-COMPLETE read with acquire semantics, for the drainer decisions
+   (`complete-host-joins!` stores it with release)."
+  [w]
+  (hs/get-acquire w rw/W-COMPLETE))
 
 (defn- take-drainer!
   "Claims drainer `d`, an atomic reference holding world `w` until it is
@@ -6397,7 +6406,7 @@
       (when (nil? (hs/aref-get sched))
         (let [d (hs/aref w)]
           (when (hs/aref-cas! sched nil d)
-            (if (and (g w rw/W-COMPLETE) (not (drain-due? w)))
+            (if (and (complete-acq? w) (not (drain-due? w)))
               (retract-drainer! w)
               (let [drain (drainer sched d)
                     #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
@@ -6411,7 +6420,7 @@
                 #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
                           (hs/fresh-thread! drain)
                           (throw (invalid-ex :executor "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)")))))))))
-      (when (g w rw/W-COMPLETE) (retract-drainer! w)))))
+      (when (complete-acq? w) (retract-drainer! w)))))
 
 (defn- shut-ex
   "The refusal of a host admission to `w`, whose admission is shut
@@ -9813,7 +9822,11 @@
    host joins is delivered here."
   [w]
   (when-not (g w rw/W-COMPLETE)
-    (s! w rw/W-COMPLETE true)
+    ;; a release store, read by `complete-acq?` (H2): a handoff that reads it
+    ;; true sees what preceded completion, and a producer whose install
+    ;; synchronizes with that handoff's slot write (its retraction) reads it
+    ;; true in turn: happens-before is transitive, a plain flag is not
+    (hs/set-release! w rw/W-COMPLETE true)
     ;; released and complete: its handles no longer reach it, so a snapshot
     ;; that keeps one (a basis, a body's capture, a cached handle) keeps no
     ;; released world. Not at T21 itself: joins are accepted until completion

@@ -323,6 +323,28 @@
   [r old new]
   #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicReference r old new)
      :cljs (if (identical? (aget r 0) old) (do (aset r 0 new) true) false)))
+;; Release/acquire on a slot of a row (an object array). Clojure cannot call
+;; a VarHandle's signature-polymorphic access modes, so these are the fence
+;; forms: a release fence before a plain store is setRelease, a plain load
+;; before an acquire fence is getAcquire (JDK 9 memory order modes). JS has
+;; one thread: plain.
+(defn ^:no-doc set-release!
+  "Stores `v` at `i` of `a` with release semantics: a thread whose
+   `get-acquire` of that slot reads `v` sees every write made before this."
+  [^objects a i v]
+  #?(:clj (do (java.lang.invoke.VarHandle/releaseFence) (aset a (int i) v))
+     :cljs (aset a i v)))
+(defn ^:no-doc get-acquire
+  "Reads slot `i` of `a` with acquire semantics (`set-release!`)."
+  [^objects a i]
+  #?(:clj (let [v (aget a (int i))] (java.lang.invoke.VarHandle/acquireFence) v)
+     :cljs (aget a i)))
+(defn ^:no-doc sync-gate!
+  "A volatile read of gate `lk`'s state, for its ordering only: plain writes
+   a holder made before its last release are visible after it."
+  [lk]
+  #?(:clj (.isLocked ^java.util.concurrent.locks.ReentrantLock lk) :cljs nil)
+  nil)
 (defn ^:no-doc kid-cell [] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
 (defn ^:no-doc kid-accept!
   "Installs token `t`; false when the world was already done."

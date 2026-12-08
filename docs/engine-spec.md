@@ -1521,13 +1521,25 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     world off as a macrotask. Work on user values (the savepoint layer's
     fork-count eviction, keyed by a user's address, whose equality a
     dissociation may call) also runs off the collector.
-    - **Metadata exception.** These stay on the collector: the world
-      collection action's lifetime cleanup, which may wait for the family
-      ownership monitor that a close holds briefly; the savepoint layer's
-      seed-count eviction (keyed by world id) and the DOM hoisted-constant
-      cache eviction, `swap!`s on internal maps; and submissions to the
-      metadata executor (source T19, token pruning, atom sweeps). None of
-      them runs a turn, user code or an application executor.
+    - **Metadata exception.** These internal metadata updates and walks
+      stay on the collector:
+      - a collected watch owner or capsule updates the lifetime index under
+        the lifetime monitor (it forgets the owner's memberships, or removes
+        the capsule's entry);
+      - a world's collection action clears its capsule index (a walk of the
+        index and of each capsule's owners, under the lifetime monitor),
+        then may wait for the family ownership monitor that a close holds
+        briefly, to drop the world's join targets;
+      - a collected atom walks the family's worlds (snapshotted under the
+        lifetime monitor) and requests a sweep in each;
+      - a collected fork token marks its cell dead, then requests its
+        pruning as a metadata job;
+      - the savepoint layer's seed-count eviction (keyed by world id) and
+        the DOM hoisted-constant cache eviction (`placed-constants`),
+        `swap!`s on internal maps;
+      - submissions to the metadata executor (source T19, token pruning,
+        atom sweeps).
+      None of them runs a world turn, user code or an application executor.
   - **Two-world items (2026-12-03).** `merge!` and `transfer!` decide under
     the gates of two worlds of one family. Gates are totally ordered by
     (family creation sequence, world id). The item is issued on the world
@@ -1678,7 +1690,13 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       drainer after the completion reads it there and takes the drainer back
       before submitting it; a retraction that races a reservation leaving
       reads the due finish after taking the drainer back and hands it off
-      again, so lineage finish (SF2) is never stranded.
+      again, so lineage finish (SF2) is never stranded. JVM memory model:
+      completion is a release store and the drainer decisions read it with
+      acquire, so a producer whose install follows any retraction (its slot
+      write) also sees the completion the retraction read; the due check
+      reads the gate's state first, so the gate-owned work lists are those
+      of its last release (a holder releasing later reads the slot after its
+      release and hands off itself).
     - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
@@ -2882,10 +2900,13 @@ cases.
     hold their handle weakly in every world and track it through a source
     token in the lifetime metadata (`impl.lifetime`); their T19 is a
     metadata job. A pending publication's collection requests S7 the same
-    way. The callbacks that stay on the collector under H2's metadata
-    exception: the world collection action's lifetime cleanup (it may wait
-    for the family ownership monitor), the savepoint seed-count eviction,
-    and the DOM hoisted-constant cache eviction (`placed-constants`).
+    way. What stays on the collector under H2's metadata exception: the
+    lifetime-monitor updates of a collected watch owner or capsule; the
+    world collection action's capsule-index walk and its wait for the
+    family ownership monitor; a collected atom's walk of the family's worlds
+    before it requests sweeps; a collected token marking its cell dead
+    before it requests pruning; the savepoint seed-count eviction; and the
+    DOM hoisted-constant cache eviction (`placed-constants`).
 13. **Logging and direct compilation:** trace and debug logging is elided at
     compile time; bodies that cannot park are compiled direct.
 14. **Task captures:** a task runs its body once, so its row drops the body
