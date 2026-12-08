@@ -58,7 +58,7 @@
 
 ;; M5 owner epochs: every row has one extra last slot holding the epoch of the
 ;; world incarnation that owns it.
-;; MVCC forks (v2-fork-memory-design): an epoch names its world and an
+;; MVCC forks (the fork-memory design): an epoch names its world and an
 ;; ordinal that advances at each fork the world makes. The world that owns a
 ;; row (its epoch stamps it) changes it in place; before its first change after
 ;; a fork it saves the row's state as a version on the row, for the forks that

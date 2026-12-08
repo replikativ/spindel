@@ -207,7 +207,7 @@ the remaining obligations for formal acceptance.
     left; when nothing is, the effect fails at once with `err ::closed` (the
     take item is still committed, its wait edge consumed), instead of
     parking a run that nothing can wake;
-  - Z#58 (F2, Q12, S3, S7; lifecycle design v2): forks are owned through
+  - Z#58 (F2, Q12, S3, S7; second lifecycle design): forks are owned through
     markers in a per-world table (never inherited); owner close and
     `discard` release the child through its ingress, scheduled after the
     parent's gate is left; `fork`-effect markers are strong, root-owned

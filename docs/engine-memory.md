@@ -12,7 +12,7 @@ the world runtime in
 (implementation design). This file is non-normative. Where it and the spec
 disagree, the spec decides and the difference is a defect in one of them.
 
-This file replaces `engine-memory-v2.md`, an earlier design candidate that
+This file replaces an earlier design candidate that
 used the transition and law numbering of `engine-formalism.md` Part 4. Its
 material was audited against the code. Sections of the old file and what
 happened to them:
