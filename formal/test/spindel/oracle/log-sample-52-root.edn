@@ -2080,7 +2080,6 @@
     :acts {},
     :edges {},
     :cleanup {5 {:rows []}}}}
-  {:item [:resource-fire 32], :accepted false}
   {:item [:resource-ack 32],
    :accepted true,
    :proj

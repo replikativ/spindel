@@ -150,7 +150,7 @@
      2 {:parent nil, :kind :root, :open true}},
     :routers {},
     :pins {},
-    :next-id 25,
+    :next-id 24,
     :sources
     {3
      {:owner 2,
@@ -267,8 +267,7 @@
       :kind :wait,
       :at 0,
       :debtor 9}},
-    :cleanup {}},
-   :relative-ids [24]}
+    :cleanup {}}}
   {:item [:deliver 9 17],
    :accepted true,
    :proj
@@ -378,7 +377,7 @@
       :at 0,
       :debtor 3}},
     :cleanup {}},
-   :relative-ids [25],
+   :relative-ids [24 25],
    :probe [12 14 [1 9]]}
   {:item [:schedule 11],
    :accepted true,

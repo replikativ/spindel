@@ -645,11 +645,15 @@
 
 ;; 39: [:write 3 7] and [:post 4 8], admitted before the seal and processed after it, are refused in the item
 (deftest sample-39-seal
-  (let [{:keys [pr basis]} (c2-fork "39-parent" nil)
+  (let [{:keys [pl pr basis]} (c2-fork "39-parent" nil)
         cl (log "39-child")
-        cr (o/replay cl :family? true :init basis :sealed-from 1 :worlds? true)]
-    (is (= [3 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
-    (is (= [[:write 3 7] [:post 4 8]] (map :item (filter #(false? (:accepted %)) cl))))
+        cr (o/replay cl :family? true :init basis :sealed-from 1 :worlds? true)
+        refused (map :item (filter #(false? (:accepted %)) cl))]
+    ;; the parent's handle drops (T19) follow its fork when the collector runs before the dump
+    (is (= [(count pl) 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent")
+    ;; the queued write and post are processed in their admission order, which the two host threads race for
+    (is (= #{[:write 3] [:post 4]} (set (map #(subvec % 0 2) refused))))
+    (is (= #{7 8} (set (map peek refused))) "each refused item takes the next id")
     (is (= [3 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child: both refused, as the model's seal")
     (is (= 2 (:n-divergences (o/replay cl :family? true :init basis))) "unsealed, the model would take both")))
 

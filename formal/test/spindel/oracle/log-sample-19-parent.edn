@@ -1091,7 +1091,7 @@
      2 {:parent nil, :kind :root, :open true}},
     :routers {},
     :pins {},
-    :next-id 25,
+    :next-id 26,
     :sources
     {3
      {:open true,
@@ -1190,7 +1190,8 @@
       :kind :wait,
       :at 0,
       :debtor 4}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [25]}
   {:item [:complete 10 1 12 0 :none],
    :accepted true,
    :proj
@@ -1278,8 +1279,7 @@
       :kind :wait,
       :at 0,
       :debtor 4}},
-    :cleanup {}},
-   :relative-ids [25]}
+    :cleanup {}}}
   {:item [:link-realize 3 1 10 26],
    :accepted true,
    :proj

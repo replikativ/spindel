@@ -2751,7 +2751,7 @@
       :at 2,
       :debtor 18}},
     :cleanup {}}}
-  {:item [:handle-drop 18],
+  {:item [:handle-drop 4],
    :accepted true,
    :proj
    {:scopes {2 {:parent nil, :kind :root, :open true}},
@@ -2785,24 +2785,7 @@
     :armed-pubs #{},
     :close-failures [],
     :comps
-    {4
-     {:started true,
-      :epoch 1,
-      :done-epoch 1,
-      :idle true,
-      :run nil,
-      :pending 0,
-      :rank 0,
-      :basis [],
-      :adoption nil,
-      :inputs [4],
-      :result [:ok 9],
-      :handles 1,
-      :version 1,
-      :body 5,
-      :owner 2,
-      :validity [[3 0]]},
-     13
+    {13
      {:started true,
       :epoch 1,
       :done-epoch 1,
@@ -2831,7 +2814,7 @@
       :adoption nil,
       :inputs [],
       :result [:ok 16],
-      :handles 0,
+      :handles 1,
       :version 1,
       :body 14,
       :owner 13,
@@ -2902,24 +2885,7 @@
     :armed-pubs #{},
     :close-failures [],
     :comps
-    {4
-     {:started true,
-      :epoch 1,
-      :done-epoch 1,
-      :idle true,
-      :run nil,
-      :pending 0,
-      :rank 0,
-      :basis [],
-      :adoption nil,
-      :inputs [4],
-      :result [:ok 9],
-      :handles 1,
-      :version 1,
-      :body 5,
-      :owner 2,
-      :validity [[3 0]]},
-     13
+    {13
      {:started true,
       :epoch 1,
       :done-epoch 1,
@@ -2948,7 +2914,7 @@
       :adoption nil,
       :inputs [],
       :result [:ok 16],
-      :handles 0,
+      :handles 1,
       :version 1,
       :body 14,
       :owner 13,
@@ -2992,7 +2958,7 @@
       :at 2,
       :debtor 18}},
     :cleanup {}}}
-  {:item [:handle-drop 4],
+  {:item [:handle-drop 18],
    :accepted true,
    :proj
    {:scopes {2 {:parent nil, :kind :root, :open true}},

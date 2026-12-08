@@ -1689,12 +1689,12 @@
     :acts {},
     :edges {},
     :cleanup {16 {:rows []}}}}
-  {:item [:resource-ack 21],
+  {:item [:owned-done 7 11],
    :accepted true,
    :proj
    {:scopes
-    {2 {:parent nil, :kind :root, :open true},
-     7 {:parent 2, :kind :run, :open false}},
+    {17 {:parent 2, :kind :run, :open true},
+     2 {:parent nil, :kind :root, :open true}},
     :routers {},
     :pins {},
     :next-id 28,
@@ -1724,7 +1724,7 @@
       :local false},
      15
      {:owner 2,
-      :run nil,
+      :run 16,
       :inputs [],
       :result [:err 1],
       :handles 1,
@@ -1743,12 +1743,25 @@
     :unborn false,
     :forks {},
     :owed [],
-    :res {},
-    :runs {},
+    :res {21 {:owner 16, :kind :savepoint, :at 0, :phase :cancelling}},
+    :runs
+    {16
+     {:cleanup-wait nil,
+      :effect-index 1,
+      :epoch 0,
+      :stamp 16,
+      :mode :unwinding,
+      :scope 17,
+      :act :done,
+      :finalizers [],
+      :slice false,
+      :resources [21],
+      :of 15,
+      :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
-  {:item [:owned-done 7 11],
+    :cleanup {16 {:rows []}}}}
+  {:item [:resource-ack 21],
    :accepted true,
    :proj
    {:scopes {2 {:parent nil, :kind :root, :open true}},

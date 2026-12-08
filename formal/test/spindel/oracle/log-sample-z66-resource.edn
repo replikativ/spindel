@@ -455,4 +455,5 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}]}
+    :cleanup {}}}
+  {:item [:handle-drop 10], :accepted false}]}

@@ -128,7 +128,7 @@
      2 {:parent nil, :kind :root, :open false}},
     :routers {},
     :pins {},
-    :next-id 18,
+    :next-id 16,
     :sources {},
     :pending-activation nil,
     :tasks
@@ -163,8 +163,7 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {5 {:rows []}}},
-   :relative-ids [16 17]}
+    :cleanup {5 {:rows []}}}}
   {:item [:resource-fire 13], :accepted false}
   {:item [:resource-ack 13],
    :accepted true,
@@ -188,4 +187,4 @@
     :acts {},
     :edges {},
     :cleanup {}},
-   :relative-ids [18]}]}
+   :relative-ids [16 17 18]}]}

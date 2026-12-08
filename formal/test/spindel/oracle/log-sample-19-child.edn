@@ -1454,7 +1454,7 @@
      2 {:parent nil, :kind :root, :open true}},
     :routers {},
     :pins {},
-    :next-id 27,
+    :next-id 26,
     :sources
     {3
      {:open true,
@@ -1533,15 +1533,14 @@
       :kind :wait,
       :at 0,
       :debtor 4}},
-    :cleanup {}},
-   :relative-ids [26]}
+    :cleanup {}}}
   {:item [:complete 5 1 10 0 :none],
    :accepted true,
    :proj
    {:scopes {2 {:parent nil, :kind :root, :open true}},
     :routers {},
     :pins {},
-    :next-id 27,
+    :next-id 26,
     :sources
     {3
      {:open true,
@@ -1660,4 +1659,5 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}]}
+    :cleanup {}},
+   :relative-ids [26]}]}

@@ -6,7 +6,7 @@
    {:scopes {2 {:parent nil, :kind :root, :open false}},
     :routers {},
     :pins {},
-    :next-id 13,
+    :next-id 12,
     :sources {},
     :pending-activation nil,
     :tasks {},
@@ -22,4 +22,4 @@
     :acts {},
     :edges {},
     :cleanup {}},
-   :relative-ids [1 2 3 4 5 6 7 8 9 10 11 12]}]}
+   :relative-ids [1 2 3 4 5 6 7 8 9 10 11]}]}
