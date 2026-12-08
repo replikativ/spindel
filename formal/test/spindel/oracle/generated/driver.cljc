@@ -233,6 +233,12 @@
                              (zero? (:runs ev)) (zero? (:resources ev)) (zero? (:admitting ev)) (not queued)
                              (zero? changed-other)))))
 
+;; A task body also runs in a host fork taken after its spawn and before its first slice (the fork copies
+;; the unstarted task), so its `pub` can make one router per world. :router-task keeps them by creator world;
+;; a `sub` of world w takes w's own router, else its nearest ancestor's (the one w inherits).
+(defn- router-of [^objects w by-creator]
+  (some by-creator (cons (aget w row/ID) (map first (aget w row/W-LINEAGE)))))
+
 (defn- execute! [{:keys [worlds handles publications results boundaries trace pub-ops root-of]} w
                  {:keys [id world op args]}]
   (let [get-result #(get @results %)
@@ -486,7 +492,8 @@
                                        (handle b) (handle c)))
       :task (let [d (handle a)] (out (task (await d))))
       ;; §4.3 routers: a `Router` is no handle (it names its router in any world of the family): kept as a
-      ;; result. :pub's, or the box a body's `pub` (a task's, a computation's runs') fills
+      ;; result. :pub's, or the box a body's `pub` (a task's by creator world, `router-of`; a computation's
+      ;; runs') fills
       :stream (out (core/stream))
       :pub (put (ps/pub (core/position (handle a)) :t))
       :router-task (let [box (volatile! nil)
@@ -495,7 +502,9 @@
                      (put box)
                      (out (if c
                             (task-with {:fork-local? true} (do (vreset! box (ps/pub src :t)) (await d)))
-                            (task (do (vreset! box (ps/pub src :t)) (await d))))))
+                            (task (let [r (ps/pub src :t)]
+                                    (vswap! box assoc (.-creator ^#?(:clj org.replikativ.spindel.impl.engine.Router :cljs impl/Router) r) r)
+                                    (await d))))))
       :router-comp (let [seen (volatile! [])
                          sig (handle a)
                          src (core/position (handle b))
@@ -505,7 +514,9 @@
                                       p (ps/pub src :t)]
                                   (vswap! seen conj p)
                                   (await park)))))
-      :sub (let [r (get-result a)] (out (ps/sub (if (volatile? r) @r r) b)))
+      :sub (let [r (get-result a)
+                 r (if (volatile? r) @r r)]
+             (out (ps/sub (if (map? r) (router-of w r) r) b)))
       :comp-sub (out (ps/sub (nth @(get-result a) b) c))
       :append (let [[t x] b] (core/append! (handle a) {:t t :x x}))
       :close-stream (if (some? b)
