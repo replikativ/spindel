@@ -1,6 +1,7 @@
 ;; The original Z#81 programs from samples 63 and 64. B8 now refuses
 ;; their ordinary track/await on the first finalizer entry, so neither
 ;; outer computation subscribes or reruns after the signal write.
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-t11.clj
 (ns samples-t11
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

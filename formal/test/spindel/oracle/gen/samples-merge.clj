@@ -1,5 +1,5 @@
 ;; Merge log sample for the layer-2 oracle (sample 17): the parent's log and the child's own log.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-merge.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-merge.clj
 (require 'org.replikativ.spindel.tests.group-test 'clojure.pprint 'spindel.oracle.gen-support)
 (in-ns 'org.replikativ.spindel.tests.group-test)
 (alias 'gs 'spindel.oracle.gen-support)

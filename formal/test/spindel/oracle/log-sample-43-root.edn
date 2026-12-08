@@ -1017,7 +1017,8 @@
       :kind :wait,
       :at 1,
       :debtor 14}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [17]}
   {:item [:spawn-top 2 9 18 [10]],
    :accepted true,
    :proj
@@ -2050,7 +2051,8 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [28 29 30]}
   {:item [:write 3 12], :accepted false, :reason :released}
   {:item [:spawn-top 2 13 0 []], :accepted false}
   {:item [:create-comp-top 2 0 [] 14], :accepted false}

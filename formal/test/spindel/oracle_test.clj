@@ -423,6 +423,18 @@
       (is (= cn (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")
       (is (= #{25 26} #{cn (next-of (log "19-parent"))}) "the parent's next is the other id"))))
 
+;; F7: replay skips the family counter only through the ids the entry records as the relatives'
+;; (`:relative-ids`, verify/projecting-hook). One id more on the child's last projection (review of #467:
+;; 28 -> 29) is a local over-allocation no relative explains, and diverges.
+(deftest family-counter-skip-needs-relatives-evidence
+  (let [{:keys [cl pr at]} (c0-family "19-parent" "19-child")
+        replay-child #(o/replay % :family? true :init (o/derive-world (nth (:worlds pr) at) 0))
+        j (dec (count cl))
+        bad (update-in cl [j :proj :next-id] inc)]
+    (is (some :relative-ids (concat (log "19-parent") cl)) "the family records relatives' ids")
+    (is (zero? (:n-divergences (replay-child cl))))
+    (is (= [j] (map :commit (:divergences (replay-child bad)))) "the extra id diverges")))
+
 ;; sample 20: a push stream (its first tail = the stream's id + 1, no item of its own), appended to
 ;; before and after a host fork, then closed in both worlds (the tail realizes the end).
 (deftest sample-20-stream-across-fork
@@ -2036,18 +2048,23 @@
     (is (not (read? (str dir "new/log-sample-z77-unrelated-cleanup-child.edn"))) "elsewhere under the listed name: refused")
     (is (not (read? "log-sample-z77-unrelated-cleanup-child.edn")) "a bare name: refused")))
 
-;; sample 93 (T19, generator oracle/gen/samples-handle-drops.clj): four host handles dropped and collected; the
-;; generator waits (bounded) until each generation ended. Every drop replays (strictly) and leaves its row with no
-;; handle (or removed by Rule R); the kept signal's generation never ends. The drops' order is the collector's.
+;; sample 93 (T19, generator oracle/gen/samples-handle-drops.clj): four generations ended by `release!` (ordinary
+;; drops: projected commits, compared in strict replay) and one by collection (the metadata path's bare entry, no
+;; projection). The world's projection taken under its gate after the five drops (the -observations sidecar) is
+;; compared with the model's world at that point, so the collected drop's state is checked too.
 (deftest sample-93-handle-drops
   (let [l (log "93-w")
-        res (o/replay l :strict? true)
+        res (o/replay l :strict? true :worlds? true)
         drops (filter #(and (:accepted %) (= :handle-drop (first (:item %)))) l)
         ids (map (comp second :item) drops)
         kept (last (:item (first (filter #(= :create-source-top (first (:item %))) l))))
-        handles (fn [proj id] (some #(get-in proj [% id :handles]) [:sources :comps :tasks]))]
+        {:keys [at proj]} (first (o/read-log (str dir "log-sample-93-observations.edn")))]
     (is (= [(count l) 0 0] ((juxt :checked :n-divergences :resyncs) res)) "every commit, the drops included")
-    (is (= 4 (count ids) (count (set ids))) "one drop per generation")
+    (is (= 5 (count ids) (count (set ids))) "one drop per generation")
+    (is (= [4 1] (map count ((juxt filter remove) :proj drops))) "four ordinary drops with projections, one bare")
     (is (not-any? #{kept} ids) "the kept generation does not end")
-    (doseq [e drops]
-      (is (contains? #{nil 0} (handles (:proj e) (second (:item e)))) (str "93: no handle left after " (:item e))))))
+    (is (< (.indexOf ^java.util.List (vec l) (last drops)) at) "the state is taken after the five drops")
+    (is (= [] (o/diff proj (o/world->proj (nth (:worlds res) (dec at))))) "the state after the drops agrees")
+    (doseq [id ids]
+      (is (contains? #{nil 0} (some #(get-in proj [% id :handles]) [:sources :comps :tasks]))
+          (str "93: no handle left on " id " (or its row is gone, Rule R)")))))

@@ -28,9 +28,8 @@
 ;;     body; the task's captures differ, so the creation rejects its predecessor: `[:reject r t1]` moves t1 to the
 ;;     adoption basis before the spawn of t2, and the list's completion cancels t1.
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-keyed.clj
 ;; Generated logs are registered in oracle_test.clj (`keyed-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-keyed.clj
 (ns samples-keyed
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

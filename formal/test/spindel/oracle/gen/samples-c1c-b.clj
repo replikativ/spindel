@@ -6,7 +6,7 @@
 ;;   :normalize #{scope}   W-NORMALIZE, the owner scopes inherited and not yet drained
 ;; Worlds are read under their gate without a turn (a host item would be a fork's first turn),
 ;; so a fork's undrained W-NORMALIZE is visible.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1c-b.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-c1c-b.clj
 (ns samples-c1c-b
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

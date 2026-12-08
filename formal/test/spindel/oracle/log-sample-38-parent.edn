@@ -301,6 +301,7 @@
     :acts {},
     :edges {},
     :cleanup {}},
+   :relative-ids [13 14 15],
    :probe [2 3 [1 3]]}
   {:item [:schedule 5],
    :accepted true,
@@ -697,7 +698,8 @@
       :kind :wait,
       :at 0,
       :debtor 20}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [23 24 25]}
   {:item [:cancel 18],
    :accepted true,
    :proj
@@ -756,50 +758,51 @@
     :acts {},
     :edges {},
     :cleanup {18 {:rows []}}}}
-  {:item [:resource-ack 20],
+  {:item [:release-world],
    :accepted true,
    :proj
-   {:scopes {2 {:parent nil, :kind :root, :open true}},
+   {:scopes
+    {19 {:parent 2, :kind :run, :open true},
+     2 {:parent nil, :kind :root, :open false}},
     :routers {},
     :pins {},
     :next-id 26,
-    :sources
-    {3
-     {:owner 2,
-      :kind :deferred,
-      :state 10,
-      :version 1,
-      :open true,
-      :handles 1}},
+    :sources {},
     :pending-activation nil,
     :tasks
-    {4
+    {17
      {:owner 2,
-      :run nil,
-      :inputs [4 5 6 7],
-      :result [:ok 11],
-      :handles 1,
-      :local false},
-     17
-     {:owner 2,
-      :run nil,
+      :run 18,
       :inputs [],
       :result [:err 1],
-      :handles 1,
+      :handles 0,
       :local false}},
     :armed-pubs #{},
     :close-failures [],
     :comps {},
-    :released false,
+    :released true,
     :unborn false,
     :forks {},
     :owed [],
-    :res {},
-    :runs {},
+    :res {20 {:owner 18, :kind :savepoint, :at 0, :phase :cancelling}},
+    :runs
+    {18
+     {:cleanup-wait nil,
+      :effect-index 1,
+      :epoch 0,
+      :stamp 18,
+      :mode :unwinding,
+      :scope 19,
+      :act :done,
+      :finalizers [],
+      :slice false,
+      :resources [20],
+      :of 17,
+      :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
-  {:item [:release-world],
+    :cleanup {18 {:rows []}}}}
+  {:item [:resource-ack 20],
    :accepted true,
    :proj
    {:scopes {2 {:parent nil, :kind :root, :open false}},

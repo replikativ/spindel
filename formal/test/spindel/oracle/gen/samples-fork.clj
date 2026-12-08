@@ -1,5 +1,5 @@
 ;; Fork and savepoint log samples for the layer-2 oracle (samples 14-16): each world's own log.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-fork.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-fork.clj
 (require 'org.replikativ.spindel.tests.group-test 'clojure.pprint)
 (in-ns 'org.replikativ.spindel.tests.group-test)
 (require '[spindel.oracle.gen-support :as gs])

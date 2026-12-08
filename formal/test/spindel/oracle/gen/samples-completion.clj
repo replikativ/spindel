@@ -33,6 +33,7 @@
 ;;
 ;; Regenerate from the repository root with the :test classpath:
 ;;   (load-file "formal/test/spindel/oracle/gen/samples-completion.clj")
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-completion.clj
 (ns samples-completion
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

@@ -249,7 +249,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [10]}
   {:item [:resource-ack 7],
    :accepted true,
    :proj
@@ -710,7 +711,8 @@
       :kind :wait,
       :at 0,
       :debtor 15}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [18]}
   {:item [:schedule 20],
    :accepted true,
    :proj
@@ -1043,7 +1045,8 @@
       :kind :wait,
       :at 0,
       :debtor 22}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [25]}
   {:item [:cancel 20],
    :accepted true,
    :proj
@@ -1148,7 +1151,8 @@
       :kind :wait,
       :at 0,
       :debtor 15}},
-    :cleanup {20 {:rows []}}}}
+    :cleanup {20 {:rows []}}},
+   :relative-ids [27 28 29 30 31 32]}
   {:item [:resource-ack 22],
    :accepted true,
    :proj

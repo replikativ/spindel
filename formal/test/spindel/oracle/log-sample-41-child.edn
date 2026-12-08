@@ -50,7 +50,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [1 2 3 4]}
   {:item [:schedule 6],
    :accepted true,
    :proj

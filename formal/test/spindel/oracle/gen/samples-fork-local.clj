@@ -24,12 +24,10 @@
 ;; Sidecar (every sample, `log-sample-N-observations.edn`): as samples-refusals.clj, plus per task `:local`
 ;; (K-LOCAL, the fork-local mark).
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-fork-local.clj
 ;; First generated from e758834 (feat/v2-fork-local); regenerated against engine-v2 c6cf776d (2026-12-02, the
 ;; projections carry roots 5 and 6 and close failures).
 ;; Generated logs are registered in oracle_test.clj (`fork-local-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-fork-local.clj
 (ns samples-fork-local
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

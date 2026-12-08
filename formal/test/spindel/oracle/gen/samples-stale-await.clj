@@ -1,3 +1,4 @@
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-stale-await.clj
 (ns samples-stale-await
   (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]

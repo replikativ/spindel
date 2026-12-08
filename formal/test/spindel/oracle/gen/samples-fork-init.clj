@@ -19,8 +19,7 @@
 ;;     unborn: it never runs the sibling); an instance of it (`:instance`) is activated and runs
 ;;     the sibling's and the resumed run's copies.
 ;;
-;; From the worktree root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-fork-init.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-fork-init.clj
 (ns samples-fork-init
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task spin await track]]

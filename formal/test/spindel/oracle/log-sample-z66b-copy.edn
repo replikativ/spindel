@@ -48,7 +48,8 @@
        :failure 6}}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [1 2 3 4 5 6 7 8 9 10 11]}
   {:item [:finalizer-exit 9 1 2 14 :unwind 6 [14 []] false 5],
    :accepted true,
    :proj

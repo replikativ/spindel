@@ -29,8 +29,7 @@
 ;;   the one legal probe-time :unbound witness.
 ;;
 ;; Output: log-sample-commands.edn, {:spec {world {:log :kind :from :at :engine-id :proj-format}} :handle-events [...]}.
-;; From the worktree root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-commands.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-commands.clj
 (ns samples-commands
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

@@ -50,7 +50,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [1 2 3 4 5 6 7 8 9 10 11 12]}
   {:item [:arm 5 :external 8 13],
    :accepted true,
    :proj
@@ -162,4 +163,5 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {5 {:rows []}}}}]}
+    :cleanup {5 {:rows []}}},
+   :relative-ids [16]}]}

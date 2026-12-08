@@ -29,9 +29,8 @@
 ;;     parks on a late-acknowledging offload: observe, unobserve (run 1 in cleanup), observe, unobserve (run 2
 ;;     in cleanup too), its last handle goes; run 2's cleanup ends first, then run 1's. y stays until both retired.
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-adoption.clj
 ;; Generated logs are registered in oracle_test.clj (`adoption-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-adoption.clj
 (ns samples-adoption
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin task track await aseq take! offload]]

@@ -36,6 +36,7 @@
     :acts {},
     :edges {},
     :cleanup {}},
+   :relative-ids [1 2 3 4 5],
    :probe [4 4 [1 3]]}
   {:item [:write 4 6],
    :accepted true,

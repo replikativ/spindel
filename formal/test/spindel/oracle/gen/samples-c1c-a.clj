@@ -9,7 +9,7 @@
 ;;   :scopes {id {:open? :present? :complete?}}     every scope seen so far
 ;;   :pending-joins                                 live host joins: registered, not yet
 ;;                                                  delivered, not withdrawn
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1c-a.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-c1c-a.clj
 (ns samples-c1c-a
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await]]

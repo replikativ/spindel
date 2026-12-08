@@ -1,5 +1,5 @@
 ;; C0 async-sequence log samples for the oracle (samples 18-21): each world's own log.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-seq.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-seq.clj
 (ns samples-seq
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await aseq]]

@@ -1,7 +1,7 @@
 ;; Sample 7 (Z#48/Z#49), regenerated for C1 A5 (`[:finally-leave r]`, spindel PR #268): the scenario
 ;; of ../spindel-v2/.internal/oracle/samples.clj. Samples 4 and 5 have no generator (engine
 ;; a28563d, hand-driven); the oracle reads their clauses as ending within the exit's commit.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-legacy.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-legacy.clj
 (require 'org.replikativ.spindel.tests.group-test 'clojure.pprint 'spindel.oracle.gen-support)
 (in-ns 'org.replikativ.spindel.tests.group-test)
 (alias 'gs 'spindel.oracle.gen-support)

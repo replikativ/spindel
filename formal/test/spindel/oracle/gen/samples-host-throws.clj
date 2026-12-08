@@ -9,10 +9,8 @@
 ;; 62  w: two observers of a signal, the first throws on every delivery; three writes. Every write commits and the
 ;;     second observer sees every value; the writer never receives the observer's exception.
 ;;
-;; From the repository root, with the engine's `src` first on the classpath (one -Xmx1g JVM), e.g.
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["../spindel-v2-aseq/src" "../spindel-v2-aseq/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-host-throws.clj
 ;; Generated logs are registered in oracle_test.clj (`host-throw-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-host-throws.clj
 (ns samples-host-throws
   (:require [org.replikativ.spindel.impl.engine :as impl]
             [org.replikativ.spindel.core :as core :refer [task]]

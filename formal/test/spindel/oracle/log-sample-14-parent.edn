@@ -1401,7 +1401,8 @@
       :kind :wait,
       :at 0,
       :debtor 18}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [22]}
   {:item [:host-await 15 26],
    :accepted true,
    :proj
@@ -1563,7 +1564,8 @@
       :kind :wait,
       :at 0,
       :debtor 15}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [23 24 25]}
   {:item [:resource-fire 18 1 19],
    :accepted true,
    :proj

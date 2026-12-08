@@ -660,7 +660,8 @@
       :kind :wait,
       :at 0,
       :debtor 12}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [15 16 17]}
   {:item [:schedule 19],
    :accepted true,
    :proj
@@ -1062,7 +1063,8 @@
       :kind :wait,
       :at 0,
       :debtor 12}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [24]}
   {:item [:resource-ack 21],
    :accepted true,
    :proj

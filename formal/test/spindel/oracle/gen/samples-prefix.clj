@@ -1,4 +1,5 @@
 ;; Run from the repository root with src and test on the classpath.
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-prefix.clj
 (ns samples-prefix
   (:refer-clojure :exclude [await])
   (:require [clojure.pprint :as pp]

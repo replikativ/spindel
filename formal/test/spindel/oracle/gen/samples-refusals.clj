@@ -67,8 +67,8 @@
 ;;                C-EPOCH, C-DONE-EPOCH (nil = never completed), C-IDLE, and C-VALIDITY
 ;;                (nil, :invalid, or [[debtor-id version] ...] of an idle computation).
 ;;
-;; Re-recorded on engine-v2 1bc520a1 (projection format 2). From the worktree root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -M:bench -i formal/test/spindel/oracle/gen/samples-refusals.clj
+;; Re-recorded on engine-v2 1bc520a1 (projection format 2).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-refusals.clj
 (ns samples-refusals
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

@@ -472,14 +472,7 @@
        (catch #?(:clj Throwable :cljs :default) _ nil))
   nil)
 
-(defn- alloc-id!
-  "A fresh id from the family counter, shared by a world and its forks."
-  ^long [w]
-  #?(:clj (let [^java.util.concurrent.atomic.AtomicLong n (g w rw/W-NEXT)] (.getAndIncrement n))
-     :cljs (let [n (g w rw/W-NEXT) id (aget n 0)] (aset n 0 (inc id)) id)))
-
-(defn- alloc-ids!
-  "Reserve an item's contiguous ids. Returns the first id."
+(defn- take-ids!
   ^long [w ^long n]
   #?(:clj (let [^java.util.concurrent.atomic.AtomicLong counter (g w rw/W-NEXT)]
             (.getAndAdd counter n))
@@ -487,9 +480,65 @@
              (aset counter 0 (+ id n))
              id)))
 
+(defn- alloc-trace
+  "Verify mode: the family's allocation trace (an atom of {first-id [n world-id]}, `:allocs`; ids, so
+   the trace keeps no world alive), nil otherwise."
+  [w]
+  (when (some? (g w rw/W-LOG)) (:allocs (g w rw/W-FAMILY))))
+
+(defn- alloc-ids!
+  "Reserve an item's contiguous ids from the family counter, shared by a world
+   and its forks. Returns the first id. Verify mode also records which world
+   took them (`alloc-trace`), atomically with the counter: its id, or the
+   first id taken when it has none yet (a world taking its own id)."
+  ^long [w ^long n]
+  (if-let [t (alloc-trace w)]
+    (locking t
+      (let [id (take-ids! w n)]
+        (swap! t assoc id [n (or (g w rw/ID) id)])
+        id))
+    (take-ids! w n)))
+
+(defn- alloc-world-id!
+  "A fresh id for a new world (a fork, an instance) from the family counter.
+   Verify mode attributes it to no world's own rows (`:world`, `alloc-trace`):
+   `w` takes it outside its own items (a savepoint's basis, an instance), a
+   fork whose `init-state` throws leaves it unused (§8.1 F7), and the world it
+   names starts after it."
+  ^long [w]
+  (if-let [t (alloc-trace w)]
+    (locking t
+      (let [id (take-ids! w 1)]
+        (swap! t assoc id [1 :world])
+        id))
+    (take-ids! w 1)))
+
+(defn- alloc-id!
+  "A fresh id from the family counter, shared by a world and its forks."
+  ^long [w]
+  (alloc-ids! w 1))
+
 (defn- peek-id ^long [w]
   #?(:clj (let [^java.util.concurrent.atomic.AtomicLong n (g w rw/W-NEXT)] (.get n))
      :cljs (aget (g w rw/W-NEXT) 0)))
+
+(defn ^:no-doc relative-allocations
+  "Verify mode: the ids from `lo` up to the family counter that are not `w`'s
+   own (`alloc-trace`): the family's other worlds' and those naming a world
+   (`alloc-world-id!`), ascending; nil outside verify mode. The counter is
+   read under the trace's lock, so every id below it is recorded."
+  [w lo]
+  (when-let [t (alloc-trace w)]
+    (locking t
+      (let [hi (peek-id w)
+            m @t
+            start (or (some-> (first (rsubseq m <= lo)) key) lo)]
+        (vec (for [[id [n o]] (subseq m >= start)
+                   :while (< id hi)
+                   :when (not= o (g w rw/ID))
+                   v (range id (+ id n))
+                   :when (and (>= v lo) (< v hi))]
+               v))))))
 
 (defn- register! [w row]
   (when-let [reg (g w rw/W-REG)]
@@ -627,7 +676,9 @@
                                        ;; thread must not shift the journal's identity numbers
                                        :handle-ids [(hs/weak-id-map)
                                                     #?(:clj (java.util.concurrent.atomic.AtomicLong. 0) :cljs (volatile! 0))]
-                                       :stamps #?(:clj (java.util.concurrent.atomic.AtomicLong. 0) :cljs (volatile! 0)))))
+                                       :stamps #?(:clj (java.util.concurrent.atomic.AtomicLong. 0) :cljs (volatile! 0))
+                                       ;; F7 evidence: which world took each id of the shared counter
+                                       :allocs (clojure.core/atom (sorted-map)))))
     (s! w rw/W-ANCHOR (object-array [w (g w rw/W-FAMILY)]))
     (s! w rw/W-WATCHES (lt/index))
     (s! w rw/W-SWEEP-GEN 0)
@@ -10716,7 +10767,7 @@
   ([w init] (fork-world* w init nil))
   ([w init reserved-id]
    (let [c (copy-live-world w)
-         id (or reserved-id (alloc-id! w))
+         id (or reserved-id (alloc-world-id! w))
          st (when init (init id))
          armed (g w rw/W-ARMED)
          o (rw/epoch-ordinal (g w rw/W-EPOCH))
@@ -10827,7 +10878,7 @@
    initial world state), not yet published to its family (`publish-world!`)."
   [b act owner state reserved-id]
   (let [c (copy-live-world b)
-        id (or reserved-id (alloc-id! b))]
+        id (or reserved-id (alloc-world-id! b))]
     (share-token! b)
     (s! c rw/ID id)
     ;; verify mode: the instance reads through the basis's lineage, so its

@@ -1,6 +1,6 @@
 ;; Oracle samples 4 and 5, reconstructed from their logs (engine a28563d had no generator in
 ;; the repository). Same scenario and item sequence; regenerated for [:finally-leave r].
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-legacy-4-5.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-legacy-4-5.clj
 (ns samples-legacy-4-5
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await spin track take!]]

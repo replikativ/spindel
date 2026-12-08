@@ -3068,7 +3068,8 @@
       :kind :dep,
       :at 4,
       :debtor 11}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [23]}
   {:item [:write 3 25],
    :accepted true,
    :proj
@@ -3216,6 +3217,7 @@
       :at 4,
       :debtor 11}},
     :cleanup {}},
+   :relative-ids [24 25 26 27 28 29 30 31],
    :probe [2 12 [1 3]]}
   {:item [:dispatch 4 32],
    :accepted true,

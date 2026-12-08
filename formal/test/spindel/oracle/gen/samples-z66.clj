@@ -1,3 +1,4 @@
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-z66.clj
 (ns samples-z66
   (:require [clojure.pprint :as pp]
             [org.replikativ.spindel.impl.engine :as impl]

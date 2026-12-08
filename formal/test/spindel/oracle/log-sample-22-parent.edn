@@ -1603,7 +1603,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {4 {:rows []}}}}
+    :cleanup {4 {:rows []}}},
+   :relative-ids [27 28 29]}
   {:item [:finalize 4],
    :accepted true,
    :proj

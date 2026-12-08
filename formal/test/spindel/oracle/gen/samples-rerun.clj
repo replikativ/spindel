@@ -1,4 +1,5 @@
 ;; Run from the engine root with src and test on the classpath.
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-rerun.clj
 (ns samples-rerun
   (:require [clojure.pprint :as pp]
             [org.replikativ.spindel.impl.engine :as impl]

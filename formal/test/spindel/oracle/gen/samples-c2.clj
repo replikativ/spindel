@@ -8,7 +8,7 @@
 ;; 42  transfer: m (owned by k1's root scope) moves to k2; k1 completes without m; closing k2
 ;;     releases m. No world item; the sidecar has per world :owner (the id of the world whose
 ;;     obligation it is), :kids (pending obligations) and :holder-live (its owner's holder).
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c2.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-c2.clj
 (ns samples-c2
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.impl.engine :as impl]

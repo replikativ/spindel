@@ -8,10 +8,8 @@
 ;;     row goes in the same commit. K's owner stays C's id in the engine (§3.3 step 2 says owner := ⊥; the engine
 ;;     fix is in spindel#405), pinned in oracle_test `cleanup-rows-sample-92`.
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-cleanup-rows.clj
 ;; Log: log-sample-92-w.edn.
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-cleanup-rows.clj
 (ns samples-cleanup-rows
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task spin await]]

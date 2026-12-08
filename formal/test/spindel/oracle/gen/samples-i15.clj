@@ -1,4 +1,4 @@
-;; From the repo root: clojure -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-i15.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-i15.clj
 (ns samples-i15
   (:refer-clojure :exclude [await])
   (:require [clojure.string :as str]

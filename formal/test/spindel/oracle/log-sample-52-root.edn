@@ -708,7 +708,8 @@
       :kind :wait,
       :at 2,
       :debtor 13}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [16]}
   {:item [:resource-fire 13 1 0],
    :accepted true,
    :proj
@@ -2079,6 +2080,7 @@
     :acts {},
     :edges {},
     :cleanup {5 {:rows []}}}}
+  {:item [:resource-fire 32], :accepted false}
   {:item [:resource-ack 32],
    :accepted true,
    :proj

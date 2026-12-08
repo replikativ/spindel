@@ -230,7 +230,8 @@
       :kind :wait,
       :at 0,
       :debtor 6}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [9 10]}
   {:item [:schedule 12],
    :accepted true,
    :proj

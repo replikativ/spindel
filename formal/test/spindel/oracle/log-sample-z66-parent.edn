@@ -21,7 +21,8 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [3]}
   {:item [:spawn-top 2 3 4 [4]],
    :accepted true,
    :proj
@@ -335,7 +336,8 @@
        :failure 7}}},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [7]}
   {:item [:cleanup-complete 1 5 1 0 :value 10 8 4],
    :accepted true,
    :proj
@@ -511,4 +513,5 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}]}
+    :cleanup {}},
+   :relative-ids [9]}]}

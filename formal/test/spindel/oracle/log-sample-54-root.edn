@@ -317,7 +317,8 @@
       :kind :wait,
       :at 0,
       :debtor 3}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [9]}
   {:item [:deliver 3 7],
    :accepted true,
    :proj

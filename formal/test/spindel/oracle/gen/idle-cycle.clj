@@ -1,5 +1,4 @@
-;; From the repository root:
-;; clojure -Sdeps '{:paths ["src" "test"]}' -M formal/test/spindel/oracle/gen/idle-cycle.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/idle-cycle.clj
 (ns idle-cycle
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as s :refer [spin await track]]

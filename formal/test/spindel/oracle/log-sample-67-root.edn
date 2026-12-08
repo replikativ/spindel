@@ -468,7 +468,8 @@
       :kind :wait,
       :at 0,
       :debtor 4}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [14]}
   {:item [:spawn-top 2 13 18 [7]],
    :accepted true,
    :proj
@@ -970,7 +971,8 @@
       :kind :wait,
       :at 0,
       :debtor 21}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [24]}
   {:item [:write 3 15],
    :accepted true,
    :proj
@@ -1329,6 +1331,7 @@
       :at 0,
       :debtor 21}},
     :cleanup {}},
+   :relative-ids [25 26],
    :probe [3 12 [1 4]]}
   {:item [:schedule 6],
    :accepted true,

@@ -913,7 +913,8 @@
       :kind :wait,
       :at 0,
       :debtor 9}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [15]}
   {:item [:fork-host 17],
    :accepted true,
    :proj
@@ -1032,7 +1033,8 @@
       :kind :wait,
       :at 0,
       :debtor 9}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [17]}
   {:item [:spawn-top 2 15 20 []],
    :accepted true,
    :proj
@@ -1172,7 +1174,8 @@
       :kind :wait,
       :at 0,
       :debtor 9}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [18 19]}
   {:item [:fork-host 23],
    :accepted true,
    :proj
@@ -1312,7 +1315,8 @@
       :kind :wait,
       :at 0,
       :debtor 9}},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [23]}
   {:item [:schedule 21],
    :accepted true,
    :proj
@@ -1688,6 +1692,7 @@
       :at 0,
       :debtor 3}},
     :cleanup {}},
+   :relative-ids [24 25 26],
    :probe [4 16 [1 9]]}
   {:item [:schedule 11],
    :accepted true,

@@ -15,11 +15,9 @@
 ;; 88-90 run the reduced programs of the generated oracle's fixtures (seeds 20261206/20261205/20261207, program 0)
 ;; through the driver (since spindel#405 it disposes of no publication before the final release), against engine-v2
 ;; e98a3a1d. 91 is hand-written.
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test" "formal/test"]}' -M \
-;;     -i formal/test/spindel/oracle/gen/samples-savepoint-roots.clj
 ;; Logs: log-sample-N-<world>.edn, and log-sample-N-family.edn ({world {:kind :from :at}}); registered in
 ;; oracle_test.clj (`savepoint-root-specs`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-savepoint-roots.clj
 (ns samples-savepoint-roots
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task task-with spin await]]

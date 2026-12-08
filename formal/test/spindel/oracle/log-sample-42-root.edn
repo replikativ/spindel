@@ -21,7 +21,8 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [3]}
   {:item [:fork-host 4],
    :accepted true,
    :proj
@@ -43,7 +44,8 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}
+    :cleanup {}},
+   :relative-ids [4]}
   {:item [:fork-host 5],
    :accepted true,
    :proj
@@ -65,4 +67,5 @@
     :runs {},
     :acts {},
     :edges {},
-    :cleanup {}}}]}
+    :cleanup {}},
+   :relative-ids [5]}]}

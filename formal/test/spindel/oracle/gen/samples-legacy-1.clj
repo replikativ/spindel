@@ -1,7 +1,7 @@
 ;; Oracle sample 1, reconstructed from its legacy log (no generator in the repository): a
 ;; computation tracks a signal, is observed, the signal is written, the observer is withdrawn.
 ;; Samples 2 and 3 were sample 4's scenario; sample 4 is their regeneration.
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-legacy-1.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-legacy-1.clj
 (ns samples-legacy-1
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin track]]

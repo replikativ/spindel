@@ -1894,8 +1894,9 @@ pending. Request return does not certify terminal close.
 **Completion.** The world is *complete* once it is released, none of its runs is unretired
 (`runs`: +1 at run creation, −1 at T13, every task and computation run, cleanup included) and
 every child world it owns is complete or was collected (`kids`: one exactly-once token per
-accepted child, +1 at ownership, −1 when the child completes or is collected; never
-inherited). After the wind-down only cleanup remains, so a released world completes once its
+accepted child, +1 at ownership (a host fork's at its creation, before the fork commits and,
+for a designated owner, before its holder is dispatched, §8.1 F2 and F7), −1 when the child
+completes or is collected; never inherited). After the wind-down only cleanup remains, so a released world completes once its
 finalizers, resources and owned children are done.
 
 Completion runs the host terminal subscriptions (`on-complete`, admitted after release and
@@ -2332,13 +2333,11 @@ not.
   then processes `[:owned-done scope child]`, including after release, drops
   the count, and rechecks scope removal and world completion. Host forks
   and instances contribute to their owner's world-level child obligations
-  without a scope count. A host fork's owner (the designated owner, else `W`)
-  reserves that obligation when the fork is created, before the child's
-  holder is published through the owner's ingress: `kids` counts the child
-  from its creation, also while the owner's gate is busy, and the
-  reservation survives a T21 of the owner between the two steps (an owner
-  already closing takes none, and the child is closed). An instance's
-  obligation starts at its activation. A fork or publication basis copies the scopes
+  without a scope count. A host fork's obligation starts when the fork is
+  created, before its `[:fork-host W′]` commit (F7: under `W`'s gate for its
+  default owner; for a designated owner, before its holder is dispatched
+  through that owner's ingress). An instance's obligation starts at its
+  activation. A fork or publication basis copies the scopes
   awaiting normalization together with the parent's counted scopes. Its
   derived world drains them with `[:normalize]` on its first turn (at
   activation for an instance). Pending counts or normalization keep the
@@ -2384,7 +2383,8 @@ not.
     allocates nothing and logs nothing.
   - **The outcome is fixed at acceptance.** The order is: the private child
     (initial state and merge fields set), its marker owned by `W`'s root
-    scope (F2), then acceptance (Rule R, the logged `[:fork-host W′]`). The
+    scope (F2: `W`'s `kids` count and the holder are both installed under
+    `W`'s gate), then acceptance (Rule R, the logged `[:fork-host W′]`). The
     commit observer is isolated (§11.4): its throw is reported and skips
     neither publication, nor the handoff, nor the return of `W′`.
   - **Publication after the commit.** After the fork commits, `W′` gets
@@ -2415,8 +2415,17 @@ not.
     on it as on any world: an operation of its own (e.g. `await-complete`
     on the unpublished `W′` of a failed publication) can enter it earlier,
     and runs its queued items then.
-  - **Scope.** A host fork with another owner (F2) takes no `init-state` and
-    is published at construction. An instance (S3) is published with all
+  - **Scope.** A host fork with a designated owner `O` other than `W` (F2)
+    takes no `init-state` and is published at construction. Its obligation
+    is ordered without waiting for `O`'s gate (E3). Under `O`'s close
+    monitor the fork checks `O` for a close request or a shut state: an
+    `O` already closing takes no reservation and the child is closed (its
+    release requested). Otherwise `O`'s `kids` counts the child at once,
+    also while `O`'s gate is busy, and the child is published. The holder is
+    then dispatched through `O`'s ingress, after `W`'s gate: a released `O`
+    closes the child then, an open one holds it by its root scope. The
+    reservation survives a T21 of `O` between the reservation and the
+    holder's dispatch. Then `[:fork-host W′]` commits in `W`. An instance (S3) is published with all
     its birth fields set. A savepoint basis is published unborn (S1).
   - **The `fork` effect** follows the same order: `W′` is built privately,
     its marker is counted on the run's current scope (F2, C1c), then

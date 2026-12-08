@@ -236,7 +236,8 @@
       :finalizer nil}},
     :acts {},
     :edges {},
-    :cleanup {4 {:rows []}}}}
+    :cleanup {4 {:rows []}}},
+   :relative-ids [9]}
   {:item [:resource-ack 6],
    :accepted true,
    :proj

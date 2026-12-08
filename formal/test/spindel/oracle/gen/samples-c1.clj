@@ -7,7 +7,7 @@
 ;; obligations, nil before the first) :token (its own kid cell: :none = not yet
 ;; accepted, :installed = accepted by its owner, :done = completed or collected and
 ;; acknowledged; nil for a world nobody can own, such as a fresh root).
-;; From the repository root: clojure -M:bench -i formal/test/spindel/oracle/gen/samples-c1.clj
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-c1.clj
 (ns samples-c1
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [task await spin track]]
@@ -88,17 +88,20 @@
 ;; 23a: a host fork whose owner's gate is busy at fork time; the child is released and
 ;; completes before its owner accepts it, then the owner is released and completes.
 (let [acc (atom []) sc (atom []) src (vworld acc) _ (core/with-world src (core/signal 0))
-      owner (core/fork! src) hold (promise) holding (promise)]
-  (future (core/host-call! owner (fn [] (deliver holding true) (deref hold 5000 nil) nil)))
-  (deref holding 2000 nil)
+      owner (core/fork! src) hold (promise) holding (promise) left (promise)]
+  ;; the holder occupies the owner's gate from `holding` until `hold`, and marks `left` when it lets go
+  (future (core/host-call! owner (fn [] (deliver holding true) (deref hold 30000 nil) (deliver left true) nil)))
+  (gs/expect! (true? (deref holding 2000 nil)) "23a: the holder occupies the owner's gate before the fork")
   (let [child (core/fork! src {:owner owner})
         ws {:src src :owner owner :child child}]
     (checkpoint! sc ws :forked-owner-busy)
-    (gs/expect! (not (realized? hold)) "23a: the owner's gate is busy at the fork")
+    (gs/expect! (not (realized? left)) "23a: the owner's gate is busy at the fork")
     (core/release-world! child)
     (gs/expect! (true? (core/await-complete child 2000 :timeout)) "23a: the child completes while its owner is busy")
     (checkpoint! sc ws :child-complete)
+    (gs/expect! (not (realized? left)) "23a: the owner's gate is still busy at the child's completion")
     (deliver hold true)
+    (gs/expect! (true? (deref left 2000 nil)) "23a: the holder lets go")
     (checkpoint! sc ws :owner-free)
     (core/release-world! owner)
     (core/await-complete owner 2000 :timeout)

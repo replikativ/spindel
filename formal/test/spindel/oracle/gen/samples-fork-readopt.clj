@@ -6,9 +6,8 @@
 ;;     logged for it. The child then writes a value at which the computation no longer creates `a`: Rule R demotes
 ;;     it to idle and keeps it until the child's T21 (`[:release-world]`), which ends the cut. The root keeps its own `a`.
 ;;
-;; From the repository root (one -Xmx1g JVM):
-;;   clojure -J-Xmx1g -Sdeps '{:paths ["src" "test"]}' -M -i formal/test/spindel/oracle/gen/samples-fork-readopt.clj
 ;; Generated logs are registered in oracle_test.clj (`sample-80-fork-readoption`).
+;; Recorded from the repository root: clojure -M:oracle-gen formal/test/spindel/oracle/gen/samples-fork-readopt.clj
 (ns samples-fork-readopt
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as core :refer [spin track await]]
