@@ -416,7 +416,12 @@
     (is (= [18 0 0] ((juxt :checked :n-divergences :resyncs) pr)) "the parent, across the fork")
     (is (= [[:complete 10 2 8 0 :none] [:link-demand 3 18]] (map :item (subvec cl 4 6))) "::forked, then a restart")
     (is (= [16 0 0] ((juxt :checked :n-divergences :resyncs) cr)) "the child, from the parent's world at the fork")
-    (is (= 25 (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")))
+    ;; the two worlds take the family's next two ids in either order: the child's next is the one its own
+    ;; link-realize item names, not the parent's
+    (let [next-of (fn [l] (some #(when (= [:link-realize 3] (take 2 (:item %))) (peek (:item %))) l))
+          cn (next-of cl)]
+      (is (= cn (:next (src (peek (:worlds cr)) 3))) "the child realizes its own next link")
+      (is (= #{25 26} #{cn (next-of (log "19-parent"))}) "the parent's next is the other id"))))
 
 ;; sample 20: a push stream (its first tail = the stream's id + 1, no item of its own), appended to
 ;; before and after a host fork, then closed in both worlds (the tail realizes the end).
