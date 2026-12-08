@@ -41,7 +41,7 @@ Start a REPL with `clojure -M` in a checkout and evaluate the examples in order.
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork! in-world
                      task await sleep race timeout value
-                     signal write! spin track
+                     signal write! spin track observe!
                      stream position append! close!]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -65,15 +65,30 @@ Tasks wait without blocking a thread, and their children are cancelled with them
 
 ## Spins
 
-A spin is a cached computation, Spindel's core abstraction and the reason for its name. It re-runs only when a signal it tracked has changed.
+A spin is a cached computation, Spindel's core abstraction and the reason for its name. It re-runs only when a signal it tracked has changed. Follow it with `observe!`, which calls you back with each new result, like an effect in Solid or a watch in Reagent:
 
 ```clojure
-(let [counter (signal 3)
-      doubled (spin (* 2 (iv/get-new (track counter))))]
-  [(value doubled)
-   (do (write! counter 4) (value doubled))])
-;; => [6 8]
+(def counter (signal 3))
+(def doubled (spin (* 2 (iv/get-new (track counter)))))
+
+(def seen (atom []))
+(def stop (observe! doubled (fn [v _] (swap! seen conj v))))
+(write! counter 4)
+(write! counter 5)
+@seen
+;; => [6 8 10]
 ```
+
+A spin nobody observes is lazy: a write only marks it stale, and it computes again when you next read it with `value`:
+
+```clojure
+(stop)
+(write! counter 6)
+(value doubled)
+;; => 12
+```
+
+A re-run does not start the body from the top. It resumes the body where it read the changed signal, so the work before that `track` is done once.
 
 `track` returns an interval: the old value, the new value and, when known, the edits between them. `iv/get-new` reads the new value. [Incremental collections](docs/incremental.md) such as `imap`, `ifilter` and `ireduce` use the edits to update their result instead of recomputing it, and the [browser examples](examples/README.md) render those edits as DOM updates.
 
@@ -184,6 +199,8 @@ Add the latest version from [Clojars](https://clojars.org/org.replikativ/spindel
 
 - The [browser examples](examples/README.md) use keyed reactive lists to keep existing DOM nodes as a document or a visible window changes.
 - [Foerster](https://github.com/replikativ/foerster) branches an inference particle at a choice and resumes each copy with its own value. Try the [savepoint walkthrough](docs/savepoints.md).
+- **[SaltRim](https://saltrim.michelada.uno)** ([source](https://github.com/michelada-uno/saltrim)), a collaborative spreadsheet: formulas recompute reactively through Spindel's dependency graph, and a sheet can be branched and merged like a git repository. Built on Spindel 0.1.
+- **[CIID, the Cuba–Ireland Immigration Database](https://gisellegonzalezgarcia.github.io/ciid/)**, an interactive web application over immigration records, with Datahike running in the browser. Built on Spindel 0.1.
 - [Dvergr](https://github.com/replikativ/dvergr) runs agent work in rooms and uses speculative workspaces for evaluation. The [historical workspace guide](docs/historical-workspaces.md) explains how a registered store follows a fork, and how its owner observes settlement.
 
 ## Documentation
@@ -193,7 +210,7 @@ Add the latest version from [Clojars](https://clojars.org/org.replikativ/spindel
 - **Trace the implementation:** the [engine overview](docs/engine.md).
 - **Run tests and a REPL:** [Contributing](CLAUDE.md).
 
-Using the earlier context-based API? The [previous runtime guides](https://github.com/replikativ/spindel/blob/2339ef307eb0a7ebd833fa52870c9cd105369644/docs/README.md#previous-runtime-guides) are available at a fixed revision.
+Porting from 0.1? The [porting guide](docs/porting-from-0.1.md) walks through the changes with examples. The [previous runtime guides](https://github.com/replikativ/spindel/blob/2339ef307eb0a7ebd833fa52870c9cd105369644/docs/README.md#previous-runtime-guides) are available at a fixed revision.
 
 ## License
 
