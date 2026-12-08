@@ -312,6 +312,39 @@
 ;; A fork's link to its owner (C1 R2), one atomic reference: nil, then the
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.
+(defn ^:no-doc aref
+  "An atomic reference, initially nil or `x`."
+  ([] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
+  ([x] #?(:clj (java.util.concurrent.atomic.AtomicReference. x) :cljs (array x))))
+(defn ^:no-doc aref-get [r]
+  #?(:clj (.get ^java.util.concurrent.atomic.AtomicReference r) :cljs (aget r 0)))
+(defn ^:no-doc aref-cas!
+  "Sets `r` from `old` (identity) to `new`; false when it held another value."
+  [r old new]
+  #?(:clj (.compareAndSet ^java.util.concurrent.atomic.AtomicReference r old new)
+     :cljs (if (identical? (aget r 0) old) (do (aset r 0 new) true) false)))
+;; Release/acquire on a slot of a row (an object array). Clojure cannot call
+;; a VarHandle's signature-polymorphic access modes, so these are the fence
+;; forms: a release fence before a plain store is setRelease, a plain load
+;; before an acquire fence is getAcquire (JDK 9 memory order modes). JS has
+;; one thread: plain.
+(defn ^:no-doc set-release!
+  "Stores `v` at `i` of `a` with release semantics: a thread whose
+   `get-acquire` of that slot reads `v` sees every write made before this."
+  [^objects a i v]
+  #?(:clj (do (java.lang.invoke.VarHandle/releaseFence) (aset a (int i) v))
+     :cljs (aset a i v)))
+(defn ^:no-doc get-acquire
+  "Reads slot `i` of `a` with acquire semantics (`set-release!`)."
+  [^objects a i]
+  #?(:clj (let [v (aget a (int i))] (java.lang.invoke.VarHandle/acquireFence) v)
+     :cljs (aget a i)))
+(defn ^:no-doc sync-gate!
+  "A volatile read of gate `lk`'s state, for its ordering only: plain writes
+   a holder made before its last release are visible after it."
+  [lk]
+  #?(:clj (.isLocked ^java.util.concurrent.locks.ReentrantLock lk) :cljs nil)
+  nil)
 (defn ^:no-doc kid-cell [] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
 (defn ^:no-doc kid-accept!
   "Installs token `t`; false when the world was already done."
@@ -458,6 +491,22 @@
    started and no queued copy of `f` runs, the failure is thrown."
   [ex f]
   (execute-surely-or! ex nil f))
+
+(defn ^:no-doc off-collector!
+  "H2: runs `f`, a collection action's work beyond pure metadata, off the
+   collector: JVM on spindel's own executor (`executor`, never an
+   application's), JS as a macrotask. The collector only submits: it takes
+   no monitor, retries no CAS and never calls an application executor, so
+   one world's work cannot stall the JVM's collection actions."
+  [f]
+  ;; as a collector: the engine's own refusals have no caller to receive
+  ;; them (a late T19 meets a released world or a frozen basis)
+  (let [g (fn [] (try (f)
+                      (catch #?(:clj Throwable :cljs :default) e
+                        (when-not (or (condition? e :released) (condition? e :frozen))
+                          (throw e)))))]
+    #?(:clj (execute-surely! (executor) g)
+       :cljs (macrotask! g))))
 
 ;; A turn's time slice (H2): a cheap monotonic clock, in ticks
 

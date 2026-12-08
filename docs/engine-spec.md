@@ -1506,6 +1506,40 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       caller's items in their budget. No transition changes: an opted-in
       operation can only choose another legal commit order (the drainer's
       instead of the caller's).
+  - **Collection actions never drain a world.** A host collection callback
+    (a JVM Cleaner action, a JS FinalizationRegistry callback) never runs a
+    world turn, user code or an application executor. It may perform
+    bounded internal metadata mutation (the exception below); any other work
+    it requests as an ingress action, and the item keeps its own admission
+    rules: T19 is a host item, refused after release; S7's item is reserved
+    and submits and journals nothing once T21 was published; an owner's
+    acknowledgement of a collected child is internal, admitted after
+    release. JVM: the callback only submits that work to the engine's own
+    executor (never an application's), before any generation claim,
+    acknowledgement or admission; that worker enqueues by the ordinary
+    reservation and queue protocol. JS: the callback enqueues and hands the
+    world off as a macrotask. Work on user values (the savepoint layer's
+    fork-count eviction, keyed by a user's address, whose equality a
+    dissociation may call) also runs off the collector.
+    - **Metadata exception.** These internal metadata updates and walks
+      stay on the collector:
+      - a collected watch owner or capsule updates the lifetime index under
+        the lifetime monitor (it forgets the owner's memberships, or removes
+        the capsule's entry);
+      - a world's collection action clears its capsule index (a walk of the
+        index and of each capsule's owners, under the lifetime monitor),
+        then may wait for the family ownership monitor that a close holds
+        briefly, to drop the world's join targets;
+      - a collected atom walks the family's worlds (snapshotted under the
+        lifetime monitor) and requests a sweep in each;
+      - a collected fork token marks its cell dead, then requests its
+        pruning as a metadata job;
+      - the savepoint layer's seed-count eviction (keyed by world id) and
+        the DOM hoisted-constant cache eviction (`placed-constants`),
+        `swap!`s on internal maps;
+      - submissions to the metadata executor (source T19, token pruning,
+        atom sweeps).
+      None of them runs a world turn, user code or an application executor.
   - **Two-world items (2026-12-03).** `merge!` and `transfer!` decide under
     the gates of two worlds of one family. Gates are totally ordered by
     (family creation sequence, world id). The item is issued on the world
@@ -1645,7 +1679,24 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       runtime check: it covers the drainer submission only. A default
       offload or an op start submitted to an executor that runs it inside
       `execute`, and an executor that runs a submission on another thread
-      and waits for it, are not detected.
+      and waits for it, are not detected. An executor must eventually run
+      what it accepted: a manual (test) executor keeps pumping, or the
+      world's queued work, collection items included, waits. A completed
+      world with nothing due (no queued work, no deferred finish whose
+      reservations all left) takes back a drainer that has not started (its
+      claim, and with it the runnable's only reference to the world), so an
+      executor that no longer runs it does not keep the completed world. Both
+      orders of a racing producer are covered: a producer that installs its
+      drainer after the completion reads it there and takes the drainer back
+      before submitting it; a retraction that races a reservation leaving
+      reads the due finish after taking the drainer back and hands it off
+      again, so lineage finish (SF2) is never stranded. JVM memory model:
+      completion is a release store and the drainer decisions read it with
+      acquire, so a producer whose install follows any retraction (its slot
+      write) also sees the completion the retraction read; the due check
+      reads the gate's state first, so the gate-owned work lists are those
+      of its last release (a holder releasing later reads the slot after its
+      release and hands off itself).
     - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
@@ -2454,6 +2505,11 @@ A savepoint publishes the rest of a body to a handler (see `savepoints.md`).
    . Discarding it releases it (F4).
   - **Collection** of a publication while `E_sp` is armed abandons it. The
     publication is read-only host data, so it is never copied by accident.
+    The collection requests S7's item (H2: never on the collector) under a
+    finish reservation, so an accepted request runs before T21 finishes the
+    world; one arriving after T21 was published submits nothing and
+    journals nothing (T21 already cancelled the run and ended `P`). In the
+    item `P` still pending decides, as for `abandon(P)`.
   - The handler returning without resuming is **not** abandonment. `P`
     stays valid while it has handles.
 
@@ -2839,9 +2895,18 @@ cases.
     host GC frees row and handle together and nothing depends on their
     collection. In verify-registry worlds a row holds its handle weakly and
     each handle has one Cleaner or FinalizationRegistry registration whose
-    callback only enqueues T19 (H1). Watchable sources hold their handle
-    weakly in every world and track it through a source token in the
-    lifetime metadata (`impl.lifetime`).
+    callback only requests T19 (H1, H2: collection actions never drain a
+    world); so does a router's handle in every world. Watchable sources
+    hold their handle weakly in every world and track it through a source
+    token in the lifetime metadata (`impl.lifetime`); their T19 is a
+    metadata job. A pending publication's collection requests S7 the same
+    way. What stays on the collector under H2's metadata exception: the
+    lifetime-monitor updates of a collected watch owner or capsule; the
+    world collection action's capsule-index walk and its wait for the
+    family ownership monitor; a collected atom's walk of the family's worlds
+    before it requests sweeps; a collected token marking its cell dead
+    before it requests pruning; the savepoint seed-count eviction; and the
+    DOM hoisted-constant cache eviction (`placed-constants`).
 13. **Logging and direct compilation:** trace and debug logging is elided at
     compile time; bodies that cannot park are compiled direct.
 14. **Task captures:** a task runs its body once, so its row drops the body

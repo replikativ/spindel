@@ -90,7 +90,7 @@
                 (is (some? (raw-row c id)) "the inherited row stays in the fork"))
             (let [before (mapv #(snapshot (raw-row % id)) protected)
                   rows-before (mapv #(raw-row % id) protected)]
-              (action)
+              (verify/run-collection-action! action)
               ;; Inline, free gate: the actual host ingress committed synchronously.
               (is (nil? (raw-row target id)) "the dropped, unreferenced row retires")
               (is (= before (mapv #(snapshot (raw-row % id)) protected)))
@@ -98,7 +98,7 @@
               (doseq [w protected] (checkpoint! w))
               (is (empty? @divergences) (str @divergences))
               (let [log-size (count (aget ^objects target rw/W-LOG))]
-                (action)
+                (verify/run-collection-action! action)
                 (is (= log-size (count (aget ^objects target rw/W-LOG))) "drop is idempotent"))))
           ;; Only unaffected handles are used after the injected event.
           (doseq [kept (if (= origin :child) [h sh] [ch sh])]
@@ -158,10 +158,10 @@
         [target action] (capture-handle w #(make-handle w :comp))]
     (core/release-world! w)
     (let [registered (set (hs/mkeys (aget ^objects w rw/W-REG)))]
-      (is (true? (try (action) false
+      (is (true? (try (verify/run-collection-action! action) false
                       (catch clojure.lang.ExceptionInfo e (= ::core/released (:type (ex-data e)))))))
       (is (= registered (set (hs/mkeys (aget ^objects w rw/W-REG))))))
-    (is (nil? (action)) "the original dropped flag makes a repeated notification inert")
+    (is (nil? (verify/run-collection-action! action)) "the original dropped flag makes a repeated notification inert")
     (hs/fence! target)))
 
 (deftest collection-between-forked-offload-result-and-parent-commit
@@ -226,7 +226,7 @@
         (System/gc)
         (Thread/sleep 20)))
     (is (nil? (hs/deref-weak world)))
-    (is (nil? (action)))))
+    (is (nil? (verify/run-collection-action! action)))))
 
 (deftest a-body-tracking-a-released-handle-links-no-removed-row
   ;; Review codex-1203 core #8, the handle side: T19 by hand drops the

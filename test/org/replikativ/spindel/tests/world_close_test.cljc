@@ -7,6 +7,7 @@
             [org.replikativ.spindel.core :as v :refer [task]]
             [org.replikativ.spindel.impl.host :as host]
             [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]))
 
 #?(:clj (use-fixtures :each modes/both-modes))
@@ -436,7 +437,7 @@
                                      (try-lock lk))]
         (case reason
           :done (v/release-world! child)
-          :collected (@collector)))
+          :collected (verify/run-collection-action! @collector)))
       (is (zero? @turns) (name reason))
       (is (zero? (host/kids-count (rw/g owner rw/W-KIDS))))
       (v/release-world! owner))))

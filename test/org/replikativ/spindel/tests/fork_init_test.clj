@@ -297,7 +297,7 @@
      (is (committed? w cid))
      (is (re-find #"fork publication failed" (str err)) "the failure is reported")
      (is (false? member-at-install) "the collection action was installed before the insertion")
-     (action)                                ; the child's collection
+     (verify/run-collection-action! action)  ; the child's collection
      (is (not (member? w cid)) "its collection removes its registry entry")
      (is (= :collected (.get ^java.util.concurrent.atomic.AtomicReference (aget ^objects c rw/W-KID-TOKEN))))
      (is (zero? (hs/kids-count (aget ^objects w rw/W-KIDS))) "and acknowledges its owner"))))

@@ -11,6 +11,8 @@
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.dom.render :as render]
             [org.replikativ.spindel.impl.engine :as engine]
+            #?(:clj [org.replikativ.spindel.impl.host :as hs])
+            #?(:clj [org.replikativ.spindel.impl.rows :as rw])
             [org.replikativ.spindel.testing.dom :as mock]
             [org.replikativ.spindel.tests.dom.render-fixture :as fx]
             #?(:clj [taoensso.trove :as trove])))
@@ -374,11 +376,21 @@
      ;; ticket before the sender handles :executor: the sender still gets
      ;; :executor, and the discharge's throw is reported once and consumed.
      ;; A logging backend that throws changes neither, and T completes.
+     ;;
+     ;; The sender's handoff throws only when its submission is the one
+     ;; the executor runs: H2 throws :executor to that submission, which
+     ;; need not be the sender's while the render's own drainers are still
+     ;; in flight. So until the sender's handoff has run, every other
+     ;; handoff of w waits, the slot is empty (a drainer in flight has
+     ;; started; only a handoff installs one), and the executor runs only
+     ;; the sender's submission inline.
      (doseq [[label backend-throws?] [[:logging-backend false] [:throwing-logging-backend true]]]
        (testing label
          (let [inline-next (atom false)
+               sender (atom nil)
                ex (reify java.util.concurrent.Executor
-                    (execute [_ r] (if (compare-and-set! inline-next true false)
+                    (execute [_ r] (if (and (identical? (Thread/currentThread) @sender)
+                                            (compare-and-set! inline-next true false))
                                      (.run ^Runnable r)
                                      (future (.run ^Runnable r)))))
                w (core/world {:inline? false :executor ex})
@@ -386,24 +398,38 @@
                m (render/render! :container (core/with-world w (spin (el/div "x"))) discharge {:world w})
                reports (atom [])
                retire @#'render/retire!
+               handoff @#'engine/handoff!
+               sender-handed-off (promise)
                ticket (atom nil)
                log-fn trove/*log-fn*]
            (is (= :ok (render/await-revision m 1 fx/wait-ms)))
            (mock/fail-when! discharge #(= :clear-container (:op %)))
-           (reset! inline-next true)
            (trove/set-log-fn! (fn [_ _ _ id _]
                                 (when (= :render/teardown-failed id) (swap! reports conj id))
                                 (when backend-throws? (throw (ex-info "logging backend" {})))))
            (try
-             (with-redefs [render/retire! (fn [tk t]
-                                            (reset! ticket tk)
-                                            ;; the drainer's T is done first
-                                            (deref (:t-done @(.-state m)) fx/wait-ms nil)
-                                            (retire tk t))]
-               (is (= :executor (try (render/unmount! m) nil
-                                     (catch Exception e (:reason (ex-data e))))))
-               (is (= [:render/teardown-failed] @reports) "reported once")
-               (is (= :gone (some-> @ticket deref)) "consumed, not left on the mount"))
+             (with-redefs-fn {#'render/retire! (fn [tk t]
+                                                 (reset! ticket tk)
+                                                 ;; the drainer's T is done first
+                                                 (deref (:t-done @(.-state m)) fx/wait-ms nil)
+                                                 (retire tk t))
+                              #'engine/handoff! (fn [w']
+                                                  (if (and (identical? w' w) (identical? (Thread/currentThread) @sender))
+                                                    (try (handoff w') (finally (deliver sender-handed-off true)))
+                                                    (do (when (identical? w' w) (deref sender-handed-off fx/wait-ms nil))
+                                                        (handoff w'))))}
+               (fn []
+                 (is (loop [n 0]
+                       (cond (nil? (hs/aref-get (aget ^objects w rw/W-SCHEDULED))) true
+                             (>= n 1000) false
+                             :else (do (Thread/sleep 10) (recur (inc n)))))
+                     "no drainer of w is pending")
+                 (reset! inline-next true)
+                 (reset! sender (Thread/currentThread))
+                 (is (= :executor (try (render/unmount! m) nil
+                                       (catch Exception e (:reason (ex-data e))))))
+                 (is (= [:render/teardown-failed] @reports) "reported once")
+                 (is (= :gone (some-> @ticket deref)) "consumed, not left on the mount")))
              (finally (trove/set-log-fn! log-fn)))
            (is (= [:unmounted true] [(render/phase m) (realized? (:t-done @(.-state m)))]) "T completed")
            (core/release-world! w))))))

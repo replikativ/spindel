@@ -6,7 +6,8 @@
             #?(:clj [org.replikativ.spindel.impl.lifetime :as lt])
             [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]
-            [org.replikativ.spindel.impl.rows :as rw]))
+            [org.replikativ.spindel.impl.rows :as rw]
+            [org.replikativ.spindel.testing.verify :as verify]))
 
 (defn- handles [w id]
   (let [r (hs/mget (rw/g w rw/W-REG) id)]
@@ -151,10 +152,10 @@
             (v/release! h)
             (flush!)
             (is (= 1 (handles w id)) "the joined alias keeps the generation")
-            (case end :release (v/release! alias) :collect ((first @cleaners)))
+            (case end :release (v/release! alias) :collect (verify/run-collection-action! (first @cleaners)))
             (flush!)
             (is (nil? (handles w id)) (name end))
-            ((first @cleaners))
+            (verify/run-collection-action! (first @cleaners))
             (flush!)
             (is (= [true] (mapv :accepted (drops))) (name end))
             (finally (v/release-world! w) (flush! w) (hs/fence! [h alias]))))))))
@@ -466,8 +467,8 @@
                                                             (if (v/world? x) (reset! collect f) (register x f)))]
                                (v/fork! owner))]
                    (is (some? @collect))
-                   (@collect)
-                   (@collect)
+                   (verify/run-collection-action! @collect)
+                   (verify/run-collection-action! @collect)
                    (hs/fence! child))
 
                  :rollback
