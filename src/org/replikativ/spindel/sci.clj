@@ -813,6 +813,35 @@
                     (f (subs s i e))
                     (recur e unclosed))))))))
 
+(defn- check-symbol! [sym]
+  (when (.startsWith (str sym) "org.replikativ.spindel.")
+    (when-let [use (retired-use sym)]
+      (throw (retired-ex sym use)))))
+
+(def ^:private read-ctx
+  "A plain SCI context, for reading only (`check-read-forms!`)."
+  (delay (sci/init {})))
+
+(defn- check-read-forms!
+  "Throws `::retired` for a retired symbol in the forms SCI's reader reads
+   from `source` up to its first read error: in a form or its metadata, at
+   any depth (an explicit stack, no recursion). The reader is the
+   reference; this sees what its quirks produce (`#?;)ns/name` reads the
+   symbol) without the token scanner having to mirror each of them."
+  [^String source]
+  (let [ctx @read-ctx
+        r (sci/reader source)]
+    (loop []
+      (let [x (try (sci/parse-next ctx r) (catch Exception _ ::unreadable))]
+        (when-not (or (= ::unreadable x) (= :sci.core/eof x))
+          (loop [stack (list x)]
+            (when-let [[y & more] (seq stack)]
+              (when (symbol? y) (check-symbol! y))
+              (recur (cond-> more
+                       (instance? clojure.lang.IMeta y) (into (some-> (meta y) list))
+                       (coll? y) (into (if (map? y) (mapcat identity y) y))))))
+          (recur))))))
+
 (defn check-retired!
   "Rejects `source` (a string of forms) when it names a retired spelling: a
    retired namespace (in a require, an alias or a qualified symbol) or a
@@ -821,9 +850,11 @@
    returns nil otherwise. `eval-string` calls it; embedders that evaluate
    stored programs another way call it first.
 
-   It reads tokens as the reader splits them, not forms: every symbol the
-   reader can produce from `source` is seen, names in strings, comments and
-   keywords are not. Names built at run time (`(require (symbol ...))`,
+   It reads tokens as the reader splits them, and also walks the forms
+   SCI's reader reads up to its first read error, so every symbol the
+   reader produces from `source` is seen, also through a reader quirk the
+   token scan does not mirror; names in strings, comments and keywords are
+   not. Names built at run time (`(require (symbol ...))`,
    `read-string`, `load-string`) are not seen (the read-only namespaces
    still refuse them when they run). It conservatively rejects retired names
    inside `#_`, unselected `#?` branches and quoted data, a retired
@@ -833,9 +864,8 @@
   (scan-symbols! source
                  (fn [^String tok]
                    (when (.startsWith tok "org.replikativ.spindel.")
-                     (let [sym (symbol tok)]
-                       (when-let [use (retired-use sym)]
-                         (throw (retired-ex sym use))))))))
+                     (check-symbol! (symbol tok)))))
+  (check-read-forms! source))
 
 (defn- install-retired!
   "Registers each retired namespace read-only (no new names, no `in-ns`

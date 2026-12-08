@@ -369,11 +369,14 @@
                                              R "org.replikativ.spindel.v2.core" "org.replikativ.spindel.spin.cps/spin"]))
                         0 40)))
 
-(deftest a-namespaced-maps-prefix-is-one-token
+(deftest reader-quirks-do-not-hide-a-retired-name
   ;; the reader takes a namespaced map's namespace up to whitespace or `{`,
   ;; a `#!` in it included; the scanner once read it as a comment and missed
   ;; the map's contents (found by the property below, CI 2026-12-07)
-  (doseq [src [(str "#:#!{\\\t" R "}") (str "#:#!x{:a " R "}") (str "#:x{:a " R "}") (str "#::{:a " R "}")]]
+  ;; and SCI reads `#?;)ns/name` as the symbol: the check also walks what
+  ;; the reader reads, so such quirks need no mirror in the token scan
+  (doseq [src [(str "#:#!{\\\t" R "}") (str "#:#!x{:a " R "}") (str "#:x{:a " R "}") (str "#::{:a " R "}")
+               (str "#?;)" R)]]
     (is (some names-retired? (first (read-forms src))) src)
     (is (rejects? src) src))
   (is (not (rejects? "#:a#b{:c 1}"))))
