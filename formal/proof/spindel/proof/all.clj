@@ -53,6 +53,7 @@
             [spindel.proof.inv.members.track-take]
             [spindel.proof.inv.rank]
             [spindel.proof.inv.rank-step]
+            [spindel.proof.inv.routers-live]
             [spindel.proof.inv.tomb]
             [spindel.proof.inv.validation-root]
             [spindel.proof.layer2.fork-signal]

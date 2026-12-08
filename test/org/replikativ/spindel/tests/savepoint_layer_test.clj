@@ -215,22 +215,43 @@
        (is (wait-until #(not (identical? first-pending @pending))) "the fork reached its next savepoint")
        (core/release-world! w)
        (is (wait-until #(= 2 (count @es))))
-       (is (= #{[:abandoned w] [:abandoned kw]} (set @es)))))))
+       (is (= #{[:abandoned w] [:abandoned kw]} (set @es)))
+       ;; the root's pending savepoint stays reachable: collected, it would
+       ;; abandon the root's run (S7), not the release this test is about
+       (java.lang.ref.Reference/reachabilityFence first-pending)
+       (java.lang.ref.Reference/reachabilityFence k)))))
 
 (deftest a-world-the-session-gave-back-delivers-no-end
+  ;; The release's end reaches the session's watch as an observe callback
+  ;; under the fork's gate, and `dispatch-terminal!` runs off-world on the
+  ;; host executor: no world event is ordered after it. The test waits for
+  ;; that dispatch itself (the end decided: skipped), then checks no handler
+  ;; got the fork's end
   (no-uncaught
    (let [w (core/world) pending (atom nil) [es hs] (ends)
-         s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
-     (sp/start! s #(task (sp/savepoint :choose nil) (sp/savepoint :choose nil)))
-     (is (wait-until #(some? @pending)))
-     (let [first-pending @pending
-           k (sp/fork! first-pending)]
-       (sp/resume! k 1)
-       (is (wait-until #(not (identical? first-pending @pending))))
-       (sp/release-world! s (:savepoint/world k))
-       (Thread/sleep 100)
-       (is (empty? @es)))
-     ((sp/close-op s) identity identity))))
+         kw (promise) dispatched (promise)
+         dispatch @#'sp/dispatch-terminal!]
+     (with-redefs-fn {#'sp/dispatch-terminal!
+                      (fn [s w' hs0 site payload]
+                        (try (dispatch s w' hs0 site payload)
+                             (finally (when (identical? w' (deref kw 0 nil)) (deliver dispatched site)))))}
+       #(let [s (sp/open! w {:handlers (assoc hs :choose (fn [p] (reset! pending p)))})]
+          (sp/start! s (fn [] (task (sp/savepoint :choose nil) (sp/savepoint :choose nil))))
+          (is (wait-until (fn [] (some? @pending))))
+          (let [first-pending @pending
+                k (sp/fork! first-pending)]
+            (deliver kw (:savepoint/world k))
+            (sp/resume! k 1)
+            (is (wait-until (fn [] (not (identical? first-pending @pending)))))
+            (sp/release-world! s @kw)
+            (is (= sp/abandoned-site (deref dispatched 10000 ::timeout)) "the fork's end was decided")
+            (is (empty? (filter (fn [[_ x]] (identical? x @kw)) @es)) (str @es))
+            ;; the root's pending savepoint stays reachable: collected, it
+            ;; would abandon the root's run (S7), an end of `w`, not of the fork
+            (is (empty? @es) (str @es))
+            (java.lang.ref.Reference/reachabilityFence first-pending)
+            (java.lang.ref.Reference/reachabilityFence k))
+          ((sp/close-op s) identity identity))))))
 
 (deftest handled-counts-the-default-handler
   (let [w (core/world) s (sp/open! w)]

@@ -1,6 +1,7 @@
 (ns spindel.completion.quiet-world-test
   (:require [clojure.test :refer [deftest is]]
-            [ansatz.core :as a]
+            [ansatz.surface.pp :as pp]
+            [spindel.trust :as trust]
             [spindel.state :as s]
             [spindel.proof.state]
             [spindel.engine :as en]
@@ -13,14 +14,32 @@
             [spindel.proof.completion.open-scopes]
             [spindel.completion.savepoint-owner :as svo]
             [spindel.proof.completion.savepoint-owner]
+            [spindel.inv.routers-live :as rl]
+            [spindel.proof.inv.routers-live]
             [spindel.engine-test :as et]))
 
 (def theorems '[step-cleanup-runs-exist step-cleanup-runs-exist-rest cleanup-runs-exist-empty step-quiet-world-inv quiet-world-inv-empty quiet-rows transition-quiet quiet-refused quiet-step quiet-stays
-                quiet-no-open live-root quiet-root-only quiet-task-complete quiet-scope-complete qh-forks quiet-no-router-root])
+                quiet-no-open live-root quiet-root-only quiet-task-complete quiet-scope-complete qh-forks quiet-no-router-root
+                step-routers-live routers-live-empty routers-live-workers-distinct routers-live-rest-set-unborn])
 
+;; every listed name is a kernel theorem (not an axiom or a definition of that name) whose closure uses only the
+;; standard axioms, with no sorry; the router theorems' and the step's statements are pinned
 (deftest theorems-kernel-checked
   (doseq [t theorems]
-    (is (some? (.lookup ^ansatz.kernel.Env @a/ansatz-env (ansatz.kernel.Name/fromString (str t)))) (str t))))
+    (let [c (trust/lookup t)]
+      (is (and (some? c) (.isThm c)) (str t ": a theorem"))
+      (is (= [] (trust/audit t)) (str t ": its trust report")))))
+
+(def pinned-types
+  {'step-quiet-world-inv "∀ (w : World), ∀ (it : Item), ∀ (c : @Eq.{1} Bool (quiet-world-inv w) Bool.true), @Eq.{1} Bool (quiet-world-inv (world-step w it).0) Bool.true"
+   'step-routers-live "∀ (w : World), ∀ (it : Item), ∀ (c : @Eq.{1} Bool (acts-parked w) Bool.true), ∀ (d : @Eq.{1} Bool (routers-live w) Bool.true), ∀ (e : @Eq.{1} Bool (routers-ok w) Bool.true), ∀ (f : @Eq.{1} Bool (rule-r-safe (raw w it).0) Bool.true), @Eq.{1} Bool (routers-live (world-step w it).0) Bool.true"
+   'routers-live-empty "@Eq.{1} Bool (routers-live empty-world) Bool.true"
+   'routers-live-workers-distinct "∀ (w : World), ∀ (b : @Eq.{1} Bool (routers-live-rest w) Bool.true), @Eq.{1} Bool (workers-distinct w) Bool.true"
+   'routers-live-rest-set-unborn "∀ (w : World), ∀ (b : @Eq.{1} Bool (routers-live-rest w) Bool.true), @Eq.{1} Bool (routers-live-rest (set-unborn w Bool.true)) Bool.true"})
+
+(deftest theorem-statements
+  (doseq [[n t] pinned-types]
+    (is (= t (pp/pp (trust/env) (.type (trust/lookup n)))) (str n))))
 
 ;; the Q5 trace (engine_test c1-no-roots-after-release): after the cleanup slice exits the world is
 ;; quiet, K, cleanup-runs-exist and I3 hold, it holds only scopes, and items of every kind are refused
@@ -38,6 +57,7 @@
     (is (true? (q/host-roots-revoked-rest w)) "K")
     (is (true? (q/savepoints-revoked-rest w)) "K's savepoint clause")
     (is (true? (q/routers-revoked-rest w)) "K's router clause")
+    (is (true? (rl/routers-live-rest w)) "routers-live")
     (is (true? (svo/savepoint-owner-alive-rest w)) "savepoint owners")
     (is (true? (qw/cleanup-runs-exist-rest w)) "every cleanup entry has its run")
     (is (true? (qw/i3 w)) "I3")

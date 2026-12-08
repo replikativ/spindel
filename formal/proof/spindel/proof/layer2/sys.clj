@@ -401,11 +401,12 @@
   (change (= (Bool.and (chain-to-marks-waiting (set-base w (:next-id w))) (Bool.and (host-roots-revoked-rest (set-base w (:next-id w)))
                (Bool.and (cleanup-runs-exist-rest w) (Bool.and (i3 (set-base w (:next-id w)))
                  (Bool.and (open-scopes-have-runs-rest w) (Bool.and (savepoint-owner-alive-rest w) (Bool.and (savepoints-revoked-rest w)
-                   (routers-revoked-rest w)))))))) true))
+                   (Bool.and (routers-revoked-rest w) (routers-live-rest w))))))))) true))
   (simp only [c k i (And.left (And.right (And.right p))) (And.left (And.right (And.right (And.right (And.right p)))))
               (And.left (And.right (And.right (And.right (And.right (And.right p))))))
               (And.left (And.right (And.right (And.right (And.right (And.right (And.right p)))))))
-              (And.right (And.right (And.right (And.right (And.right (And.right (And.right p))))))) Bool.and_self]))
+              (And.left (And.right (And.right (And.right (And.right (And.right (And.right (And.right p))))))))
+              (And.right (And.right (And.right (And.right (And.right (And.right (And.right (And.right p)))))))) Bool.and_self]))
 (a/theorem inv-cut-world [w :- World] (=> (= (inv w) true) (= (inv (cut-world w)) true))
   (intro h) (cases hr (:released w))
   (case [false] (simp only [cut-world hr]) (exact (inv-set-base-cut w h)))
@@ -672,9 +673,22 @@
   (= (:world (sys-instantiate cells pubs p m owner m)) (:world (sys-instantiate cells2 pubs p m2 owner2 m2)))
   (simp only [instantiate-copy]))
 
-;; E4: an instance's unborn mark is read by no invariant
+;; E4: an instance's unborn mark is read by no invariant of inv; of quiet-world-inv only routers-live reads it, which
+;; marking unborn keeps (an owed obligation is exempt while unborn; the activation clears the mark through the step)
 (a/theorem inv-set-unborn [w :- World, b :- Bool] (= (inv (set-unborn w b)) (inv w)) (rfl))
-(a/theorem quiet-world-inv-set-unborn [w :- World, b :- Bool] (= (quiet-world-inv (set-unborn w b)) (quiet-world-inv w)) (rfl))
+(a/theorem quiet-world-inv-set-unborn [w :- World] (=> (= (quiet-world-inv w) true) (= (quiet-world-inv (set-unborn w true)) true))
+  (intro h)
+  (have q := (quiet-world-inv-parts w h))
+  (apply (quiet-world-inv-intro (set-unborn w true)))
+  (exact (And.left q))
+  (exact (And.left (And.right q)))
+  (exact (And.left (And.right (And.right q))))
+  (exact (And.right (And.right (And.right q))))
+  (exact (quiet-world-inv-open-scopes-have-runs w h))
+  (exact (quiet-world-inv-savepoint-owner-alive w h))
+  (exact (quiet-world-inv-savepoints-revoked w h))
+  (exact (quiet-world-inv-routers-revoked w h))
+  (exact (routers-live-rest-set-unborn w (quiet-world-inv-routers-live w h))))
 (a/theorem sinv-instantiate [cells :- (=> Nat Cell), pubs :- (=> Nat Pub), p :- Nat, m :- Nat, owner :- Nat]
   (=> (sinv cells) (pinv pubs) (= (:live (pubs p)) true) (sinv (sys-instantiate cells pubs p m owner)))
   (intros hs hp hlp)
@@ -1615,7 +1629,7 @@
   (cases hr (:released (:basis (pubs p))))
   (case [false]
     (simp only [hr Bool.false_or] at hb)
-    (simp only [cq inst-cell inst-world (quiet-world-inv-derive-world _ _ (Eq.trans (quiet-world-inv-set-unborn _ true) hb)) Bool.or_true]))
+    (simp only [cq inst-cell inst-world (quiet-world-inv-derive-world _ _ (quiet-world-inv-set-unborn _ hb)) Bool.or_true]))
   (case [true]
     ;; an E4-released basis: the instance is unborn and released
     (have hr1 (= (:released (set-unborn (:basis (pubs p)) true)) true)) (simp only [set-unborn hr])

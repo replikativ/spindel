@@ -154,7 +154,7 @@
         (is (some? action))
         (let [alias (core/resolve-ref p ref)]
           (is (released? #(core/value alias)) "before its drop job"))
-        (action)                           ; the (late) collection action
+        (verify/run-collection-action! action) ; the (late) collection action
         (Thread/sleep 50)
         (is (released? #(core/value (core/resolve-ref p ref))) "after it")
         (core/release-world! p)))))
@@ -292,7 +292,7 @@
               handles #(core/host-call! p (fn [] (rw/gl (engine/row-of alias) rw/HANDLES)))]
           (is (= :value (core/value alias)))
           (is (= 1 (handles)))
-          (action)
+          (verify/run-collection-action! action)
           (Thread/sleep 50)
           (is (= 1 (handles)) "the late job ended nothing")
           (core/write! alias :w)
