@@ -1,6 +1,6 @@
 # Engine design history
 
-The [engine specification](engine-spec.md) defines the current behavior.
+The [engine specification](../engine-spec.md) defines the current behavior.
 This record preserves decisions in the order they were discussed. Later
 entries can supersede earlier ones. Section numbers and rule names refer to
 the specification. The review tags identify the discussion that led to a

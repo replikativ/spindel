@@ -106,7 +106,7 @@ markers). Both must be lifted first: savepoint edges as a fourth edge kind throu
    a refused merge changes nothing; a merge without child writes changes nothing; a drop commutes with steps elsewhere.
    `spindel.skip` (was `spindel.layer2.skip`): skipping ids keeps `inv` (`spindel.top/inv-bump`, from `chain-skip` and its
    siblings). The worlds of a family share one allocator in the engine; a world's log replays in the model with `skip-ids`
-   between items, which `WorldReach.skip` and `SysReach.skip` (`sys-skip`) contain (F1, closed 2026-12-01).
+   between items, which `WorldReach.skip` and `SysReach.skip` (`sys-skip`) contain.
    **Correction (2026-11-13):** the first version armed savepoints with a resource kind of their own (4). Layer 1
    arms timers and offloads only, so every publish was refused and the savepoint theorems held of nothing. A
    savepoint is now an offload-kind resource (told apart by `Pub.res`), and `sys_test` runs the compiled model:
