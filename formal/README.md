@@ -223,7 +223,7 @@ between nonoverlapping operations. Match submission, commit, and terminal
 acknowledgement to the distinct events specified in the
 [public concurrency contract](../docs/engine-spec.md#what-a-caller-can-observe).
 
-For one source write and a host fork, the physical model now proves
+For one source write and a host fork, the physical model proves
 that the child reads the new row value when the write precedes the cut,
 and the pre-write value when the cut precedes the write
 ([`mv-fork-write-orders`](proof/spindel/proof/layer2/fork_write.clj)). The semantic

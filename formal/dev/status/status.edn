@@ -53,7 +53,7 @@ of nested T8 restoration, an invalid parent and repeated demotion."
  :rows
  [{:id "I1" :title "ownership" :status :partial
    :theorems [step-lit-i1-total step-lit-i1-scope-total step-lit-i1-owners-total]
-   :gap "§6 I1 (spec aligned, docs/readings.md I1-1, I1-2) states two things the model's predicate does not: it allows parent 0 for every scope kind (§6 exempts only a computation run's scope and the run scope of a computation-owned task), and it accepts owner 0 for every task without stating that a detached task only finishes its cleanup. Narrowing the predicate is model work. Also Z#23 and Z#25."}
+   :gap "§6 I1 (docs/readings.md I1-1, I1-2, partial) states two things the model's predicate does not: it allows parent 0 for every scope kind (§6 exempts only a computation run's scope and the run scope of a computation-owned task), and it accepts owner 0 for every task without stating that a detached task only finishes its cleanup. Narrowing the predicate is model work. Also Z#23 and Z#25."}
   {:id "I2" :title "referential integrity" :status :partial
    :theorems [step-well-formed-total step-chain-start i2-live-basis-target i2-live-basis-after-comp-del i2-live-basis-after-filter i2-member-edge-after-filter step-chain]
    :gap "Edges reference existing rows. Both bases of an awake live computation point into live; an existing member of those bases survives deletion of a computation outside live and Rule R filtering; the filter keeps existing member edges of every activation in a normalized world. Open: basis validity across raw edits and provisional demotions, and member existence across raw and normalize for task and stale computation runs."}
@@ -65,7 +65,7 @@ of nested T8 restoration, an invalid parent and repeated demotion."
    :gap "None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`."}
   {:id "I5" :title "consumption" :status :proved
    :theorems [step-i5-wait step-lit-i5-dep-final-total step-i5-seen-total]
-   :gap "None for Item steps. Pending host waits (T22) are the §6 exception to \"no wait edge without its activation\" (docs/readings.md I5-1, spec aligned)."}
+   :gap "None for Item steps. Pending host waits (T22) are the §6 exception to \"no wait edge without its activation\" (docs/readings.md I5-1)."}
   {:id "I6" :title "continuation placement" :status :partial
    :theorems [sealed-continuation-placement]
    :gap "Proved at the opaque cleanup boundary only; continuations are opaque ids, so placement inside host code is outside the model."}
@@ -110,7 +110,7 @@ of nested T8 restoration, an invalid parent and repeated demotion."
    :gap "Every run selected at T28 entry should be absent from `runs` and `cleanup` after T28, and every surviving fork-local task should have a result. Proved: cancellation erases every resource edge whose creditor is an activation of the owner, so preparation removes an owned listed resource under `resource-waiters-owned`; a queued T13 retires a cleanup-ready run and later T28 iterations keep it absent. Open: step preservation of resource ownership, and cleanup readiness after preparation and completion. The oracle checks the full T28 postcondition."}
   {:id "L1" :title "prompt reclamation" :status :proved
    :theorems [reach-l1 step-l1-total step-l1-comp-total step-l1-run-total]
-   :gap "None: a post-state property in every reachable world (`reach-l1`); the outcomes include storage, as §6 L1 now lists (docs/readings.md L1-1, spec aligned)."}
+   :gap "None: a post-state property in every reachable world (`reach-l1`); the outcomes include storage, as §6 L1 lists (docs/readings.md L1-1)."}
   {:id "L2" :title "join" :status :partial
    :theorems [l2-eventually-retires-under-selection l2-world-quiet-under-census]
    :gap "Per-run retirement under fair selection; whole-world release takes census coverage and marker removal as premises; the Z#66 measure (suspended finalizers, child acknowledgements) is open."}
