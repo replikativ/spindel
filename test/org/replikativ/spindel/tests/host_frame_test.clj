@@ -31,8 +31,12 @@
       (with-redefs [engine/prev-plus-world (fn [f] (swap! walks inc) (walk f))]
         (binding [*probe* 1]
           (sp/with-world w
-            (let [ts (vec (repeatedly 50 #(sp/task (body-view))))]
-              (is (= (repeat 50 [1 false]) (map sp/value ts)))))))
-      (testing "one walk for 50 creations"
-        (is (<= @walks 1)))
+            ;; the cache holds the stripped frame weakly: hold it here, so a
+            ;; GC between creations cannot clear it
+            (let [held (#'engine/host-frame)
+                  ts (vec (repeatedly 50 #(sp/task (body-view))))]
+              (is (= (repeat 50 [1 false]) (map sp/value ts)))
+              (is (identical? held (#'engine/host-frame)))))))
+      (testing "one walk for the first of 51 creations"
+        (is (= 1 @walks)))
       (finally (sp/release-world! w)))))
