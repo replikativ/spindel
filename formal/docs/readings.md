@@ -47,7 +47,7 @@ Assessment:
   re-sync uses: not idle, no result, `handles = 0`, `C.run` set and `C.run` in `cleanup`
   (`spindel.oracle/proj->world`). No theorem states that.
 - The `handle-new` refusal **needs sign-off**. No spec text refuses a new handle on a tombstone.
-  Z#29 ([design history](../../docs/engine-design-history.md#history-and-tags)) only says when a new
+  Z#29 ([design history](../../docs/history/engine-design-history.md#history-and-tags)) only says when a new
   handle adds 1.
 
 See finding F7.
@@ -238,7 +238,7 @@ Assessment: **sound**. Not derived clause by clause from T16 (`docs/engine-spec.
 
 **R3.3-3** (reading 4). A cancelled task without a result gets `err ::cancelled` and becomes final
 (Z#39).
-Assessment: **sound** ([design history](../../docs/engine-design-history.md#history-and-tags)).
+Assessment: **sound** ([design history](../../docs/history/engine-design-history.md#history-and-tags)).
 
 **R3.3-4** (reading 5). "The head finalizer's cleanup slice is not represented: `slice` is unchanged
 by cancel".
@@ -255,7 +255,7 @@ Assessment: **sound** (`docs/engine-spec.md` §3.3).
 
 **R3.3-8** (reading 16). Closing a source wakes its member edges and wait edges, and then T10 runs.
 Tracks (non-member dep edges) are not invalidated by a close.
-Assessment: **sound** per Z#53 ([design history](../../docs/engine-design-history.md#history-and-tags)).
+Assessment: **sound** per Z#53 ([design history](../../docs/history/engine-design-history.md#history-and-tags)).
 The "tracks" clause is not derived from the spec text.
 
 ### §3.4 Admissions
@@ -376,7 +376,7 @@ covers a cycle over live edges.
 
 **R-G3. `complete` with result tag `none` is refused** (`spindel.engine/complete-refused`).
 Assessment: **sound**. Z#50 says a result is `ok` or `err`, never none
-([design history](../../docs/engine-design-history.md#history-and-tags)), so the item is malformed.
+([design history](../../docs/history/engine-design-history.md#history-and-tags)), so the item is malformed.
 
 **R-G4. `handle-new` on a tombstone is refused** (`spindel.engine/t-handle-new`).
 See S2-1. Assessment: **needs sign-off**.
@@ -384,7 +384,7 @@ See S2-1. Assessment: **needs sign-off**.
 ### Other transition readings
 
 **R-T6-1. "Loser tasks created by R for this await" (T6, `docs/engine-spec.md` §5.1 T6; Z#61 in the
-[design history](../../docs/engine-design-history.md#history-and-tags)).**
+[design history](../../docs/history/engine-design-history.md#history-and-tags)).**
 - Model: the losers are the tasks in the item's `mine` list (stored as `spawned`) that are owned by
   `R.scope`, whose run is alive, and on which no edge exists (`loser-task`, `loser-runs` in
   `spindel.engine`; B9).
