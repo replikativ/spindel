@@ -1,4 +1,7 @@
-# <img src="doc/logo/spindel-logo.svg" alt="" width="56" align="center"> Spindel
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/logo/spindel-wordmark-dark.svg">
+  <img src="doc/logo/spindel-wordmark-light.svg" alt="Spindel" width="360">
+</picture>
 
 [![Clojars Project](https://img.shields.io/clojars/v/org.replikativ/spindel.svg)](https://clojars.org/org.replikativ/spindel)
 [![CircleCI](https://circleci.com/gh/replikativ/spindel.svg?style=shield)](https://circleci.com/gh/replikativ/spindel)
