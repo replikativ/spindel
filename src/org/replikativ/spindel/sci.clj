@@ -757,9 +757,11 @@
    characters, so `x\\\"` is the symbol `x` and the character `\\\"`.
    Skipped: string and regex literals (with escapes), `;` and `#!`
    comments, character literals (the backslash and the character after
-   it), keywords, numbers, the prefixes `#_`, `#?`, `#=`, `##` and
+   it), keywords, numbers, the prefixes `#_`, `#=`, `##` and
    `#:`/`#::` (a namespaced map, whose namespace is the token up to
-   whitespace or `{`, seen as a symbol token even when it holds `#`),
+   whitespace or `{`, seen as a symbol token even when it holds `#`), and
+   a reader conditional's opening delimiter (the first character after
+   `#?` or `#?@` and any whitespace, whatever it is),
    quote, syntax quote, `~`, `@`, `^` and the delimiters. A plain character
    scanner: no regex, no recursion. An unclosed string skips only its
    quote. Once one is unclosed so is every later one (its scan saw each
@@ -790,7 +792,14 @@
                                     e (token-end s j false)]
                                 (when (< j e) (f (subs s j e)))
                                 (recur e unclosed))
-                    (or (== d 95) (== d 63) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
+                    ;; a reader conditional: the reader skips whitespace after
+                    ;; `#?` / `#?@` and takes the next character as its opening
+                    ;; delimiter, whatever it is (`#?;)x` reads `x`: the `;`
+                    ;; opens, it is no comment)
+                    (== d 63) (let [j (if (and (< (+ i 2) n) (== 64 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
+                                    j (loop [j j] (if (and (< j n) (whitespace? (char-at s j))) (recur (inc j)) j))]
+                                (recur (min n (inc j)) unclosed))
+                    (or (== d 95) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
                     :else (recur (inc i) unclosed)))
 
             (== c 58) (recur (token-end s (inc i) false) unclosed) ; a keyword
