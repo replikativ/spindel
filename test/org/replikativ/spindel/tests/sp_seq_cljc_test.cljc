@@ -1,0 +1,135 @@
+(ns org.replikativ.spindel.tests.sp-seq-cljc-test
+  "The sequence functions of the facade under their Clojure names, on both
+   platforms: agreement with clojure.core over collections, the coercion of
+   source arguments, lockstep multi-source `map`, `reductions` and `reduce`
+   with Clojure semantics."
+  (:require [clojure.test :refer [deftest is testing]]
+            [is.simm.partial-cps.sequence :as pseq]
+            [org.replikativ.spindel.core :as sp]))
+
+(defn- now
+  "The settled outcome of `h`; [:err message data] for an error. CLJS inline
+   worlds without a time slice settle synchronously."
+  [h]
+  #?(:clj (try (sp/value h 2000 ::timeout) (catch Exception e [:err (ex-message e) (ex-data e)]))
+     :cljs (let [a (atom ::pending)]
+             (sp/value-async h (fn [v err?] (reset! a (if err? [:err (ex-message v) (ex-data v)] v))))
+             @a)))
+
+(defn- in-world [f]
+  (let [w (sp/world {:slice-ms 0})]
+    (try (sp/with-world w (f)) (finally (sp/release-world! w)))))
+
+(defn- all [p] (now (sp/into [] p)))
+
+(defn- odd-double [x] (when (odd? x) (* 2 x)))
+(defn- self-repeat [x] (repeat x x))
+
+(deftest clojure-names-agree-with-clojure-core
+  (in-world
+   #(doseq [[label sp-result core-result]
+            [["map" (sp/map inc [1 2 3]) (map inc [1 2 3])]
+             ["map, lockstep" (sp/map vector [1 2 3] [:a :b]) (map vector [1 2 3] [:a :b])]
+             ["map, three" (sp/map + [1 2] [10 20] [100 200 300]) (map + [1 2] [10 20] [100 200 300])]
+             ["filter" (sp/filter even? (range 7)) (filter even? (range 7))]
+             ["keep" (sp/keep odd-double [1 2 3]) (keep odd-double [1 2 3])]
+             ["mapcat" (sp/mapcat self-repeat [0 1 2 3]) (mapcat self-repeat [0 1 2 3])]
+             ["mapcat, two" (sp/mapcat list [1 2] [:a :b]) (mapcat list [1 2] [:a :b])]
+             ["take" (sp/take 3 (range)) (take 3 (range))]
+             ["take 0" (sp/take 0 [1]) (take 0 [1])]
+             ["drop" (sp/drop 2 [1 2 3]) (drop 2 [1 2 3])]
+             ["take-while" (sp/take-while neg? [-1 -2 0 -3]) (take-while neg? [-1 -2 0 -3])]
+             ["partition-all" (sp/partition-all 2 [1 2 3]) (partition-all 2 [1 2 3])]
+             ["dedupe" (sp/dedupe [1 1 nil nil 2 1]) (dedupe [1 1 nil nil 2 1])]
+             ["concat" (sp/concat [1] nil "ab" '(2)) (concat [1] nil "ab" '(2))]
+             ["reductions" (sp/reductions + [1 2 3]) (reductions + [1 2 3])]
+             ["reductions, init" (sp/reductions + 10 [1 2]) (reductions + 10 [1 2])]
+             ["reductions, empty" (sp/reductions + []) (reductions + [])]
+             ["reductions, empty with init" (sp/reductions + 5 []) (reductions + 5 [])]
+             ["reductions, reduced"
+              (sp/reductions (fn [a x] (if (> a 2) (reduced a) (+ a x))) 1 [2 3 4])
+              (reductions (fn [a x] (if (> a 2) (reduced a) (+ a x))) 1 [2 3 4])]
+             ["reductions, reduced init" (sp/reductions + (reduced 7) [1]) (reductions + (reduced 7) [1])]
+             ["nil elements" (sp/map identity [nil false nil]) (map identity [nil false nil])]]]
+      (is (sp/handle? sp-result) (str label ": a position"))
+      (is (= (vec core-result) (all sp-result)) label))))
+
+(deftest folds-are-computations-with-clojure-semantics
+  (in-world
+   #(do
+      (is (= [1 2 3] (now (sp/into [] [1 2 3]))) "a fold over a vector is a computation too")
+      (is (= #{1 2} (now (sp/into #{} [1 2 1]))))
+      (is (= 6 (now (sp/reduce + [1 2 3]))))
+      (is (= 0 (now (sp/reduce + []))) "(f) for an empty source")
+      (is (= 5 (now (sp/reduce + [5]))))
+      (is (= 16 (now (sp/reduce + 10 [1 2 3]))))
+      (let [f (fn [a x] (if (= x 2) (reduced (* 100 a)) (+ a x)))]
+        (is (= (reduce f 0 [1 2 3]) (now (sp/reduce f 0 [1 2 3]))) "reduced stops and is unwrapped")
+        (is (= (reduce f [1 2 3]) (now (sp/reduce f [1 2 3]))))))))
+
+(deftest sources-are-read-lazily
+  (in-world
+   #(let [realized (atom 0)
+          xs (map (fn [x] (swap! realized inc) x) (range 3))
+          reads (atom 0)
+          counted (sp/aseq [n 0] (swap! reads inc) (when (< n 3) [n (inc n)]))
+          p (sp/map inc xs)]
+      (is (zero? @realized) "construction realizes nothing")
+      (is (= [1 2 3] (all p)))
+      (is (= [] (all (sp/take 0 counted))))
+      (is (zero? @reads) "(take 0 src) never reads src")
+      (is (= [0 1 2] (all (sp/take 3 (sp/map identity (range)))))) "an infinite lazy seq")))
+
+(defn- refusal
+  "The ex-data with which reading `(f)` fails: at construction, or at the
+   first read of the position it returns."
+  [f]
+  (try (let [p (f) r (now (sp/take 1 p))]
+         (when (and (vector? r) (= :err (first r))) (nth r 2)))
+       (catch #?(:clj Exception :cljs :default) e (ex-data e))))
+
+(defrecord Foreign [] pseq/PAsyncSeq (anext [_] (fn [resolve _] (resolve nil))))
+
+(deftest sources-that-are-not-sequences-are-refused
+  (in-world
+   #(let [s (sp/stream)]
+      (doseq [[label x kind] [["signal" (sp/signal 1) :signal]
+                              ["deferred" (sp/deferred) :deferred]
+                              ["mailbox" (sp/mailbox) :mailbox]
+                              ["semaphore" (sp/semaphore 1) :semaphore]
+                              ["stream" s :stream]
+                              ["computation" (sp/spin 1) :computation]
+                              ["task" (sp/task 1) :task]]]
+        (let [data (refusal (fn [] (sp/map inc x)))]
+          (is (= :sequence (:reason data)) label)
+          (is (= kind (:kind data)) label)))
+      (is (= :sequence (:reason (refusal (fn [] (sp/map inc (->Foreign))))))
+          "a record implementing PAsyncSeq is not read as map entries")
+      (doseq [x [42 :k (atom 1) #?(:clj (Object.) :cljs #js {})]]
+        (is (= :sequence (:reason (refusal (fn [] (sp/filter any? x))))) (pr-str x)))
+      (let [unprintable (reify Object (toString [_] (throw (ex-info "printed" {}))))]
+        (is (= :sequence (:reason (refusal (fn [] (sp/map inc unprintable)))))
+            "the refusal names the type, it does not print the value")
+        (is (= ::sp/unsafe-transducer
+               (:type (try (sp/comp unprintable) nil (catch #?(:clj Exception :cljs :default) e (ex-data e)))))))
+      (let [p (sp/position s)]
+        (sp/append! s 1) (sp/append! s 2) (sp/close! s)
+        (is (= [2 3] (all (sp/map inc p))) "a stream's position is read")))))
+
+(deftest multi-source-map-decides-in-input-order
+  (doseq [a-first? [true false]]
+    (in-world
+     #(let [sa (sp/stream)
+            a (sp/position sa)
+            gate (sp/deferred)
+            b (sp/aseq [n 0] (if (zero? n) [n 1] (do (sp/await gate) (throw (ex-info "b failed" {})))))
+            ;; both read before either source settles
+            ab (sp/task (sp/await (sp/into [] (sp/map vector a b))))
+            ba (sp/task (sp/await (sp/into [] (sp/map vector b a))))]
+        (sp/append! sa :a0)
+        (if a-first?
+          (do (sp/close! sa) (sp/deliver! gate :go))
+          (do (sp/deliver! gate :go) (sp/close! sa)))
+        (testing (if a-first? "a ends before b fails" "b fails before a ends")
+          (is (= [[:a0 0]] (now ab)) "a, read first, ends the result")
+          (is (= "b failed" (second (now ba))) "b, read first, fails it"))))))

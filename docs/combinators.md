@@ -1,269 +1,124 @@
 # Combinators
 
-Spindel provides combinators for composing spins with concurrency, timing, and error handling.
+Combinators build the common shapes of concurrent work from tasks,
+computations and timers: run things side by side, take the first result,
+give up after a deadline, turn an error into a value. They are in
+`org.replikativ.spindel.core` with the rest of the API.
+
+## Set up
 
 ```clojure
-(require '[org.replikativ.spindel.spin.combinators
-           :refer [parallel race sleep timeout debounce throttle
-                   sample relieve accumulate]]
-         '[org.replikativ.spindel.spin.core :refer [ok error attempt absolve]]
-         '[org.replikativ.spindel.incremental.interval :as iv])
+(ns combinators
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! release-world!
+                     spin task await sleep value signal write!
+                     parallel race timer timeout never attempt absolve
+                     swap-await! semaphore acquire! release-permit!]]))
+
+(def w (world))
+(set-default-world! w)
 ```
 
-## Concurrency
+## Side by side, first one wins, deadlines
 
-### `parallel` — Concurrent Execution
-
-Execute multiple spins concurrently. Returns a vector of results when all complete.
+| Function | Result |
+|---|---|
+| `(parallel h1 h2 …)` | a computation of all values, in input order; fails on the first error |
+| `(race h1 h2 …)` | a task with the first completion, an error included; ready ties go by input order |
+| `(timer ms v)` | a computation that returns `v` (default nil) after `ms` |
+| `(timeout h ms fallback)` | a race between `h` and a timer that returns `fallback` |
+| `(never)` | a deferred that is never delivered |
 
 ```clojure
-(spin
-  (let [[a b c] (await (parallel
-                         (fetch-user user-id)
-                         (fetch-posts user-id)
-                         (fetch-settings user-id)))]
-    {:user a :posts b :settings c}))
+[(value (parallel (spin (+ 1 2)) (timer 5 :ready)))
+ (value (race (task (sleep 50) :slow) (task (sleep 5) :fast)))
+ (value (timeout (never) 5 :timed-out))]
+;; => [[3 :ready] :fast :timed-out]
 ```
 
-- **Fail-fast**: If any child fails, all siblings are cancelled and the error propagates
-- **Reactive**: When children track signals that change, children re-run and `parallel` updates
-- **Thread-pool**: Each child runs on a separate worker thread
+`parallel` is a computation, so it is reactive: if one of its inputs changes,
+it produces new values. `race` and `timeout` are one-shot tasks. A race stops
+asking the losers for their results; a loser that someone else still wants
+keeps running, and a task passed to a race keeps its owner. Create the race
+inside the task or scope whose cancellation should cancel it.
 
-### `race` — First to Complete
+To pick reactively among computations, use `(spin (await-any hs))`. To wait
+inside a body, use `(sleep ms)`.
 
-Execute multiple spins concurrently. Returns the result of the first to complete; losers are cancelled.
+## Errors as values
+
+`(attempt h)` turns a result into a function that returns it or throws its
+error, so a failure can travel as a value. `(absolve h)` turns it back:
 
 ```clojure
-(spin
-  (await (race
-    (fetch-from-primary)
-    (fetch-from-replica))))
+(let [failing (task (throw (ex-info "boom" {})))
+      safe    (attempt failing)
+      f       (value safe)]
+  [(try (f) (catch Exception e (ex-message e)))
+   (try (value (absolve safe)) (catch Exception e (ex-message e)))])
+;; => ["boom" "boom"]
 ```
 
-- **Winner takes all**: First spin to complete wins
-- **Losers cancelled**: Cooperative cancellation at next `await` point
+Ordinary `try`, `catch` and `finally` work in bodies too.
 
-### `sleep` — Time Delay
+## Limiting concurrency
 
-Create a spin that completes after a duration (milliseconds).
+A semaphore caps how many bodies do something at once. Acquire a permit in a
+body and give it back in `finally`:
 
 ```clojure
-(spin
-  (await (sleep 1000))       ;; wait 1 second, returns nil
-  (await (sleep 500 :done))) ;; wait 500ms, returns :done
+(let [permits (semaphore 2)
+      running (atom 0)
+      peak    (atom 0)
+      job     (fn [i]
+                (task (acquire! permits)
+                      (try
+                        (swap! peak max (swap! running inc))
+                        (sleep 10)
+                        (swap! running dec)
+                        i
+                        (finally (release-permit! permits)))))]
+  [(value (task (await (apply parallel (mapv job (range 6))))))
+   @peak])
+;; => [[0 1 2 3 4 5] 2]
 ```
 
-### `timeout` — Deadline with Fallback
+## Updating a signal with asynchronous work
 
-Race a spin against a deadline. Returns fallback value if the spin doesn't complete in time.
+`(swap-await! s f & args)` is `swap!` for an update that has to wait for
+something: `f` returns a task or computation, and the signal gets its result.
+If the signal was written while `f` ran, `f` runs again against the new
+value, so no write is lost:
 
 ```clojure
-(spin
-  (let [data (await (timeout (fetch-remote-data) 5000 :cached-default))]
-    (process data)))
+(let [total (signal 10)]
+  [(value (swap-await! total (fn [v] (task (sleep 5) (* v 2)))))
+   @total])
+;; => [20 20]
 ```
 
-Equivalent to `(race source-spin (sleep timeout-ms fallback-value))`.
+## Holding demand, accumulating, blocking work
 
-## Rate Control
-
-These combinators control how frequently reactive re-executions deliver results.
-
-### `debounce` — Wait for Quiet Period
-
-Delay delivery until a quiet period elapses. Useful for text input — wait until the user stops typing.
+- `(sp/demand! h {:on-success f :on-error g})` keeps `h` wanted until it
+  settles and calls one of the callbacks; it returns a function that
+  withdraws the demand. Useful to start a computation from host code without
+  blocking.
+- `(sp/accumulate s merge-fn)` is a computation that folds every
+  [interval](incremental.md#intervals) it reads from `s` into one
+  accumulator, for example with `iv/merge-intervals`. Its first read has no
+  baseline, so with `iv/merge-intervals` the result has the current value as
+  `:new` but no old endpoint and unknown deltas for its whole life: a
+  consumer recomputes from `:new`.
+- `(sp/blocking f {:pool executor})` runs a blocking host function off the
+  world as a computation. In a task body, prefer the `offload` effect,
+  `(sp/offload f)`: the task then owns the work and waits for it when it
+  finishes.
 
 ```clojure
-(spin
-  (let [content (await (debounce (track content-signal) 300))]
-    (search-preview content)))
+(release-world! w)
+(set-default-world! nil)
 ```
 
-When the signal changes, the timer restarts. The spin only receives the value after 300ms of no changes.
-
-### `throttle` — Max Frequency
-
-Limit updates to a maximum frequency (Hz). A merge function combines intermediate values.
-
-```clojure
-;; Limit to 60 updates/second, keep latest value
-(spin
-  (let [pos (await (throttle (track mouse-signal) 60 (fn [_ new] new)))]
-    (update-cursor pos)))
-
-;; Collect all values between deliveries
-(spin
-  (let [events (await (throttle (track event-signal) 10
-                        (fn [acc new] (conj (or acc []) new))))]
-    (process-batch events)))
-```
-
-The merge function signature: `(fn [accumulated-value new-value] -> merged-value)`
-
-### `sample` — Fixed Interval Polling
-
-Take the latest value at fixed intervals, ignoring intermediate changes.
-
-```clojure
-;; Sync state to server every 5 seconds
-(spin
-  (let [state (await (sample (track app-state) 5000))]
-    (persist-to-server! state)))
-```
-
-### `relieve` — Drop Intermediate Values
-
-When the observer is slower than the producer, drop intermediate values and always deliver the latest.
-
-```clojure
-;; Real-time display where freshness matters more than completeness
-(spin
-  (let [data (await (relieve (track sensor-signal)))]
-    (render-dashboard data)))
-```
-
-### `accumulate` — Preserve Deltas
-
-When used with `throttle`, intermediate deltas are normally lost. `accumulate` preserves all deltas by merging intervals:
-
-```clojure
-;; Without accumulate — intermediate deltas may be lost
-(spin
-  (let [items (await (throttle (track items-signal) 10 (fn [_ new] new)))]
-    ;; deltas may be incomplete
-    ))
-
-;; With accumulate — all deltas preserved
-(spin
-  (let [iv (await (throttle
-                    (accumulate items-signal iv/merge-intervals)
-                    10
-                    (fn [_ new] new)))]
-    ;; iv contains ALL deltas since last delivery. The raw
-    ;; `:add`/`:remove`/`:update` walk below works on
-    ;; deltaable-collection signals (the input edge); typed
-    ;; combinators output algebra records — pipe `iv` into
-    ;; `ifor-each` / `imap` / `ifilter` rather than walking
-    ;; deltas by hand for any DOM-bound consumer.
-    (doseq [{:keys [delta path value]} (iv/get-deltas iv)]
-      (case delta
-        :add    (render-item-at path value)
-        :remove (remove-item-at path)
-        :update (update-item-at path value)))))
-```
-
-`merge-intervals` is **associative** (CRDT-like): `merge(merge(a,b),c) = merge(a,merge(b,c))`. It preserves the original baseline (`:old`), uses the latest value (`:new`), and concatenates + compacts deltas.
-
-## Error Handling
-
-### Result Type
-
-Spins produce `Result` values — either success or error:
-
-```clojure
-(require '[org.replikativ.spindel.spin.core :refer [ok error ok? error? unwrap match]])
-```
-
-```clojure
-;; Create results
-(ok 42)           ;; success
-(error (ex-info "oops" {}))  ;; failure
-
-;; Check results
-(ok? (ok 42))     ;; => true
-(error? (ok 42))  ;; => false
-
-;; Unwrap (throws on error)
-(unwrap (ok 42))  ;; => 42
-(unwrap (error (ex-info "oops" {})))  ;; throws!
-
-;; Pattern match
-(match result
-  (fn [value] (println "Success:" value))
-  (fn [err]   (println "Error:" err)))
-```
-
-### `attempt` — Capture Errors
-
-Wrap a spin's result so errors don't propagate. The result becomes a zero-argument function that either returns the value or throws:
-
-```clojure
-(spin
-  (let [result-fn (await (attempt risky-spin))]
-    (try
-      (result-fn)  ;; returns value or throws
-      (catch Exception e
-        :fallback))))
-```
-
-### `absolve` — Unwrap Captured Errors
-
-The inverse of `attempt` — calls the wrapped function, converting captured errors back to thrown exceptions:
-
-```clojure
-(spin
-  (let [value (await (absolve safe-spin))]
-    ;; If safe-spin returned an error-wrapping function, it throws here
-    (process value)))
-```
-
-### Cancellation
-
-Spins support cooperative cancellation:
-
-```clojure
-(require '[org.replikativ.spindel.spin.core :refer [cancel-spin! spin-cancelled?]])
-
-;; Cancel a spin (and all its observers)
-(cancel-spin! my-spin)
-
-;; Check cancellation
-(spin-cancelled? my-spin)  ;; => true
-```
-
-Cancellation is **cooperative** — spins check at `await` and `track` points. CPU-bound code without breakpoints won't be interrupted.
-
-### Cleanup
-
-Spins are automatically cleaned up when garbage collected. For explicit cleanup:
-
-```clojure
-(require '[org.replikativ.spindel.spin.core :refer [cleanup-spin!]])
-
-;; Remove spin from dependency graph and signal observer lists
-(cleanup-spin! my-spin)
-;; Don't deref after cleanup!
-```
-
-## Semaphore — Rate Limiting
-
-Limit concurrent access with fork-safe semaphores:
-
-```clojure
-(require '[org.replikativ.spindel.semaphore :refer [semaphore acquire release holding]])
-
-(def sem (semaphore 3))  ;; max 3 concurrent
-
-;; Manual acquire/release
-(spin
-  (await (acquire sem))
-  (try
-    (do-limited-work)
-    (finally
-      (release sem))))
-
-;; Or use `holding` for automatic release
-(spin
-  (await (holding sem
-           (spin (do-limited-work)))))
-```
-
-- **FIFO fairness**: Waiters served in order
-- **Fork-safe**: State stored in execution context
-- `@sem` returns current available permits
-
-## See Also
-
-- [Effects](effects.md) — `await`, `track`, `yield`
-- [Incremental](incremental.md) — Delta tracking with `accumulate`
-- [Pub/Sub](pubsub.md) — Fan-out and topic routing
+See [Effects](effects.md) for `await`, `track`, streams and the hand-off
+primitives.

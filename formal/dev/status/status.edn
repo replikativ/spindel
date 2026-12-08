@@ -1,0 +1,145 @@
+{:preamble
+ "One row per invariant and temporal law of spec §6, per progress obligation P1–P12 (README,
+\"Progress obligations\"), D0, the gate G5 (spec §0), and two results with no §6 row of their own (Z#69
+scope parents acyclic, Z#77's T28 postcondition). **proved**: a kernel-checked theorem for
+every world reachable from the empty world by `Item` steps and allocator skips (`WorldReach`,
+`reach-inv`), or for every
+reachable system (`SysReach`); **partial**: some clauses proved, the rest named in the gap;
+**oracle only**: an executable predicate checked on replayed engine states, no theorem; **open**:
+neither; **out of scope**: not modelled, by design.
+
+Scope of every \"proved\": the lexical cleanup steps T23–T26 (`LexicalItem`) are not `Item`s, so
+`reach-inv` and `sys-reach-inv` say nothing about worlds after them; they have separate lemmas only.
+The host rerun write T27 is the `Item` `rerun`. `SysReach`'s constructor premises are assumptions about the
+engine, checked by the oracle. The oracle's family replay raises a world's allocator between items
+(`bump`, ids taken by sibling worlds); both reachability relations contain that skip (`inv-bump`,
+spindel.skip). `sys-reach-inv` assumes one logical cell space with global ids; concrete family-identity
+checks, gate ordering and physical slot assignment are outside its conclusions. The layer-1 model takes the
+ids of a T4 or T17 item as one contiguous block (gaps only between items); a body fork's child-world id is a
+spec requirement checked by traced replay, not a consequence of the layer-2 fork constructor, which takes the
+child index as an independent argument. The theorems carry over to an engine run only when the
+engine's transitions match the model's in id count, roles and assignment order; that correspondence is open
+(docs/readings.md L2-1b). Five strict serial JVM histories agree on the allocation order and resulting worlds
+of nested T8 restoration, an invalid parent and repeated demotion."
+
+ :generated [step-i12-ranks]
+
+ :gates
+ [{:date "2026-12-08" :commit "f8c47c20" :gate "formal suite (release gate, lane c)"
+   :run "`clojure -M:test` with the ansatz proof cache off: 456 tests, 214,146 assertions, 52:55"
+   :result "pass, including `spindel.trust-test` and `spindel.status-test`"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, default pool (lane d)"
+   :run "`clojure -M:oracle '{:count 10000}'` in two shards: 10,000 programs, 30,000 schedules"
+   :result "pass"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, default pool, replay determinism (lane d)"
+   :run "`clojure -M:oracle '{:determinism? true :count 10000}'`: 10,000 programs, 30,000 schedules"
+   :result "pass: identical journals"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, cycle pool (lane d)"
+   :run "`clojure -M:oracle '{:pool :cycle :count 10000}'` in two shards: 10,000 programs, 30,000 schedules"
+   :result "pass"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, cycle pool, replay determinism (lane d)"
+   :run "`clojure -M:oracle '{:pool :cycle :determinism? true :count 10000}'`: 10,000 programs, 30,000 schedules"
+   :result "pass: identical journals"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, router pool (lane d)"
+   :run "`clojure -M:oracle '{:pool :router :count 2000}'` in two shards: 2,000 programs, 6,000 schedules"
+   :result "pass"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, savepoint pool (lane d)"
+   :run "`clojure -M:oracle '{:pool :savepoint :count 2000}'`: 2,000 programs, 6,000 schedules"
+   :result "pass"}
+  {:date "2026-12-08" :commit "f8c47c20" :gate "oracle, world families (lane d)"
+   :run "`clojure -M:oracle '{:families? true :count 2000}'` in two shards: 2,000 programs"
+   :result "1,999 pass; program 732 stops on the driver's box keying (spindel#474, an oracle driver defect: an `:inner-task` read by `:detach-local` in a savepoint instance), not an engine divergence"}]
+
+ :rows
+ [{:id "I1" :title "ownership" :status :partial
+   :theorems [step-lit-i1-total step-lit-i1-scope-total step-lit-i1-owners-total]
+   :gap "§6 I1 (docs/readings.md I1-1, I1-2, partial) states two things the model's predicate does not: it allows parent 0 for every scope kind (§6 exempts only a computation run's scope and the run scope of a computation-owned task), and it accepts owner 0 for every task without stating that a detached task only finishes its cleanup. Narrowing the predicate is model work. Also Z#23 and Z#25."}
+  {:id "I2" :title "referential integrity" :status :partial
+   :theorems [step-well-formed-total step-chain-start i2-live-basis-target i2-live-basis-after-comp-del i2-live-basis-after-filter i2-member-edge-after-filter step-chain]
+   :gap "Edges reference existing rows. Both bases of an awake live computation point into live; an existing member of those bases survives deletion of a computation outside live and Rule R filtering; the filter keeps existing member edges of every activation in a normalized world. Open: basis validity across raw edits and provisional demotions, and member existence across raw and normalize for task and stale computation runs."}
+  {:id "I3" :title "liveness" :status :proved
+   :theorems [step-i3-inv step-savepoints-revoked step-savepoint-owner-alive t21-no-held-savepoint step-routers-revoked routers-revoked-t21-release-world step-routers-live routers-live-workers-distinct]
+   :gap "None for Item steps. Roots 5 and 6 are live in layer 1: T17 records the world's own publications (`arm-pub`); T21's wind-down cancels their parked runs (spindel#405, samples 88 and 90 replay it), which un-arms them: once released no savepoint is armed, so root 6 is empty (GK's savepoint clause `savepoints-revoked`, a conjunct of `quiet-world-inv`, with the step invariant `savepoint-owner-alive`: an armed savepoint's owner run is alive and no computation's run); a derived world (fork, fork effect, instance) starts with `Item.inherit` (no own publication, the instance's pending activation), after T28 at its first entry when it holds fork-local runs (spec §8.1 F6); an armed savepoint retains its parked run's entity (docs/readings.md R3.1-3). The oracle's savepoint fragments, in its default pool, and samples 88-91 replay them strictly against the engine, both projections carrying roots 5 and 6 (sample 91 strictly since #405). §4.3 routers: a kept router (running, holding a `Router` allowance, or inherited at the cut) roots its control and topic streams, pending replies and T (`router-roots`); T21's wind-down ends with the obligation sweep (the engine's `router-sweep!`), so once released no router is running and none holds an allowance (GK's router clause `routers-revoked`, a conjunct of `quiet-world-inv`): a quiet world has no router root (docs/readings.md R-RT-6, R-RT-7). A running router's worker task has a run that is not done, or the world is unborn and the obligation is owed (`routers-live`, a conjunct of `quiet-world-inv`, `step-routers-live`); a running router's worker is the task its creation allocates (ID + 4), so running routers of distinct IDs have distinct workers (`routers-live-workers-distinct`; with `routers-ok`, any two; docs/readings.md R-RT-9). Known weakness: own publications are outside `all-ids`, so I3 and the quiet-world closure (`quiet-rows`) say nothing about publication rows; that a publication id is never a scope id is not proved (a new invariant part)."}
+  {:id "I4" :title "work is reachable" :status :proved
+   :theorems [reach-i4 step-i4-p3 step-chain-to-i1-runs]
+   :gap "None for Item steps: the first half is `reach-i4` (every reachable world), the second (`r3-ok`) is in `inv`."}
+  {:id "I5" :title "consumption" :status :proved
+   :theorems [step-i5-wait step-lit-i5-dep-final-total step-i5-seen-total]
+   :gap "None for Item steps. Pending host waits (T22) are the §6 exception to \"no wait edge without its activation\" (docs/readings.md I5-1)."}
+  {:id "I6" :title "continuation placement" :status :partial
+   :theorems [sealed-continuation-placement]
+   :gap "Proved at the opaque cleanup boundary only; continuations are opaque ids, so placement inside host code is outside the model."}
+  {:id "I7" :title "idle shape" :status :partial
+   :theorems [step-lit-i7-total step-lit-i7-basis-total i7-idle-not-creditor]
+   :gap "No incoming wait or observe edge on an idle computation is open (incoming dep edges follow from I14), and no predicate states that an idle computation has no prefix candidates (F5)."}
+  {:id "I8" :title "closed scopes" :status :partial
+   :theorems [step-lit-i8-total]
+   :gap "Rests on the model-only guard `cur-closed` (a spawn or creation in a closed current scope is refused); that it never fires (P10) is open."}
+  {:id "I9" :title "unwinding" :status :proved
+   :theorems [step-i9 step-lit-i9-res-total]
+   :gap "Item steps; the lexical steps T23–T26 have separate lemmas (`t23-preserves-i9` …) outside the induction."}
+  {:id "I10" :title "runs" :status :proved
+   :theorems [step-lit-i10-current-total alive-run-latest-i10-comp step-lit-i10-task-total step-i10-slice]
+   :gap "None for Item steps. The model-only strengthening E2 of `i10-current` exempts, once the world is released, every unwinding current run (T21's wind-down and any later cancel), so `inv` says less in a released world while its text is unchanged (docs/readings.md I10-2)."}
+  {:id "I11a" :title "retention from obligations" :status :partial
+   :theorems [step-i11a-total]
+   :gap "Item steps, roots 5 and 6 included (see I3). The lexical boundary update and exit lemmas are conditional and outside the induction; world-close obligations are layer 2's."}
+  {:id "I11b" :title "bounded fan-out" :status :out-of-scope
+   :theorems []
+   :gap "A census gate by design (spec §12): the row bound is measured, not proved."}
+  {:id "I12" :title "rank" :status :partial
+   :theorems [step-ranks step-rank-total await-cycle-sound raise-layer-bounded raise-old-arc-layer current-members-cycle-converged await-cycle-iff await-reachable-debtor-refused raise-fuel-length]
+   :gap "Rank order is preserved; the graph precheck is exact over active and restorable computation dependencies, and such a cycle makes the whole T6 step refuse unchanged. The idle-cycle JVM history checks all 19 commits, including refusal before reactivation. T6 can also refuse on rank-raise exhaustion: the loop gets `1 + #comps × (1 + #edges)` pops after insertion, and each old computation arc raises a static layer bounded by the number of computations. Open: that the budget suffices (charging every job after the proposed insertion) and that the model's refusal is the engine's `::cycle`; the oracle requires unchanged allocator, effect index and cursor for the cycle refusal of sample 44 and the B8 refusal of sample 64."}
+  {:id "I13" :title "coherence as guards" :status :proved
+   :theorems [i13-fire-dep-live t9-computation-wait-live i13-complete-stale]
+   :gap "Stated as guard lemmas of the transitions, not as a world invariant, which is the spec's form."}
+  {:id "I14" :title "validity is acyclic" :status :proved
+   :theorems [step-i14-total]
+   :gap "None for Item steps."}
+  {:id "I15" :title "coherence of results" :status :partial
+   :theorems [i15-live-dep-seen]
+   :gap "Not part of `inv`, and the bare statement is not inductive (`i15-t12-empty-tape-pre`/`-post`). Certified traces in test/spindel/inv/i15_certificate_test.clj: `i15-restart-completion-regression` (coherence through T12 on the skipped-read trace), `i15-rewired-loser-after-t12`, `i15-final-read-after-t12`, `i15-collected-final-after-t12` (only mutable reads need matching edges or validity entries), `i15-parked-settle-after-t12`; regressions in test/spindel/inv/i15_test.clj and test/spindel/oracle/i15_test.clj. Universal preservation over a reachable, accurate tape is open (out of scope here)."}
+  {:id "I16" :title "fork-local closure (Z#77)" :status :partial
+   :theorems [loc1-runs sys-reach-rinv own-local-refused loc1-fresh-task-under-local loc2-t-own]
+   :gap "LOC1's run half and LOC3 are proved; LOC1's task half and LOC2 have spawn, detach, own and filter lemmas, the other raw and normalization frames are open."}
+  {:id "Z#69" :title "scope parents acyclic" :status :proved
+   :theorems [step-acyc]
+   :gap "Proved alongside `chain-start` for every step, but not a conjunct of `inv`, so `reach-inv` does not export it (no `reach-*` corollary)."}
+  {:id "Z#77 T28" :title "`retire-clean` / `retire-quiet`" :status :partial
+   :theorems [cancel-acts-erases-owned-resource-edges retire-pre-removes-owned-resource retire-quiet-results cleanup-absent-without-run l2-measure-run-cascade-retirement retire-fold-keeps-absence]
+   :gap "Every run selected at T28 entry should be absent from `runs` and `cleanup` after T28, and every surviving fork-local task should have a result. Proved: cancellation erases every resource edge whose creditor is an activation of the owner, so preparation removes an owned listed resource under `resource-waiters-owned`; a queued T13 retires a cleanup-ready run and later T28 iterations keep it absent. Open: step preservation of resource ownership, and cleanup readiness after preparation and completion. The oracle checks the full T28 postcondition."}
+  {:id "L1" :title "prompt reclamation" :status :proved
+   :theorems [reach-l1 step-l1-total step-l1-comp-total step-l1-run-total]
+   :gap "None: a post-state property in every reachable world (`reach-l1`); the outcomes include storage, as §6 L1 lists (docs/readings.md L1-1)."}
+  {:id "L2" :title "join" :status :partial
+   :theorems [l2-eventually-retires-under-selection l2-world-quiet-under-census]
+   :gap "Per-run retirement under fair selection; whole-world release takes census coverage and marker removal as premises; the Z#66 measure (suspended finalizers, child acknowledgements) is open."}
+  {:id "L3" :title "serial execution" :status :proved
+   :theorems [reach-d0 step-d0-total]
+   :gap "The one-slice bound; host ingress never waiting for the gate (H1, H2) is outside the model."}
+  {:id "L4" :title "no resurrection" :status :proved
+   :theorems [step-l4]
+   :gap "None."}
+  {:id "L5" :title "admission" :status :proved
+   :theorems [l5-safety-total l5-eventually-dispatches]
+   :gap "Safety as the spec states it, including its third disjunct (a parked unblocked task), in unreleased worlds: in a released world L5 is vacuous (spec §6 L5), and `l5-safety-total` takes `released w = false` (docs/readings.md L5-2; T21's wind-down can leave a computation's cancelled current run in cleanup). Deriving a cyclic wait is open, as the spec says. Liveness under weak fairness of T11."}
+  {:id "P1" :title "live worklist fuel" :status :proved :theorems [live-converged-all] :gap "None."}
+  {:id "P2" :title "normalization terminates" :status :proved :theorems [normalized-ok rule-r-normalized-ok] :gap "None."}
+  {:id "P3" :title "Rule R's filter is safe" :status :proved :theorems [filter-safe-of-refs step-rule-r-safe] :gap "None."}
+  {:id "P4" :title "cascade completion" :status :proved :theorems [cascade-done-ok] :gap "None."}
+  {:id "P5" :title "I12 ranks kept" :status :proved :theorems [step-i12-ranks step-ranks] :gap "None."}
+  {:id "P6" :title "validation walk within fuel" :status :proved :theorems [validation-fuel-suffices valid-done-ok] :gap "Reactive demand drains its ordered worklist on every input. The T6 read-only readiness check also has a sufficient bound on well-formed inputs."}
+  {:id "P7" :title "settle worklist within fuel" :status :proved :theorems [settle-done-ok] :gap "None."}
+  {:id "P8" :title "reactivation worklist within fuel" :status :proved :theorems [validation-fuel-suffices] :gap "The same worklist performs debtor validation and edge restoration. Every visited idle computation is expanded at most once."}
+  {:id "P9" :title "no orphans after Rule R" :status :proved :theorems [rule-r-no-orphans] :gap "None."}
+  {:id "P10" :title "`cur-closed` never fires" :status :open
+   :theorems [cur-open-of-rso empty-subtree-keeps-run-scope]
+   :gap "Preserving `rso` (an alive normal task run has an open scope) across close, detach and the cascade is open."}
+  {:id "P11" :title "h-mark and h-mem2 are step invariants" :status :proved :theorems [step-h-mark-total step-h-mem2-total] :gap "None."}
+  {:id "P12" :title "I14 acyclic" :status :proved :theorems [step-i14-total] :gap "None."}
+  {:id "D0" :title "one slice holder" :status :proved
+   :theorems [reach-d0]
+   :gap "The model's half of D0; the ingress queue and gate (§5.0) are engine-side, checked by the oracle's scheduling items."}
+  {:id "G5" :title "verification gate (spec §0)" :status :partial
+   :theorems [inv-step inv-bump reach-inv reach-i4 reach-l1 sys-reach-inv mv-refinement]
+   :gap "The gate's wording (spec §0) states this table: partial rows I1, I2, I11a, I6, I7, I8 (P10), I12, I15, I16; I11b a census gate; I4's first half and L1 for layer-1 worlds only; the lexical steps T23–T26 outside the inductions (T27 is an `Item`, and the oracle's allocator skips are `WorldReach`/`SysReach` steps since kind2). `mv-refinement` relates physical reads to MVCC's ghost tables only; correspondence with layer-2 cells and publication bases assumes `mv-system-rep`, whose preservation (the `SysReach`/`MReach` simulation) is open."}]}

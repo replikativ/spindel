@@ -16,8 +16,7 @@
    The discharge does NOT count operations itself — examples that want
    a running total either look at `(count @log)` or maintain their own
    counter."
-  (:require [org.replikativ.spindel.dom.discharge :as disch]
-            [org.replikativ.spindel.dom.browser :as browser]))
+  (:require [org.replikativ.spindel.dom.discharge :as disch]))
 
 (defn- short-str
   "Truncate `v` to `n` characters for log display."
@@ -77,6 +76,9 @@
   (set-element! [_ addr el]
     (disch/set-element! inner addr el))
 
+  (remove-element! [_ addr]
+    (disch/remove-element! inner addr))
+
   (remove-children-range! [_ parent start-idx cnt]
     (swap! log conj {:op :remove-range :start start-idx :count cnt :type :remove})
     (disch/remove-children-range! inner parent start-idx cnt))
@@ -84,10 +86,3 @@
   (insert-children! [_ parent children start-idx]
     (swap! log conj {:op :insert-children :start start-idx :count (count children) :type :add})
     (disch/insert-children! inner parent children start-idx)))
-
-(defn make-logging-discharge
-  "Wrap a `browser/make-dom-discharge` with op-logging into `log`.
-
-   `log` is an atom holding a vector; each PDischarge call conj's one map."
-  [document log]
-  (->LoggingDischarge (browser/make-dom-discharge document) log))

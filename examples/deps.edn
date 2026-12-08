@@ -5,4 +5,4 @@
 
  :aliases
  {:dev {:extra-paths ["dev"]
-        :extra-deps {thheller/shadow-cljs {:mvn/version "2.28.10"}}}}}
+        :extra-deps {thheller/shadow-cljs {:mvn/version "3.5.5"}}}}}

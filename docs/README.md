@@ -1,33 +1,37 @@
-# Spindel Documentation
+# Spindel documentation
 
-This index organizes the documentation by topic. New to Spindel? Start
-with **Getting Started**, then **Concepts**.
+Start with [Getting started](getting-started.md) for a runnable JVM example. [Concepts](concepts.md) explains when a computation runs, what an edge retains, and how a fork sees its parent. The [API reference](api-reference.md) maps operations to their namespaces.
 
-## Getting Started
+## Read the guides in order
 
-- **[Main README](../README.md)** — project overview, install, quick start
-- **[Getting Started](getting-started.md)** — first-spin tutorial: setup, signals, effects, running tests
+1. [Getting started](getting-started.md) builds a counter you can observe at the REPL.
+2. [Writing portable spins](portable-spins.md) composes a cart from two spins and a task in one JVM and ClojureScript namespace.
+3. [Concepts](concepts.md) follows a change through the dependency graph.
+4. [Forking](forking.md) asks what the same computation reads in two worlds.
+5. [Savepoints](savepoints.md) branches a running task at a choice.
 
-## Core Concepts
+## Using the engine
 
-- **[Concepts](concepts.md)** — the mental model: spins, signals, checkpoints, effects, the drain queue, caching, glitch-free propagation. Read this before the guides.
-- **[Effects](effects.md)** — `await`, `track`, `yield`, deferred and mailbox synchronization
-- **[Incremental](incremental.md)** — deltaable collections, typed delta algebra, the `Interval` three-state contract
+| If you want to… | Read |
+|---|---|
+| Read signals, await work, and combine computations | [Effects](effects.md) and [Combinators](combinators.md) |
+| Apply signal updates incrementally | [Intervals and deltas](incremental.md) |
+| Keep mutable state in a world | [Atoms and signals](atoms.md) |
+| Run speculative work and release it | [Forking](forking.md) |
+| Resume a computation from a published site | [Savepoints](savepoints.md) |
+| Supply application-specific effect handlers | [Custom effects](custom-effects.md) |
+| Distribute values to subscribers | [Pub/sub](pubsub.md) |
+| Expose Spindel to interpreted Clojure | [SCI integration](sci-integration.md) |
+| Limit the lifetime of child tasks and worlds | [World scopes](world-scopes.md) |
+| Branch a registered store at a snapshot or checkpoint | [Historical workspaces](historical-workspaces.md) |
+| Mount a computation in a browser | [Browser examples](../examples/README.md) |
 
-## Guides
+## Design and verification
 
-- **[Combinators](combinators.md)** — `parallel`, `race`, `sleep`, `timeout`, `debounce`, `throttle`, `accumulate`
-- **[Custom Effects](custom-effects.md)** — register your own effects so they participate in spin macro expansion
-- **[Atoms](atoms.md)** — fork-safe, runtime-backed atoms
-- **[Forking](forking.md)** — O(1) copy-on-write contexts: `fork-context`, `snapshot-context`, `restore-snapshot`, serialization
-- **[Savepoints](savepoints.md)** — *design proposal*: one effect that publishes a checkpoint to a handler, in-process (fork, multi-shot) and portable (named resume); what `choose`, `factor`, SMC barriers and durable snapshots become
-- **[Pub/Sub](pubsub.md)** — `mult`, `pub`, buffers, async-sequence fan-out
-- **[Distributed](distributed.md)** — `defn-spin-remote`, `spin-remote`, the spin↔channel bridge, distributed-scope integration; convergent signal sync; workspace reflection + cross-system forking (`wire-topology!`, `fork-remote!`/`merge-fork-remote!`)
-- **[SCI Integration](sci-integration.md)** — sandboxed spin execution via the Small Clojure Interpreter
-- **[World Scopes and Search](world-scopes.md)** — finite families of canonical, isolated, affine worlds; MCTS. Inference over worlds is [foerster](https://github.com/replikativ/foerster).
+[What Spindel guarantees](guarantees.md) explains what you can rely on and links each guarantee to its rule in the specification. The [engine overview](engine.md) connects the public operations to the machinery that implements them. The [specification](engine-spec.md) defines the contract, including what a caller can observe when operations overlap. The [memory guide](engine-memory.md) explains row versions, epochs, and reclamation in the runtime.
 
-## Internals & Reference
+The [formal model](../formal/README.md) describes the abstract transitions and the kernel-checked theorems. The generated [proof status](../formal/STATUS.md) tracks their exact scope. The [readings](../formal/docs/readings.md) record where replay of the implementation still differs from the model.
 
-- **[Engine](engine.md)** — the implementation deep-dive: state shape, deterministic addressing, CPS / trampoline, executors and the drain loop, glitch-free propagation, the overlay backend, memory invariants and GC
-- **[Engine Formalism](engine-formalism.md)** — algebraic properties (`track` as comonad, `await` as monad, the delta algebra laws), flow-chart diagrams, and a correctness argument per reactive composition
-- **[API Reference](api-reference.md)** — namespace-by-namespace listing of every public function and macro
+For measured JVM and Node comparisons with Missionary and commands to reproduce them, see [Performance](performance.md).
+
+The [0.1 engine formalism](engine-formalism.md) states the algebraic laws of `track`, `await` and deltas; the specification adopts its Parts 1–3 where it gives no rule of its own. The [design history](history/engine-design-history.md) and the [structural savepoint benchmark](history/perf-savepoints.md) record how the engine came about.

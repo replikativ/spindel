@@ -1,0 +1,10 @@
+;; Per recorded sample: the fields its engine did not project yet (spindel.oracle/*legacy-absent*);
+;; spindel.oracle-fields-test checks this table against the samples.
+{"log-sample-10.edn" [[:comps :started] [:tasks :local]]
+ "log-sample-11.edn" [[:tasks :local]]
+ "log-sample-12.edn" [[:tasks :local]]
+ "log-sample-2.edn" [[:comps :started] [:tasks :inputs] [:tasks :local]]
+ "log-sample-3.edn" [[:comps :started] [:tasks :inputs] [:tasks :local]]
+ "log-sample-6.edn" [[:comps :started] [:tasks :local]]
+ "log-sample-8.edn" [[:comps :started] [:tasks :local]]
+ "log-sample-9.edn" [[:tasks :local]]}

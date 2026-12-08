@@ -31,25 +31,25 @@
                           delta-soundness invariant
                           `(apply old Δ) = new`.
 
-   See the namespace docstrings of `sequence_algebra.cljc` and
-   `map_algebra.cljc` for the concrete algebras and their delta shapes."
+   See the namespace docstring of `sequence_algebra.cljc` for the
+   sequence algebra and its delta shape."
   (:refer-clojure :exclude [merge]))
 
 ;; =============================================================================
 ;; Core protocol: structural delta algebra
 ;; =============================================================================
 
-(defprotocol DeltaAlgebra
+(defprotocol ^:no-doc DeltaAlgebra
   "Three methods that every delta algebra must implement. Element-level
    semantics live elsewhere — see `StateDiffable` and `Mergeable`."
 
-  (-apply-deltas [algebra old deltas]
+  (^:no-doc -apply-deltas [algebra old deltas]
     "Apply `deltas` to `old`, returning the resulting value.
 
      Must satisfy the three laws stated in the namespace docstring.
      For verified-no-change input the result is `old` unchanged.")
 
-  (-compose-deltas [algebra d1 d2]
+  (^:no-doc -compose-deltas [algebra d1 d2]
     "Return a single delta equivalent to applying d1 then d2.
 
      Must be associative. Composing with the algebra's empty element
@@ -57,37 +57,37 @@
        (compose-deltas a (empty-deltas a (size-after d1))) = d1
        (compose-deltas a (empty-deltas a (size-before d2)) d2) = d2")
 
-  (-empty-deltas [algebra context]
+  (^:no-doc -empty-deltas [algebra context]
     "Return the algebra's identity element. `context` is an opaque map
      that algebras may consult — sequence reads `:size`; scalar and
      set ignore it. The minimum useful context is `{}`."))
 
-(defprotocol DeltaAlgebraEmpty?
+(defprotocol ^:no-doc DeltaAlgebraEmpty?
   "Predicate for the identity-element of a delta algebra. Kept as its
    own protocol (rather than derived from `compose-deltas`) for clarity
    and dispatch speed. An implementor must guarantee:
      (-empty-deltas? algebra (-empty-deltas algebra anything)) → true"
 
-  (-empty-deltas? [algebra deltas]
+  (^:no-doc -empty-deltas? [algebra deltas]
     "True iff `deltas` is the algebra's identity element."))
 
 ;; =============================================================================
 ;; Optional protocols: element-relation-dependent operations
 ;; =============================================================================
 
-(defprotocol StateDiffable
+(defprotocol ^:no-doc StateDiffable
   "Algebras that can derive deltas from two states. Implementations may
    accept element relations via the `relations` map; absence means
    defaults (= for equality, identity for keys)."
 
-  (-state-diff [algebra a b relations]
+  (^:no-doc -state-diff [algebra a b relations]
     "Return deltas d such that `(apply-deltas algebra a d) = b`.
      The result is best-effort: a correct but possibly verbose delta
      (e.g. `{:change {0 …, 1 …, …}}` for a sequence) is acceptable;
      implementations may use the relations map to produce a more
      precise diff."))
 
-(defprotocol Mergeable
+(defprotocol ^:no-doc Mergeable
   "Algebras whose value type is a CRDT — i.e. forms a join-semilattice.
    Implementations must satisfy commutativity, associativity, and
    idempotence:
@@ -96,7 +96,7 @@
         = (merge-states a x (merge-states a y z))
      (merge-states a x x) = x"
 
-  (-merge-states [algebra a b relations]
+  (^:no-doc -merge-states [algebra a b relations]
     "Semilattice join of states a and b. Throws for algebras whose
      value type is not a CRDT."))
 
@@ -111,14 +111,9 @@
   (-apply-deltas algebra old deltas))
 
 (defn compose-deltas
-  "Compose two deltas under the given `algebra`. Associative; identity
-   element is `(empty-deltas algebra …)`. Variadic for convenience:
-   `(compose-deltas a)` is the empty delta; `(compose-deltas a d)` is `d`;
+  "Compose deltas under the given `algebra`, at least two. Associative;
+   identity element is `(empty-deltas algebra …)`.
    `(compose-deltas a d1 d2 d3 …)` left-folds."
-  ([algebra]
-   (-empty-deltas algebra {}))
-  ([_algebra d]
-   d)
   ([algebra d1 d2]
    (-compose-deltas algebra d1 d2))
   ([algebra d1 d2 & more]
@@ -141,6 +136,8 @@
   "Derive a delta that takes `a` to `b` under `algebra`. Optional
    `relations` map carries element-relations (`:eq-fn`, `:key-fn`).
    When omitted, defaults are: `:eq-fn` = `=`, `:key-fn` = `identity`.
+   Support is per algebra: the scalar algebra uses `:eq-fn`, the sequence
+   algebra ignores `relations`.
 
    The result d satisfies `(apply-deltas algebra a d) = b`."
   ([algebra a b]
@@ -148,7 +145,7 @@
   ([algebra a b relations]
    (-state-diff algebra a b (or relations {}))))
 
-(defn merge-states
+(defn ^:no-doc merge-states
   "Semilattice join of `a` and `b` under `algebra`. Optional `relations`
    map carries element-relations (`:tie-break` for LWW-style joins,
    `:eq-fn`, …). Throws for algebras whose value type is not a CRDT."
@@ -218,6 +215,8 @@
     ;; with proper commutative merges.
     b))
 
+#?(:clj (doseq [v [#'->ScalarAlgebra #'map->ScalarAlgebra]] (alter-meta! v assoc :no-doc true)))
+
 (def scalar-algebra
   "Singleton instance of `ScalarAlgebra`. Use this as the algebra for
    any reactive value with no internal structure (scalars, opaque
@@ -228,14 +227,14 @@
 ;; Helpers for testing and bridging
 ;; =============================================================================
 
-(defn scalar-noop?
+(defn ^:no-doc scalar-noop?
   "True iff `d` is the scalar algebra's identity element. Exposed for
    tests and for legacy code that needs to detect scalar no-change
    without going through the protocol."
   [d]
   (= no-change d))
 
-(defn scalar-replace
+(defn ^:no-doc scalar-replace
   "Construct a scalar `::replace` delta carrying `v`. Exposed so test
    code and combinators can build deltas without knowing the encoding."
   [v]
@@ -263,13 +262,11 @@
 ;; widening is deferred. This file's lift/lower handles map-only
 ;; paths today.
 ;;
-;; The map-algebra reference is supplied as a parameter so this file
-;; does not need to require map_algebra.cljc (which would create a
-;; cycle). Callers pass `map-algebra/map-algebra` as the
-;; `map-alg` argument.
+;; The map algebra is supplied by the caller as the `map-alg`
+;; argument; this namespace does not define one.
 ;; =============================================================================
 
-(defn lift
+(defn ^:no-doc lift
   "Wrap `inner-delta` in `:update` envelopes for each key in `path`.
 
    path        — non-empty vector of map keys, root-to-leaf order
@@ -300,7 +297,7 @@
                 :update {(peek remaining) {:algebra map-alg :delta acc}}}
                (pop remaining))))))
 
-(defn lower
+(defn ^:no-doc lower
   "Navigate a map-algebra delta to the inner delta at `path`.
 
    Returns `[leaf-alg inner-delta]` when the path resolves to an

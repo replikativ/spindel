@@ -1,258 +1,143 @@
-# Getting Started
+# Getting started
 
-This guide walks you through building a working reactive system with spindel, from setup to signal-driven re-execution.
+You'll create a counter, watch a computation follow it, and then fork the
+world to change the counter in two branches independently. For one example
+that runs unchanged on the JVM and Node, see
+[Writing portable spins](portable-spins.md).
 
-## Dependencies
+Start a JVM REPL with `clojure -M` from a checkout of Spindel and evaluate
+the examples in order.
 
-Add spindel to your `deps.edn`:
-
-```clojure
-{:deps {org.clojure/clojure    {:mvn/version "1.12.0"}
-        org.replikativ/spindel {:mvn/version "0.1.0"}}}
-```
-
-For ClojureScript, also add:
+## Set up
 
 ```clojure
-{:deps {org.clojure/clojurescript {:mvn/version "1.11.132"}
-        org.replikativ/spindel    {:mvn/version "0.1.0"}}}
+(ns getting-started
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! release-world! fork! in-world
+                     signal write! spin track value observe!]]
+            [org.replikativ.spindel.incremental.interval :as iv]))
+
+(def parent (world))
+(set-default-world! parent)
 ```
 
-## Require Namespaces
+A world holds signals, computations and tasks. Your program has one, so make
+it the default: everything you create at top level lands in it. `await` is
+Spindel's, so the namespace leaves out `clojure.core/await`.
 
-Spindel provides a convenience namespace that re-exports core APIs:
+## A signal and a spin
+
+A signal holds an input. A spin computes a value from inputs and caches it:
 
 ```clojure
-(require '[org.replikativ.spindel.core :as s :refer [spin signal await track]]
-         '[org.replikativ.spindel.engine.core :as ec])
+(def counter (signal 3))
+(def doubled (spin (* 2 (iv/get-new (track counter)))))
+
+(value doubled)
+;; => 6
 ```
 
-Or require individual namespaces for full control:
+`track` reads the signal and records that `doubled` depends on it. It
+returns an interval: the old and the new value, plus the edits between them
+when they are known. `iv/get-new` takes the new value. `value` asks for the
+result and waits for it (on the JVM; ClojureScript is below).
+
+The handles `counter` and `doubled` remember their world, so you can use them
+anywhere afterwards.
+
+## Keep the result under observation
+
+`value` asks once. `observe!` keeps asking: the spin stays live, and the
+callback receives each new result.
 
 ```clojure
-(require '[org.replikativ.spindel.engine.context :as ctx]
-         '[org.replikativ.spindel.engine.core :as ec]
-         '[org.replikativ.spindel.spin.cps :refer [spin]]
-         '[org.replikativ.spindel.signal :as sig :refer [signal]]
-         '[org.replikativ.spindel.effects.await :refer [await]]
-         '[org.replikativ.spindel.effects.track :refer [track]])
+(let [results (atom [])
+      both    (promise)
+      stop!   (observe! doubled
+                        (fn [v error?]
+                          (let [rs (swap! results conj (if error? [:error v] v))]
+                            (when (= 2 (count rs)) (deliver both rs)))))]
+  (try
+    (write! counter 4)
+    (deref both 5000 :timeout)
+    (finally (stop!))))
+;; => [6 8]
 ```
 
-## Create an Execution Context
+The first callback gets the current result. The write invalidates the cached
+result; because the observation keeps the spin in demand, it recomputes and
+the callback receives `8`. When writes come faster than delivery, an
+observer gets the newest result rather than every intermediate one.
 
-Every spindel program starts with an execution context. The context manages state, dependency tracking, and scheduling:
+Signals also work with the atom operations: `(reset! counter 4)` is
+`write!`, and `(swap! counter inc)` reads and writes in one step.
+
+`stop!` ends the observation. The `doubled` handle stays valid, and the next
+`value` asks again.
+
+## Fork the world
+
+A fork is a copy of the world that continues on its own. `in-world` gives you
+the child's copy of a handle:
 
 ```clojure
-(def context (s/create-execution-context))
+(let [child (fork! parent)]
+  (try
+    (let [child-counter (in-world child counter)
+          child-doubled (in-world child doubled)]
+      (write! counter 5)
+      (let [at-fork (value child-doubled)]
+        (write! child-counter 7)
+        [(value doubled) at-fork (value child-doubled)]))
+    (finally (release-world! child))))
+;; => [10 8 14]
 ```
 
-All spindel operations require a bound execution context. Bind it using `binding`:
+The child starts from the counter's value at the fork, `4`. Its first read of
+`child-doubled` sees that value even though the parent has already written
+`5`. Writing `7` in the child changes only the child's result. Releasing the
+child ends everything it still runs.
+
+When you are done, release the parent too:
 
 ```clojure
-(binding [ec/*execution-context* context]
-  ;; spindel operations here
-  )
+(release-world! parent)
+(set-default-world! nil)
 ```
 
-## First Signal
+`on-complete` tells you when a world's shutdown and cleanup have finished.
 
-Signals are mutable reactive values — like atoms that trigger re-execution when changed:
+## In ClojureScript
+
+ClojureScript has no blocking `value`. Ask for a result with `value-async`.
+Its callback takes the value and an error flag, like `observe!`'s:
 
 ```clojure
-(binding [ec/*execution-context* context]
-  (def counter (signal 0)))
+(ns counter-demo
+  (:require [org.replikativ.spindel.core
+             :refer [world set-default-world! release-world!
+                     signal spin track value-async]]
+            [org.replikativ.spindel.incremental.interval :as iv]))
+
+(def w (world))
+(set-default-world! w)
+
+(let [counter (signal 3)
+      doubled (spin (* 2 (iv/get-new (track counter))))]
+  (value-async doubled
+               (fn [v error?]
+                 (if error? (js/console.error v) (println v))
+                 (release-world! w))))
+;; prints 6
 ```
 
-Signals support the standard atom API:
+The function `value-async` returns withdraws the request. For continuing
+updates, `observe!` works the same way on both hosts.
 
-```clojure
-(binding [ec/*execution-context* context]
-  @counter          ;; => 0
-  (swap! counter inc)
-  @counter          ;; => 1
-  (reset! counter 0)
-  @counter)         ;; => 0
-```
+## Where to go next
 
-## First Spin
-
-Spins are cached reactive computations. Create one with the `spin` macro:
-
-```clojure
-(binding [ec/*execution-context* context]
-  (def doubled
-    (spin
-      (let [{:keys [new]} (track counter)]
-        (* 2 new)))))
-```
-
-Key points:
-- `track` reads a signal and registers a reactive dependency
-- `track` returns an interval with `:new` (current value), `:old` (previous value), and `:deltas`
-- The spin body re-executes automatically when tracked signals change
-
-Deref the spin to get its current value:
-
-```clojure
-(binding [ec/*execution-context* context]
-  @doubled)  ;; => 0
-```
-
-## Signal Updates Drive Re-execution
-
-When you update a signal, all spins that track it are marked dirty and re-execute on next deref:
-
-```clojure
-(binding [ec/*execution-context* context]
-  (swap! counter inc)   ;; counter = 1
-  @doubled              ;; => 2 (re-executed: (* 2 1))
-
-  (swap! counter inc)   ;; counter = 2
-  @doubled)             ;; => 4 (re-executed: (* 2 2))
-```
-
-Re-execution is **lazy** — spins don't re-execute until their result is needed.
-
-## Spin-to-Spin Dependencies with `await`
-
-Use `await` inside a spin to depend on another spin:
-
-```clojure
-(binding [ec/*execution-context* context]
-  (def tripled
-    (spin
-      (let [d (await doubled)]
-        (* 3 d)))))
-
-;; Dependency chain: counter -> doubled -> tripled
-(binding [ec/*execution-context* context]
-  @tripled              ;; => 12 (counter=2, doubled=4, tripled=12)
-
-  (reset! counter 10)
-  @tripled)             ;; => 60 (counter=10, doubled=20, tripled=60)
-```
-
-## Batching Signal Updates
-
-When updating multiple signals, use `batch` to collect all changes into a single reactive propagation:
-
-```clojure
-(binding [ec/*execution-context* context]
-  (def x (signal 0))
-  (def y (signal 0))
-
-  (def sum
-    (spin
-      (+ (:new (track x))
-         (:new (track y))))))
-
-;; Without batch: each swap! triggers a separate propagation
-;; With batch: one propagation after both updates
-(binding [ec/*execution-context* context]
-  (s/batch
-    (swap! x inc)
-    (swap! y inc))
-  @sum)  ;; => 2
-```
-
-## Cleanup
-
-When you're done with a context, stop it to clean up background threads:
-
-```clojure
-(s/stop-context! context)
-```
-
-For test code or scripts, use `close-context!` to also shut down the executor:
-
-```clojure
-(require '[org.replikativ.spindel.engine.context :as ctx])
-(ctx/close-context! context)
-```
-
-## Common Mistakes
-
-### Using `@` Instead of `await` Inside Spins
-
-```clojure
-;; WRONG — blocks the thread, breaks CPS, no dependency tracking
-(spin (let [x @some-spin] ...))
-
-;; CORRECT — CPS-transformed, tracks dependency, non-blocking
-(spin (let [x (await some-spin)] ...))
-```
-
-`@` (deref) is only for use **outside** spins (e.g., at the REPL or in non-reactive code). Inside spins, always use `await` for spins and `track` for signals.
-
-### Using `@` Instead of `track` for Signals
-
-```clojure
-;; WRONG — reads value but doesn't register reactive dependency
-(spin (let [x @my-signal] ...))
-
-;; CORRECT — registers dependency, spin re-executes on signal change
-(spin (let [{:keys [new]} (track my-signal)] ...))
-```
-
-### Forgetting to Bind Execution Context
-
-```clojure
-;; WRONG — throws "No execution context bound"
-@my-spin
-
-;; CORRECT
-(binding [ec/*execution-context* context]
-  @my-spin)
-```
-
-## Complete Example
-
-```clojure
-(require '[org.replikativ.spindel.core :as s :refer [spin signal await track]]
-         '[org.replikativ.spindel.engine.core :as ec])
-
-;; Setup
-(def ctx (s/create-execution-context))
-
-(binding [ec/*execution-context* ctx]
-  ;; State
-  (def items (signal []))
-  (def filter-text (signal ""))
-
-  ;; Derived computation
-  (def filtered-items
-    (spin
-      (let [all   (:new (track items))
-            query (:new (track filter-text))]
-        (if (empty? query)
-          all
-          (filterv #(clojure.string/includes? (:name %) query) all)))))
-
-  (def item-count
-    (spin
-      (count (await filtered-items))))
-
-  ;; Use it
-  (swap! items conj {:name "Apple"})
-  (swap! items conj {:name "Banana"})
-  (swap! items conj {:name "Avocado"})
-
-  (println "All items:" @item-count)        ;; => 3
-
-  (reset! filter-text "A")
-  (println "Filtered:" @item-count)         ;; => 2 (Apple, Avocado)
-
-  (reset! filter-text "Av")
-  (println "Filtered:" @item-count))        ;; => 1 (Avocado)
-
-;; Cleanup
-(s/stop-context! ctx)
-```
-
-## Next Steps
-
-- [Concepts](concepts.md) — Understand the mental model
-- [Effects](effects.md) — Deep dive into `await`, `track`, and `yield`
-- [Combinators](combinators.md) — `parallel`, `race`, `timeout`, and more
-- [Incremental](incremental.md) — Delta-tracking collections
-- [API Reference](api-reference.md) — Complete function listing
+- [Concepts](concepts.md) follows the counter through the dependency graph.
+- [Effects](effects.md) introduces tasks, `await` and streams.
+- [Forking](forking.md) covers fork ownership, merging and savepoints.
+- [API reference](api-reference.md) lists every operation.

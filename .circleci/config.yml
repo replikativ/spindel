@@ -3,6 +3,23 @@ version: 2.1
 orbs:
   tools: replikativ/clj-tools@0
 
+commands:
+  skip-unchanged-formal:
+    steps:
+      - run:
+          name: Skip on a branch whose formal/ and .circleci/ match its main merge base
+          command: .circleci/skip-unchanged-formal.sh apply
+  restore-proof-cache:
+    steps:
+      - run:
+          # A new proof cache each month (and with each formal/deps.edn), so stale entries do
+          # not accumulate; the first run of a month proves everything from its tactics.
+          name: Proof cache epoch
+          command: date -u +%Y-%m > /tmp/proof-cache-epoch
+      - restore_cache:
+          keys:
+            - formal-proof-cache-v2-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-
+
 jobs:
   prepare:
     executor: tools/clojurecli
@@ -10,8 +27,8 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - spindel-ci-deps-v1-{{ checksum "deps.edn" }}-{{ checksum ".circleci/config.yml" }}
-            - spindel-ci-deps-v1-
+            - spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
+            - spindel-ci-deps-
             - deps-{{ checksum "deps.edn" }}
             - deps-
       - run:
@@ -22,8 +39,14 @@ jobs:
             clojure -P -M:format
             clojure -P -T:build
             clojure -P -M:cljs
+            (cd formal && clojure -P -M:test:oracle)
+      - run:
+          # Decided here, where the checkout's credentials are; the formal jobs read the marker
+          # it leaves in the workspace (.circleci/skip-unchanged-formal.sh).
+          name: Decide whether a branch's formal checks may be skipped
+          command: .circleci/skip-unchanged-formal.sh decide
       - save_cache:
-          key: spindel-ci-deps-v1-{{ checksum "deps.edn" }}-{{ checksum ".circleci/config.yml" }}
+          key: spindel-ci-deps-{{ checksum "deps.edn" }}-{{ checksum "formal/deps.edn" }}-{{ checksum ".circleci/config.yml" }}
           paths:
             - /home/circleci/.m2
             - /home/circleci/.gitlibs
@@ -44,7 +67,201 @@ jobs:
             - .npm
             - replikativ
 
+  weekly-engine-baseline:
+    executor: tools/clojurecli
+    resource_class: medium
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - weekly-baseline-v1-
+      - run:
+          name: Skip revisions that already passed the weekly baseline
+          command: |
+            if [[ -f /tmp/previous-spindel-baseline/revision && $(cat /tmp/previous-spindel-baseline/revision) == "$CIRCLE_SHA1" ]]; then
+              circleci-agent step halt
+              exit 0
+            fi
+            # CircleCI posts a commit status for each job on this public repo.
+            # Check all statuses, including earlier runs of the same job.
+            url="https://api.github.com/repos/replikativ/spindel/commits/${CIRCLE_SHA1}/statuses"
+            for ((page=1; ; page++)); do
+              if ! statuses=$(curl -fsS --retry 2 "$url?per_page=100&page=$page"); then
+                echo "Status history unavailable; running the baseline."
+                break
+              fi
+              if printf '%s' "$statuses" | jq -e 'any(.[]; .context == "ci/circleci: weekly-engine-baseline" and .state == "success")' >/dev/null; then
+                circleci-agent step halt
+                break
+              fi
+              if [[ $(printf '%s' "$statuses" | jq length) -lt 100 ]]; then break; fi
+            done
+      - restore_cache:
+          keys:
+            - spindel-ci-deps-
+      - run:
+          name: JVM performance baseline
+          command: |
+            set -eo pipefail
+            mkdir -p /tmp/spindel-weekly
+            git rev-parse HEAD > /tmp/spindel-weekly/revision
+            {
+              sha256sum bin/engine-baseline dev/scripts/weekly-perf/*.clj dev/scripts/weekly-perf/foerster/deps.edn
+              java -version 2>&1
+              uname -m
+              lscpu | grep -E '^Model name:'
+            } > /tmp/spindel-weekly/environment
+            bin/engine-baseline engine | tee /tmp/spindel-weekly/engine.edn
+            bin/engine-baseline inference | tee /tmp/spindel-weekly/inference.edn
+            clojure -M dev/scripts/weekly-perf/report.clj /tmp/spindel-weekly /tmp/previous-spindel-baseline | tee /tmp/spindel-weekly/summary.txt
+      - run:
+          name: Multiverse isolation, scheduling and SCI lifecycle benchmarks
+          command: |
+            set -eo pipefail
+            clojure -J-Xms512m -J-Xmx512m -M:sci:multiverse sci-cost 64 8 > /tmp/spindel-weekly/multiverse-sci-cost.edn
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse concurrent 128 8 16 > /tmp/spindel-weekly/multiverse-concurrent.edn
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse showcase 32 5 42 > /tmp/spindel-weekly/multiverse-showcase.csv
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse 256 5 42 > /tmp/spindel-weekly/multiverse.edn
+            clojure -J-Xms512m -J-Xmx512m -M:multiverse history > /tmp/spindel-weekly/multiverse-history.edn
+      - run:
+          name: Extended engine and model comparison
+          no_output_timeout: 20m
+          command: |
+            set -eo pipefail
+            cd formal
+            # A repeat on this revision uses the same generated programs.
+            seed=$((16#${CIRCLE_SHA1:0:7}))
+            for pool in default savepoint; do
+              timeout 35m clojure -J-Xmx1g -J-Xss16m -M:oracle "{:pool :$pool :seed $seed :count 256 :seconds 1200}" | tee "/tmp/spindel-weekly/$pool.log"
+            done
+      - run:
+          name: Keep measurements for the next weekly comparison
+          command: |
+            mkdir -p /tmp/previous-spindel-baseline
+            cp /tmp/spindel-weekly/{revision,environment,engine.edn,inference.edn} /tmp/previous-spindel-baseline/
+      - save_cache:
+          key: weekly-baseline-v1-{{ .Revision }}
+          paths:
+            - /tmp/previous-spindel-baseline
+      - store_artifacts:
+          path: /tmp/spindel-weekly
+          destination: weekly
+      - store_artifacts:
+          path: formal/test/spindel/oracle/failures
+          destination: oracle-failures
+
+  node-lifetime-gc:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - run:
+          name: Verify ownership under real Node garbage collection
+          command: bin/run-lifetime-gc
+
+  unittest-rule-r:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - run:
+          name: JVM tests with Rule R checked against the reference live set at every commit
+          command: clojure -J-Dspindel.verify.rule-r=true -M:test
+      - run:
+          name: Scheduling explorer taint control, in a JVM of its own
+          command: clojure -X:test :nses '[org.replikativ.spindel.tests.sched-explore-test]' :includes '[:taint]'
+
+  abi-cljs:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - run:
+          name: Check the macro ABI of an external CLJS consumer and run it advanced on Node
+          command: bin/run-abi-cljs
+
+  # The formal checks run as five parallel jobs. formal-proofs-1 and -2 kernel-check the model
+  # and its proofs (formal/src, formal/proof), each namespace in one shard, its tactics run with
+  # no cache. formal runs every formal test but kernel-replay-test, on the proofs loaded from the
+  # proof cache; formal-replay runs kernel-replay-test, which loads only the model, with no cache.
+  # formal-oracle runs the engine-log oracle. Together they check what `cd formal && clojure
+  # -M:test` and the oracle step checked in one job. See formal/test/spindel/ci.clj.
+  # The release gate runs `cd formal && clojure -M:test` once with no proof cache.
+  formal-proofs:
+    executor: tools/clojurecli
+    parameters:
+      shard:
+        type: integer
+    environment:
+      ANSATZ_PROOF_CACHE: /home/circleci/proof-cache
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - skip-unchanged-formal
+      - restore-proof-cache
+      - run:
+          name: Kernel-check proof shard << parameters.shard >> (formal/src, formal/proof)
+          command: cd formal && timeout 40m clojure -M:test:ci proofs << parameters.shard >>
+
+  formal:
+    executor: tools/clojurecli
+    environment:
+      ANSATZ_PROOF_CACHE: /home/circleci/proof-cache
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - skip-unchanged-formal
+      - restore-proof-cache
+      - run:
+          name: Formal tests except kernel-replay-test, on the proofs from the proof cache
+          command: cd formal && timeout 40m clojure -M:test:ci tests -r '^(?!spindel\.kernel-replay-test$).*-test$'
+      - save_cache:
+          key: formal-proof-cache-v2-{{ checksum "formal/deps.edn" }}-{{ checksum "/tmp/proof-cache-epoch" }}-{{ .Revision }}
+          paths:
+            - /home/circleci/proof-cache
+
+  formal-replay:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - skip-unchanged-formal
+      - run:
+          name: Kernel-replay certificates (kernel-replay-test, on the model only, no proof cache)
+          command: cd formal && timeout 40m clojure -M:test -n spindel.kernel-replay-test
+
+  formal-oracle:
+    executor: tools/clojurecli
+    steps:
+      - attach_workspace:
+          at: /home/circleci/
+      - run:
+          # One JVM for all oracle checks. The oracle loads the model (formal/src) only, not
+          # the proofs (formal/proof), which formal-proofs-* kernel-check. The checks run
+          # in order and the first divergence exits non-zero.
+          # :families? runs two root families with colliding ids, interleaved, plus refused
+          # cross-family operations, and replays each family's journal on its own.
+          name: Fork/write schedules and generated engine oracle smokes (default and retention-cycle pools, two families, with determinism)
+          command: >-
+            cd formal && timeout 50m clojure -M:oracle
+            '{:fork-write? true}'
+            '{:count 32 :seconds 300}'
+            '{:determinism? true :count 32 :seconds 300}'
+            '{:pool :cycle :count 16 :seconds 300}'
+            '{:pool :cycle :determinism? true :count 16 :seconds 300}'
+            '{:families? true :count 32 :seconds 600}'
+            '{:families? true :determinism? true :count 16 :seconds 300}'
+
 workflows:
+  weekly-engine-checks:
+    triggers:
+      - schedule:
+          cron: "17 8 * * 1"
+          filters:
+            branches:
+              only: main
+    jobs:
+      - weekly-engine-baseline
   build-test-and-deploy:
     jobs:
       - prepare:
@@ -67,6 +284,42 @@ workflows:
           context: docker-deploy
           requires:
             - tools/build
+      - unittest-rule-r:
+          context: docker-deploy
+          requires:
+            - tools/build
+      - abi-cljs:
+          context: docker-deploy
+          requires:
+            - tools/build
+      - node-lifetime-gc:
+          context: docker-deploy
+          requires:
+            - tools/build
+      - formal-proofs:
+          name: formal-proofs-1
+          shard: 1
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal-proofs:
+          name: formal-proofs-2
+          shard: 2
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal:
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal-replay:
+          context: docker-deploy
+          requires:
+            - tools/setup
+      - formal-oracle:
+          context: docker-deploy
+          requires:
+            - tools/setup
       - tools/deploy:
           context:
             - clojars-deploy
@@ -77,7 +330,15 @@ workflows:
           requires:
             - tools/format
             - tools/unittest
+            - unittest-rule-r
             - tools/cljstest
+            - node-lifetime-gc
+            - abi-cljs
+            - formal-proofs-1
+            - formal-proofs-2
+            - formal
+            - formal-replay
+            - formal-oracle
       - tools/release:
           context:
             - github-token

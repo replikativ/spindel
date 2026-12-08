@@ -3,127 +3,49 @@
 {:deps {:aliases [:cljs]}
 
  :builds
- {;; Focused compiler/collection integration regressions on node.
+ {;; Focused compiler and effect-scope regressions on node: binding
+  ;; conveyance across suspension, lexical cleanup scopes and operation
+  ;; effects.
   :collection-test
   {:target :node-test
    :output-to "target/collections-test.js"
-   :ns-regexp "org.replikativ.spindel.(spin.hof|engine.cont-cancellation)-test"
+   :ns-regexp "org.replikativ.spindel.tests.(binding-cljc|lexical-cleanup|await-op-cljs)-test"
    :compiler-options {:optimizations :none :elide-asserts false}}
 
   ;; Local test runner: `npx shadow-cljs compile test` (or `watch test`).
-  ;; :autorun true → runs the tests as soon as compile completes.
+  ;; The hook checks the Node exit status and test summary after each build.
   :test
   {:target :node-test
    :output-to "target/test.js"
    :ns-regexp "-test$"
-   :autorun true
+   :build-hooks [(org.replikativ.spindel.node-test-build/run-tests)]
    :compiler-options {:optimizations :none}}
 
   ;; CI build, called by the replikativ/clj-tools@0 orb's tools/build
   ;; (`npx shadow-cljs compile ci`) and then run by tools/cljstest via
-  ;; bin/run-cljstests (`shadow-cljs release ci && node out/ci-tests.js`).
+  ;; bin/run-cljstests (release build and a checked Node test run; the
+  ;; Node lifetime GC probe is bin/run-lifetime-gc).
   ;; No :autorun — the test runner is invoked as a separate CI step.
   ;; No :optimizations override — `release` needs a real optimization
   ;; level (defaults to :simple for :node-test). Mirrors superficie.
   ;; `:elide-asserts false` keeps `(assert …)` forms in the test
-  ;; bundle so assertion tests (e.g. partitioned's power-of-2 check)
-  ;; still fire under release-mode optimization.
+  ;; bundle so assertion tests still fire under release-mode optimization.
   :ci
   {:target :node-test
    :output-to "out/ci-tests.js"
    ;; Keep test failures visible within CircleCI's 400 kB step output limit.
    :main org.replikativ.spindel.ci-runner/main
    :ns-regexp "-test$"
-   ;; `:useless-code` off: Closure reports the state machines core.async's `go`
-   ;; generates (spindel's own, konserve's, kabel's) as unreachable code. konserve's
-   ;; builds turn it off for the same reason.
+   ;; `:useless-code` off: Closure reports the state machines of `go`
+   ;; blocks in dependencies as unreachable code.
    :compiler-options {:elide-asserts false
                       :closure-warnings {:useless-code :off}}}
 
   ;; The differential DOM fuzzer and its pinned regressions alone
-  ;; (dom/differential_fuzz*_test.cljs), without the rest of the suite:
+  ;; (tests/dom/differential_fuzz_test.cljs), without the rest of the suite:
   ;; `npx shadow-cljs compile dom-fuzz && node target/dom-fuzz.js`.
-  ;; Knobs (SPINDEL_FUZZ_TRIALS, _SEED, …) are environment variables read
-  ;; at run time — see the test namespace's docstring.
   :dom-fuzz
   {:target :node-test
    :output-to "target/dom-fuzz.js"
    :ns-regexp "differential-fuzz.*-test$"
-   :compiler-options {:optimizations :none}}
-
-  :native-cell-gc
-  {:target :node-script
-   :output-to "out/native-cell-gc.js"
-   :main org.replikativ.spindel.engine.native-cell-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-deferred-gc
-  {:target :node-script
-   :output-to "out/native-deferred-gc.js"
-   :main org.replikativ.spindel.engine.native-deferred-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-operation-gc
-  {:target :node-script
-   :output-to "out/native-operation-gc.js"
-   :main org.replikativ.spindel.engine.native-operation-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-mailbox-gc
-  {:target :node-script
-   :output-to "out/native-mailbox-gc.js"
-   :main org.replikativ.spindel.engine.native-mailbox-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-timer-gc
-  {:target :node-script
-   :output-to "out/native-timer-gc.js"
-   :main org.replikativ.spindel.engine.native-timer-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-release-gc
-  {:target :node-script
-   :output-to "out/native-release-gc.js"
-   :main org.replikativ.spindel.engine.native-release-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :native-execution-scope-gc
-  {:target :node-script
-   :output-to "out/native-execution-scope-gc.js"
-   :main org.replikativ.spindel.engine.native-execution-scope-gc-probe/-main
-   :compiler-options {:optimizations :advanced}}
-
-  :lib
-  {:target :node-library
-   :output-to "target/spindel.js"
-   :exports {:default org.replikativ.spindel.core}}
-
-  :browser-test
-  {:target :browser-test
-   :test-dir "target/browser-test"
-   :ns-regexp "-test$"
-   :runner-ns shadow.test.browser}
-
-  ;; cljs(node) client for the cross-RUNTIME bidirectional sync proof — connects to
-  ;; the JVM cross-runtime-server over a real websocket (kabel node transport).
-  ;; Run via test/scripts/cross-runtime.sh (starts the JVM server, then this client).
-  :cross-runtime-client
-  {:target :node-script
-   :output-to "target/cross-runtime-client.js"
-   :main org.replikativ.spindel.distributed.cross-runtime-client/-main}
-
-  ;; cljs(node) client that runs the full fork-remote!→write→merge-fork-remote!
-  ;; lifecycle against a REAL local datahike (memory) system, then publishes the
-  ;; merged item-names to the JVM server. Run via test/scripts/cross-runtime-fork.sh.
-  :cross-runtime-fork-client
-  {:target :node-script
-   :output-to "target/cross-runtime-fork-client.js"
-   :main org.replikativ.spindel.distributed.cross-runtime-fork-client/-main}
-
-  ;; cljs(node) client for the DURABLE cross-runtime proof — a node-filestore G-Set
-  ;; syncs the server's value+nodes over one fressian wire, then survives a cold restart.
-  ;; Run via test/scripts/cross-runtime-durable.sh.
-  :cross-runtime-durable-client
-  {:target :node-script
-   :output-to "target/cross-runtime-durable-client.js"
-   :main org.replikativ.spindel.distributed.cross-runtime-durable-client/-main}}}
+   :compiler-options {:optimizations :none}}}}

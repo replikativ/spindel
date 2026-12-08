@@ -1,16 +1,19 @@
 (ns org.replikativ.spindel.dom.browser
-  "Browser discharge implementation for applying vdom to real DOM.
+  "The browser discharge: applies commits to a real DOM (a
+  browser, or jsdom in Node). Engine-free: the same DOMDischarge as
+  dom.browser, without the old engine's mount helpers; mount with
+  `dom.render/render!`.
 
-  Works in browser environments and with jsdom in Node.js.
+    (render/render! container root (browser/make-dom-discharge js/document))
 
-  Usage:
-    (def d (browser/make-dom-discharge js/document))
-    (disch/render-initial! d vdom)
-    ;; Later, after vdom updates:
-    (refresh! d updated-vdom)"
+  The mount's host needs (deferred effects as macrotasks, clearing the
+  container, the :value/:checked properties) come from dom.render's
+  default PMountHost on JS.
+
+  The public name is `make-dom-discharge`. The `DOMDischarge` record, its
+  factories and its fields are not API."
   (:require [clojure.string :as str]
-            [org.replikativ.spindel.dom.discharge :as disch]
-            [org.replikativ.spindel.dom.commit :as commit]))
+            [org.replikativ.spindel.dom.discharge :as disch]))
 
 ;; =============================================================================
 ;; SVG namespace support
@@ -34,7 +37,7 @@
 ;; DOM Discharge Implementation
 ;; =============================================================================
 
-(defrecord DOMDischarge [document elements]
+(defrecord ^:no-doc DOMDischarge [document elements]
   disch/PDischarge
 
   (create-element! [_ vnode]
@@ -233,7 +236,13 @@
     (swap! elements assoc addr el))
 
   (remove-element! [_ addr]
-    (swap! elements dissoc addr)))
+    (swap! elements dissoc addr))
+
+  (remove-children-range! [this parent start n]
+    (disch/default-remove-children-range! this parent start n))
+
+  (insert-children! [this parent children start]
+    (disch/default-insert-children! this parent children start)))
 
 ;; =============================================================================
 ;; Constructor
@@ -247,62 +256,7 @@
   [document]
   (->DOMDischarge document (atom {})))
 
-;; =============================================================================
-;; Convenience Functions
-;; =============================================================================
-
-(defn mount!
-  "Mount vdom tree to a container element.
-
-  Returns the discharge for later updates."
-  [container vdom]
-  (let [doc (.-ownerDocument container)
-        discharge (make-dom-discharge doc)]
-    ;; mount refs fire once the root is attached and the caches seeded (R5)
-    (disch/with-mount-effects
-      (fn []
-        (when-let [root-el (binding [disch/*rendered-addrs* (atom {})]
-                             (disch/render-initial! discharge vdom))]
-          (.appendChild container root-el)
-          (disch/subtree-attached!))
-        ;; seed the per-address caches from the mounted tree so a later
-        ;; `refresh!` (commit-time reconciliation) diffs against reality
-        (commit/seed-subtree-caches! vdom)))
-    discharge))
-
-(defn refresh!
-  "Update the DOM tree with new vdom via commit-time reconciliation: the
-   new tree is diffed against the committed per-address caches at the
-   point of writing (dom/commit), and the caches advance in the same step.
-
-   The 3-arity also passes `prev-vdom` — the tree the LAST refresh (or
-   mount!) installed — so addresses it held that the new tree does not are
-   RETIRED (caches + element-registry entries). The 2-arity applies the
-   reconciliation only; callers who track their previous tree should
-   prefer the 3-arity."
-  ([discharge new-vdom]
-   (binding [disch/*rendered-addrs* (atom {})]
-     (commit/commit-reconcile! discharge new-vdom)))
-  ([discharge prev-vdom new-vdom]
-   (binding [disch/*rendered-addrs* (atom {})]
-     (commit/commit-update! discharge prev-vdom new-vdom))))
-
-(defn unmount!
-  "Unmount a vdom tree from the DOM.
-
-   discharge: The discharge returned from mount!
-
-   Clears the element tracking. The actual DOM elements remain
-   in place - caller should remove the container if needed."
-  [discharge]
-  (reset! (:elements discharge) {}))
-
-(defn get-html
-  "Get the innerHTML of an element (useful for testing)."
+(defn ^:no-doc get-html
+  "The innerHTML of an element (tests)."
   [el]
   (.-innerHTML el))
-
-(defn get-outer-html
-  "Get the outerHTML of an element (useful for testing)."
-  [el]
-  (.-outerHTML el))

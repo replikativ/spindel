@@ -1,381 +1,182 @@
 # Effects
 
-Effects are the mechanism through which spins interact with the outside world — other spins, signals, and async sequences. The `spin` macro recognizes effect calls as CPS breakpoints, transforming them into non-blocking suspension points.
+A body (`spin`, `task` or `aseq`) is ordinary Clojure code that can stop and
+wait without blocking a thread. The places where it can stop are its
+*effects*: `await`, `track`, `sleep`, `take!` and a few more. The body macros
+rewrite the code around each effect so the engine can suspend it there and
+resume it later, possibly on another thread.
 
-## Built-in Effects
+Write effects directly in the body. A function you pass to `map` or `filter`
+is not part of the body, so an effect inside it cannot suspend anything: use
+`loop`/`recur`, or give each item its own `spin` or `task`. Host code outside
+any body asks for results with `value` (JVM), `value-async` or `observe!`.
 
-### `await` — Spin-to-Spin Dependency
+For a worked example that runs on both hosts, see
+[Writing portable spins](portable-spins.md).
 
-`await` suspends the current spin until a child spin, deferred, or mailbox produces a value. It also registers a dependency so the parent re-executes when the child changes.
-
-```clojure
-(require '[org.replikativ.spindel.effects.await :refer [await]])
-
-(spin
-  (let [x (await child-spin)
-        y (await other-spin)]
-    (+ x y)))
-```
-
-**Supported types:**
-
-| Type | Behavior |
-|------|----------|
-| Spin | Awaits completion, tracks dependency. Fast path if already cached. |
-| Deferred | Suspends until value delivered via `deliver!` |
-| Mailbox | Suspends until message posted via `post!` |
-| SignalRef | **Error** — use `track` instead |
-
-**Fast path**: If the awaited spin is already completed and cached, `await` returns the cached value immediately without suspending.
-
-**Reactive re-execution**: When an awaited child spin changes (e.g., because one of its tracked signals changed), the parent is marked dirty and re-executes on next deref.
-
-**Cancellation check**: `await` checks if the current spin has been cancelled. If so, it throws `::spin-cancelled` instead of proceeding.
-
-### `track` — Signal-to-Spin Dependency
-
-`track` reads a signal's current value and registers a reactive dependency. The spin re-executes when the signal changes.
+## Set up
 
 ```clojure
-(require '[org.replikativ.spindel.effects.track :refer [track]])
+(ns effects
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! release-world!
+                     spin task aseq await await-all await-any track sleep
+                     signal write! value value-async
+                     deferred deliver! mailbox post! take! semaphore acquire! release-permit!
+                     stream position append! close! from-coll]]
+            [org.replikativ.spindel.incremental.interval :as iv]))
 
-(spin
-  (let [{:keys [new old deltas]} (track my-signal)]
-    ;; new: current value
-    ;; old: value at previous execution
-    ;; deltas: structural changes (for deltaable collections)
-    (process new)))
+(def w (world))
+(set-default-world! w)
 ```
 
-**Return value**: An `Interval` with three perspectives:
+## Await
+
+`(await h)` waits for a computation, a task, a deferred or a stream position.
+`(await-all hs)` waits for all of them and returns their results in input
+order; `(await-any hs)` returns the first to complete. Both are effects
+themselves, like `await`:
 
 ```clojure
-;; Map destructuring
-(let [{:keys [new old deltas]} (track sig)] ...)
-
-;; Sequential destructuring
-(let [[new-val old-val deltas] (track sig)] ...)
-
-;; Just the current value
-(let [val @(track sig)] ...)
+(let [slow (task (sleep 30) :slow)
+      fast (task (sleep 5) :fast)]
+  (value (task [(await-any [slow fast])
+                (await-all [slow fast])])))
+;; => [:fast [:slow :fast]]
 ```
 
-| Field | Description |
-|-------|-------------|
-| `:new` | Current signal value |
-| `:old` | Value at previous spin execution (nil on first run) |
-| `:deltas` | Structural changes since last run (for deltaable collections) |
+When several are already complete, `await-any` takes the first in input
+order.
 
-**Delta shape depends on what you're tracking**:
+What `await` means depends on where it runs. A task runs once, so its
+`await` is a one-shot wait. A spin is reactive, so when it awaits a
+computation whose result can change, it depends on it and runs again when
+that result changes.
 
-- If the signal contains a **deltaable collection** (`d/deltaable-vector`,
-  `-map`, `-set`), `:deltas` is the raw per-mutation vocabulary —
-  the *input edge* of the pipeline:
+## Track
 
-  ```clojure
-  [{:delta :add    :path [idx-or-key] :value v}
-   {:delta :update :path [idx-or-key] :value v :old-value old-v}
-   {:delta :remove :path [idx-or-key] :value v}]
-  ```
-
-- If you tracked a **typed-combinator interval** (e.g. an `imap`/`ifilter`
-  result), `:deltas` is the combinator's algebra-specific record — a
-  SequenceAlgebra `{:degree :grow :shrink :permutation :change :freeze}`,
-  a MapAlgebra `{:assoc :dissoc :update}`, or a ScalarAlgebra
-  `::no-change | [::replace v]`.
-
-- `nil` means "I don't know what changed — recompute from `:new`".
-
-See [incremental.md](incremental.md) for the full typed delta algebra
-and the 3-state `:deltas` contract.
-
-**Cancellation check**: Like `await`, `track` checks cancellation before proceeding.
-
-### `yield` — Async Sequence Generation
-
-`yield` emits a value in an async sequence generator. Only usable inside `gen-aseq`.
+`(track s)` reads a signal and makes the spin depend on it. It returns an
+[interval](incremental.md#intervals); `iv/get-new` (or `:new`) is the current
+value:
 
 ```clojure
-(require '[org.replikativ.spindel.seq.core :refer [gen-aseq yield]])
-
-(def numbers
-  (gen-aseq
-    (yield 1)
-    (yield 2)
-    (yield 3)))
+(let [celsius    (signal 21)
+      fahrenheit (spin (+ 32 (/ (* 9 (iv/get-new (track celsius))) 5)))
+      before     (value fahrenheit)]
+  (write! celsius 25)
+  [before (value fahrenheit)])
+;; => [349/5 77]
 ```
 
-Each `yield` suspends the generator until the consumer requests the next value via `anext`. See [async sequences in Getting Started](getting-started.md) for consumption patterns.
+In a task, `track` reads the current value once and subscribes to nothing.
 
-**`yield` outside `gen-aseq`**: Throws an error. The yield handler is only bound inside `gen-aseq` bodies.
+## Async sequences
 
-## Async Sequences
-
-### `gen-aseq`
-
-Generate a lazy async sequence:
+`(aseq [state initial] body…)` makes a pull sequence. Each step may use
+effects and returns `[value next-state]`, or nil to end:
 
 ```clojure
-(def countdown
-  (gen-aseq
-    (loop [n 5]
-      (when (pos? n)
-        (yield n)
-        (recur (dec n))))))
+(value (sp/into [] (aseq [n 0]
+                     (when (< n 3)
+                       (sleep 1)
+                       [n (inc n)]))))
+;; => [0 1 2]
 ```
 
-**Cold semantics**: Each consumer (via `anext`) gets independent execution. Multiple consumers see independent sequences.
+Reading a position gives `[value next-position]`, or nil at the end. Each
+position is realized once per world and shared by all its readers. A nil
+element is fine inside the pair.
 
-**Spin integration**: You can `await` spins inside `gen-aseq`:
+The sequence functions have their Clojure names: `map`, `filter`, `keep`,
+`mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe`, `concat`,
+`merge`, `reductions`, `reduce`, `into`, plus `from-coll`. They clash with
+`clojure.core`, so call them through the `sp` alias. They take a position or a
+plain collection, which they read lazily. A [push stream](pubsub.md) supplies
+positions the same way. Any other handle (a signal, a task, a computation) is
+refused with a hint. Without the source argument, `map`, `filter`, `keep`,
+`mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` return
+transducers; see [Sequences](api-reference.md#sequences).
+
+## A pipeline over a stream
+
+A sequence function takes a position and returns a position, so a pipeline
+works the same over a push stream, a pull sequence or a collection:
 
 ```clojure
-(def processed
-  (gen-aseq
-    (loop [n 0]
-      (when (< n 3)
-        (let [result (await (fetch-data n))]
-          (yield (* 2 result))
-          (recur (inc n)))))))
+(defn high-readings-in-celsius [readings]
+  (->> readings
+       (sp/filter #(>= (:fahrenheit %) 68))
+       (sp/map #(assoc % :celsius (/ (* 5 (- (:fahrenheit %) 32)) 9)))
+       (sp/take 2)))
+
+(let [source (stream)
+      result (sp/into [] (high-readings-in-celsius (position source)))]
+  (doseq [f [50 68 77 86]]
+    (append! source {:fahrenheit f}))
+  (close! source)
+  (value result))
+;; => [{:fahrenheit 68, :celsius 20} {:fahrenheit 77, :celsius 25}]
 ```
 
-### `for` — Async Sequence Comprehension
+Each stage pulls only what the next one needs. To test the same pipeline on
+fixed data, pass a collection or `(from-coll readings)`. On an open stream,
+`sp/take` lets a consumer finish after a known number of elements.
 
-Like `clojure.core/for` but for async sequences, with spindel effect support:
+## Hand-offs between bodies
+
+Three sources let bodies hand values to each other:
+
+| Primitive | Producer side | In a body |
+|---|---|---|
+| deferred | `(deferred)`, then `(deliver! d v)` once | `(await d)` |
+| mailbox (FIFO) | `(mailbox)`, then `(post! m v)` | `(take! m)` takes one message |
+| semaphore | `(semaphore n)`; `(release-permit! s)` returns a permit | `(acquire! s)` takes a permit |
 
 ```clojure
-(require '[org.replikativ.spindel.seq.core :as seq-core])
-
-(spin
-  (let [aseq (seq-core/for [x [1 2 3]
-                            :when (odd? x)]
-               (await (async-double x)))]
-    ;; Consume with anext
-    (loop [s aseq acc []]
-      (if-let [[v rest] (await (seq-core/anext s))]
-        (recur rest (conj acc v))
-        acc))))
-;; => [2 6]
+(let [ready (deferred)
+      inbox (mailbox)
+      consumer (task [(await ready) (take! inbox) (take! inbox)])]
+  (post! inbox :first)
+  (post! inbox :second)
+  (deliver! ready :go)
+  (value consumer))
+;; => [:go :first :second]
 ```
 
-Supports all `for` modifiers: `:let`, `:when`, `:while`, and multiple bindings.
+A deferred can be awaited by any number of bodies; each mailbox message goes
+to exactly one taker.
 
-### Consuming Async Sequences
+## Work outside the world
 
-Use `anext` to consume one element at a time:
+`(sleep ms)` parks a body on a timer. `(sp/offload f)` runs a plain function
+outside the world, on the world's executor, and parks the body until it
+returns, which is how blocking IO belongs in a body. On the JVM pass
+`{:pool executor}` to choose the threads; on ClojureScript there is no other
+thread, and a returned promise is awaited. `(sp/external start)` wraps a callback-driven operation,
+and `(sp/await-op op)` one that takes success and error callbacks. See
+[Custom effects](custom-effects.md) for the callback contract and
+[Savepoints](savepoints.md) for publishing the rest of a body.
+
+## Read a result from host code
+
+On the JVM, `value` blocks: `(value h)`, or `(value h timeout-ms fallback)`.
+In a browser or Node, ask with `value-async`. Its callback takes the value and
+an error flag; it may run at once if the result is ready:
 
 ```clojure
-(require '[org.replikativ.spindel.seq.core :as seq-core])
-
-(spin
-  ;; anext returns [value rest-seq] or nil (end of sequence)
-  (let [[v1 rest1] (await (seq-core/anext my-seq))
-        [v2 rest2] (await (seq-core/anext rest1))]
-    [v1 v2]))
+;; no-check: ClojureScript
+(defn read-status! [report!]
+  (let [status (task (sleep 10) :ready)]
+    (value-async status
+                 (fn [v error?]
+                   (report! (if error? {:status :error :cause v} {:status v}))))))
 ```
 
-Collect into a vector:
+The returned function withdraws the request. To follow a result that keeps
+changing, use `observe!`.
 
 ```clojure
-(spin
-  (await (seq-core/into [] my-seq)))
+(release-world! w)
+(set-default-world! nil)
 ```
-
-## Synchronization Primitives
-
-### Deferred — One-Shot Value
-
-A deferred is a single-assignment value that multiple spins can await:
-
-```clojure
-(require '[org.replikativ.spindel.spin.sync :refer [deferred deliver!]])
-
-(def d (deferred))
-
-;; In a spin — suspends until delivered
-(spin
-  (let [value (await d)]
-    (process value)))
-
-;; From external code (future, callback, etc.)
-(deliver! d 42)
-```
-
-- **Exactly-once**: Only the first `deliver!` succeeds
-- **Multiple readers**: Many spins can await the same deferred
-- **Fork-safe**: State stored in the execution context
-
-**Internal vs external delivery**:
-- `(d value)` — deliver from within the same execution context (internal)
-- `(deliver! d value)` — deliver from external threads (enqueues event, safe)
-
-### Mailbox — Message Queue
-
-A mailbox is a FIFO queue for message passing between spins:
-
-```clojure
-(require '[org.replikativ.spindel.spin.sync :refer [mailbox post!]])
-
-(def mbx (mailbox))
-
-;; Consumer spin — blocks until message available
-(spin
-  (loop []
-    (let [msg (await mbx)]
-      (process msg)
-      (recur))))
-
-;; Producer — post messages
-(post! mbx {:type :task :data "work"})
-```
-
-- **Multiple messages**: Unlike deferred, accepts many values
-- **FIFO order**: Messages delivered in posting order
-- **Multiple consumers**: Each message goes to one consumer only
-- **Fork-safe**: State stored in the execution context
-
-**Waiter struct** (internal, relevant if you extend mailbox-like
-primitives): each pending await lives in `state-atom.:waiters` as
-`{:spin-id … :cancel-token … :resolve …}`. `post-inline!` reads
-`:engine/cancelled-tokens` from the current execution context once
-per call and skips waiters whose `:cancel-token` is in the cancelled
-set — **without** consuming the message (it recurs onto the next
-waiter, or pushes the message back to `:queue` if no live waiter
-remains). This prevents the "orphaned waiter silently absorbs a
-producer's post" message-loss bug when a body's await is truncated
-by a track-resume. See [Cont-level cancellation gate](#cont-level-cancellation-gate) for the gate machinery; the
-full design is documented in source-comments at
-`src/org/replikativ/spindel/effects/await.cljc`
-(search for `cancellable-external-pair`).
-
-### Never — Infinite Wait
-
-A spin that never completes, useful with `race` and `timeout`:
-
-```clojure
-(require '[org.replikativ.spindel.spin.sync :refer [never]])
-
-;; Wait for either result or cancellation
-(spin
-  (await (race
-    (do-work)
-    (never))))  ;; race cancels never when do-work completes
-```
-
-## Custom Effects
-
-You can register custom effects that the `spin` macro recognizes as CPS breakpoints.
-
-### Registration
-
-```clojure
-(require '[org.replikativ.spindel.engine.effects :as effects])
-
-;; Register a synchronous effect
-(effects/register-effect-by-symbol!
-  'my.ns/my-effect                          ;; fully-qualified symbol
-  (reify effects/PEffectHandler
-    (handle-effect [_ context args resolve reject]
-      (try
-        (let [result (do-something (:value args))]
-          (resolve result))
-        (catch Exception e
-          (reject e)))))
-  'my.ns/my-adapter)                        ;; adapter: (fn [args-vec] args-map)
-```
-
-The adapter function converts the positional arguments from the call site into a map:
-
-```clojure
-(defn my-adapter [args]
-  {:value (first args)})
-```
-
-### Using Custom Effects
-
-Once registered, use the effect inside spins:
-
-```clojure
-(spin
-  (let [result (my.ns/my-effect some-value)]
-    (process result)))
-```
-
-The `spin` macro detects `my.ns/my-effect` as a registered breakpoint and transforms it into a CPS call to your handler.
-
-### Direct Handlers
-
-For performance, you can register a **direct handler** — a function called directly instead of going through protocol dispatch:
-
-```clojure
-(effects/register-effect-by-symbol!
-  'my.ns/my-effect
-  :direct                                    ;; marker, not PEffectHandler
-  'my.ns/my-adapter
-  'my.ns/my-direct-handler)                  ;; (fn [value spin-id loc resolve reject] ...)
-```
-
-Direct handlers receive arguments already adapted, plus spin context. The built-in `await` and `track` use direct handlers for performance.
-
-## Cont-level cancellation gate
-
-`await`'s [cancellation check](#await) handles whole-spin cancellation
-(the entire body bails with `::spin-cancelled`). There is a second,
-finer-grained mechanism for **cont-level** cancellation — relevant only
-when you write custom effect handlers that hand a raw resolve closure
-to an external resource (Deferred's `:pending` list, Mailbox waiter
-struct, plain-fn awaitable callbacks).
-
-The problem: when a parent body's earlier `track` continuation
-re-resumes (because a tracked signal changed), the engine truncates
-later conts — including the engine-side await cont. But the external
-resource still holds the raw resolve closure in its pending list /
-waiter struct. If the resource later fires, both the orphaned closure
-and the new closure (registered by the parent's re-run) advance their
-respective body slices to outer-resolve. Pure bodies waste work;
-side-effecting bodies fire those side effects twice.
-
-The fix — built into the standard
-`effects/await.cljc::cancellable-external-pair` and used automatically
-by `await-deferred`, `await-mailbox`, and the plain-fn awaitable path —
-wraps every raw resolve / reject in a **cancellation gate**:
-
-1. Each await mints a fresh `cancel-token` (UUID).
-2. The wrapped closure resolves `(ec/current-execution-context)` at
-   call time and gates on whether the token is in that context's
-   `:engine/cancelled-tokens` set. If yes, the closure no-ops.
-3. The engine cont owns the gate via `:cancel!`, which writes the
-   token to whatever execution context invokes it.
-4. After firing, the wrapped closure self-cleans by removing its own
-   token from the set (bounded steady-state).
-
-**You only interact with this if you're building a new external
-awaitable.** The two helpers to know:
-
-- `effects/await.cljc::cancellable-external-pair` returns
-  `[wrapped-resolve wrapped-reject cancel-token]` — call this with
-  the parent's `resolve`/`reject` and pass the wrapped pair to your
-  resource.
-- For resources like Mailbox that consume a waiter per producer event
-  (so a no-op gate would silently lose the event), thread the
-  `cancel-token` through `engine.core/*external-await-cancel-token*`
-  into the waiter struct, and have your consumer skip cancelled
-  waiters BEFORE consuming the event (see Mailbox above).
-
-Deferred and plain-fn awaitables don't need the third token-threading
-step because they deliver to all pending closures (no consumption).
-`engine.core/*external-await-cancel-token*` is bound to `nil` for
-them.
-
-The fork-safety reasoning (why the cancellation set lives in engine
-state at `:engine/cancelled-tokens` rather than a closure-captured
-volatile) is in the source comments at
-`src/org/replikativ/spindel/effects/await.cljc` —
-`cancellable-external-pair` carries the full design as a block
-comment above the function.
-
-## See Also
-
-- [Getting Started](getting-started.md) — Basic tutorial
-- [Concepts](concepts.md) — CPS transformation explained
-- [Combinators](combinators.md) — `parallel`, `race`, `timeout`, and more
-- [Incremental](incremental.md) — Delta tracking for `track` results

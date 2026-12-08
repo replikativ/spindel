@@ -1,458 +1,52 @@
-# SCI Integration
+# SCI integration
 
-Spindel integrates with [SCI](https://github.com/babashka/sci) (Small Clojure Interpreter) for sandboxed execution of spindel code. This enables agent isolation, security sandboxing, and dynamic code evaluation while maintaining full access to spindel's reactive primitives.
-
-SCI support is optional and is therefore not included in Spindel's published
-POM. Applications using this integration must add the replikativ compatibility
-distribution, which provides the forkable interpreter-world APIs:
-
-```clojure
-{:deps {org.replikativ/spindel {:mvn/version "<version>"}
-        org.replikativ/sci {:mvn/version "0.15.59-replikativ.1"}}}
-```
-
-Do not put `org.replikativ/sci` and `org.babashka/sci` on the same classpath:
-they provide the same `sci.*` namespaces, while only the replikativ coordinate
-currently contains the forkable runtime required by this integration. Once
-those changes are released upstream, this guide will return to the upstream
-coordinate.
-
-## Overview
-
-SCI provides a safe subset of Clojure that runs in an interpreter. Spindel's SCI integration bridges the gap between native and interpreted contexts using a **BoundaryTask** wrapper pattern that propagates runtime bindings across the boundary.
-
-Two APIs are provided:
-
-| API | Namespace | Use case |
-|-----|-----------|----------|
-| **Functional** | `spindel.sci.boundary` | `make-spin` with CPS functions — simpler, lower overhead |
-| **Macro** | `spindel.sci.macro` | Full `spin` macro with `await`/`track` — full language support |
-
-For a forkable application world, `org.replikativ.spindel.sci.world` is the
-canonical composition layer. It registers the interpreter as a world component
-and returns a stable reference instead of making callers carry a parallel
-`{:runtime ... :sci-ctx ...}` pair.
+[SCI](https://github.com/babashka/sci) interprets Clojure at runtime, so an
+application can run scripts it receives as data: user automations, agent
+code, notebook cells. `org.replikativ.spindel.sci` installs Spindel's body
+macros and effects into a forkable SCI context, so a script can create tasks
+and computations, await them, and run in a world like compiled code. On the
+JVM, run with the `:sci` alias to include the pinned `org.replikativ/sci`
+dependency.
 
 ```clojure
-(require '[org.replikativ.spindel.sci.world :as sci-world])
+;; no-check: needs the :sci alias
+(require '[org.replikativ.spindel.core :refer [world release-world! value]]
+         '[org.replikativ.spindel.sci :as ssci]
+         '[sci.core :as sci])
 
-(def interpreter (sci-world/create! rt))
-
-(binding [ec/*execution-context* rt]
-  (sci-world/eval-string*
-   interpreter
-   "(def memory (atom []))"))
-
-(def child (ctx/fork-context rt :mode :frozen))
-
-;; The same reference now selects the child's forked SCI heap.
-(binding [ec/*execution-context* child]
-  (sci-world/eval-string* interpreter
-                          "(swap! memory conj :child)"))
-```
-
-Suspended `spin` continuations carry an SCI continuation-context token. When
-resumed in a descendant Spindel context, the token is retargeted to the paired
-SCI component, so dynamic bindings and interpreter state continue in that
-world. Parent and child may then resume the copied computation independently.
-The macro/world APIs enable SCI's opt-in `:forkable` runtime mode themselves;
-callers cannot accidentally construct a standard SCI runtime that lacks the
-managed continuation world.
-
-Hosts that supply their own restricted language surface can use
-`(sci-world/create! rt {:spindel-primitives? false :sci-opts {...}})`.
-This retains the same fork-selected interpreter component and forces SCI's
-`:forkable` runtime mode, but omits Spindel's namespace injection, native-spin
-bindings and CPS bootstrap. Only `:sci-opts` and `:interrupt-fn` configure this
-surface; the host is responsible for the capabilities it explicitly installs.
-This option alone is not an application permission policy.
-
-## Setup
-
-### Functional API (Recommended for Simple Cases)
-
-```clojure
-(require '[org.replikativ.spindel.engine.context :as ctx]
-         '[org.replikativ.spindel.engine.core :as ec]
-         '[org.replikativ.spindel.sci.boundary :as boundary])
-(require '[sci.core :as sci])
-
-;; Create execution context
-(def rt (ctx/create-execution-context))
-
-;; Create SCI context with spindel support. It holds no world: code runs,
-;; and its spins register, in the world bound for each evaluation.
-(def sci-ctx
-  (boundary/create-spindel-sci-context {}))
-
-;; Evaluate spindel code in SCI
-(binding [ec/*execution-context* rt]
-  @(sci/eval-string* sci-ctx
-     "(require '[spindel.spin :as spin])
-      (spin/make-spin
-        (fn [resolve reject]
-          (resolve 42))
-        :my-spin)"))
+(let [w   (world)
+      ctx (ssci/install! (sci/init {:runtime-mode :forkable}))]
+  (try
+    (let [h (ssci/eval-string
+             w ctx
+             "(ns script
+                (:refer-clojure :exclude [await])
+                (:require [org.replikativ.spindel.core :refer [task spin await sleep]]))
+              (task (sleep 1) (inc (await (spin 41))))")]
+      (value h 2000 :timed-out))
+    (finally (release-world! w))))
 ;; => 42
 ```
 
-### Macro API (Full Language Support)
+The script gets back a native handle, which the host reads with the normal
+API.
 
-```clojure
-(require '[org.replikativ.spindel.sci.macro :as macro])
+`install!` supplies the body surface in `org.replikativ.spindel.core`, including `spin`, `task`, `task-with`, `aseq`, `with-scope`, and `with-path`. The installed effects include `await`, `track`, `await-all`, `await-any`, `take!`, `acquire!`, `sleep`, `offload`, `external`, `await-op`, `await-finalization`, and `savepoint`. Host values and additional functions go in through the SCI context configuration.
 
-;; Create SCI context with full spin macro support
-(def sci-ctx
-  (macro/create-spin-macro-context
-    {:runtime rt}))
+## Capabilities and effects
 
-;; Use spin macro, await, track — everything works
-(binding [ec/*execution-context* rt]
-  @(sci/eval-string* sci-ctx
-     "(require '[org.replikativ.spindel.spin.cps :refer [spin]]
-               '[org.replikativ.spindel.effects.await :refer [await]])
-      (spin (+ 1 2))"))
-;; => 3
-```
+Expose a registered host effect with `(ssci/expose-effect! ctx 'sandbox.effects/read-item 'my.host/read-item)` or pass an equivalent mapping as `:effects` to `install!`. The target SCI namespace becomes read-only to interpreted code, so use a dedicated namespace or load its existing definitions first. Expose an effect before compiling interpreted bodies that reference it.
 
-## Creating Spins in SCI
+The host chooses which values, operations, and interop classes the interpreter can access. A script can execute any capability the host grants it, including host callbacks. Use a curated environment for untrusted scripts. Treat world access and release authority as host capabilities.
 
-### Functional API: `make-spin`
+## Interpreter selection across worlds
 
-The functional API uses CPS (continuation-passing style) functions directly:
+By default a body uses the interpreter in which it was compiled. For per-world interpreter selection, pass `:select` to `install!` or call `ssci/set-resolver!`. The resolver receives the current world and the captured interpreter at start or resume. It must return an SCI interpreter of the same lineage, such as a `sci/fork` of the original context. Distinct Spindel worlds and distinct SCI interpreter heaps require their own fork operations. The resolver runs under the world gate and must return without waiting. If it returns nil, the run fails without entering SCI.
 
-```clojure
-;; In SCI context:
-(sci/eval-string* sci-ctx
-  "(require '[spindel.spin :as spin])
+## Slice budget
 
-   ;; Synchronous spin
-   (spin/make-spin
-     (fn [resolve reject]
-       (resolve (* 6 7)))
-     :answer)")
-```
+To bound an SCI adapter activation's elapsed time at SCI polling points, set `:slice-budget-ms` in `install!` and configure SCI's `:interrupt-fn` to call `ssci/check-budget!`. The default is no budget. On expiration the run fails with `:type :org.replikativ.spindel.sci/budget-exceeded` and `:hard true`. An optional `:on-abandon` callback runs off the gate with the world, run ID, open region count, and budget.
 
-The CPS function receives `resolve` and `reject` callbacks:
-- Call `(resolve value)` to complete successfully
-- Call `(reject error)` to complete with an error
-- Return without calling either to indicate the spin is pending (async)
+A hard abort can skip or truncate interpreted finalizers. Effects already performed persist. The budget applies to elapsed time at polling points and does not limit memory allocation.
 
-### Macro API: `spin` Macro
-
-The macro API provides the full `spin` syntax with CPS transformation:
-
-```clojure
-(sci/eval-string* sci-ctx
-  "(require '[org.replikativ.spindel.spin.cps :refer [spin]]
-            '[org.replikativ.spindel.effects.await :refer [await]])
-
-   ;; Spin with await
-   (spin
-     (let [a (await child-spin-a)
-           b (await child-spin-b)]
-       (+ a b)))")
-```
-
-## Exposing Native Spins to SCI
-
-Pass native spins via the `:native-spins` option. They are installed as ambient
-capabilities: invoking one uses the caller's currently selected Spindel world,
-so an inherited capability cannot mutate the parent by retaining its creation
-runtime.
-
-```clojure
-(require '[org.replikativ.spindel.spin.cps :refer [spin]])
-
-;; Create native spins
-(binding [ec/*execution-context* rt]
-  (def fetch-data (spin {:status :ok :data [1 2 3]}))
-  (def process   (spin (+ 10 20))))
-
-;; Expose to SCI
-(def sci-ctx
-  (macro/create-spin-macro-context
-    {:runtime rt
-     :native-spins {'fetch-data fetch-data
-                    'process    process}}))
-
-;; SCI code can await them
-(binding [ec/*execution-context* rt]
-  @(sci/eval-string* sci-ctx
-     "(require '[org.replikativ.spindel.spin.cps :refer [spin]]
-               '[org.replikativ.spindel.effects.await :refer [await]])
-      (spin
-        (let [data (await fetch-data)]
-          (:data data)))"))
-;; => [1 2 3]
-```
-
-### Manual Wrapping
-
-Use `wrap-spin-for-sci` only for an explicit cross-world task handle:
-
-```clojure
-(def wrapped (boundary/wrap-spin-for-sci my-native-spin rt))
-;; wrapped implements IFn and IDeref
-;; The task executes in rt; callbacks re-enter their caller's world.
-```
-
-## Bidirectional Interop
-
-### Native to SCI
-
-Native code can directly invoke SCI-created spins because SCI functions implement `IFn`:
-
-```clojure
-;; Create spin in SCI
-(def sci-spin
-  (binding [ec/*execution-context* rt]
-    (sci/eval-string* sci-ctx
-      "(require '[org.replikativ.spindel.spin.cps :refer [spin]])
-       (spin (* 7 6))")))
-
-;; Await from native code
-(binding [ec/*execution-context* rt]
-  @(spin (await sci-spin)))
-;; => 42
-```
-
-### SCI to Native
-
-Inherited capabilities follow the ambient world. Explicit task handles retain
-their host world and restore the caller when they complete:
-
-```
-:native-spins → AmbientBoundaryTask → caller's selected world
-
-explicit task → wrap-spin-for-sci → task's host world
-                                    ↓ completion
-                                caller's world
-```
-
-## Agent Isolation Pattern
-
-For agent systems, create the interpreter as a component before forking:
-
-```clojure
-(require '[org.replikativ.spindel.engine.context :as ctx])
-
-(def interpreter
-  (sci-world/create! rt {:native-spins {'tool-1 tool-spin-1}}))
-
-;; Create isolated agents
-(def agent-a (ctx/fork-context rt :mode :frozen))
-(def agent-b (ctx/fork-context rt :mode :frozen))
-
-;; `interpreter` selects a distinct heap in rt, agent-a, and agent-b.
-```
-
-Create different roots when agents need different capability sets. Within one
-root, `:forkable-components` can remove entire components from a child; SCI's
-own namespace and class allowlists govern what code can do inside an inherited
-interpreter.
-
-### Isolation Guarantees
-
-| Concern | Mechanism |
-|---------|-----------|
-| State isolation | `fork-context` — COW overlay per agent |
-| Code sandboxing | SCI — only exposed functions available |
-| API surface control | `:native-spins` — explicit allowlist |
-| Binding propagation | `BoundaryTask` — automatic context threading |
-
-## Runtime State Access
-
-By default, SCI contexts cannot access runtime state directly. Enable with the `:expose-runtime-state?` option:
-
-```clojure
-(def sci-ctx
-  (boundary/create-spindel-sci-context
-    {:expose-runtime-state? true}))
-
-;; SCI code can now access:
-;; (require '[spindel.engine :as engine])
-;; (engine/get-state [:signals sig-id])
-;; (engine/swap-state! [:my-data] update-fn)
-```
-
-Only enable this when SCI code needs to inspect or modify runtime internals (e.g., debugging, admin tools).
-
-## CPS in SCI
-
-The macro API loads partial-cps into the SCI context automatically via `load-partial-cps!`. This enables:
-
-- `spin` macro with full CPS transformation
-- `await` effect for spin-to-spin dependencies
-- `track` effect for signal observation (when `:expose-track?` is true, default)
-- `loop`/`recur` with `await` inside loop bodies
-- `try`/`catch` with proper CPS handling
-
-```clojure
-;; All of this works inside SCI:
-(sci/eval-string* sci-ctx
-  "(require '[org.replikativ.spindel.spin.cps :refer [spin]]
-            '[org.replikativ.spindel.effects.await :refer [await]]
-            '[org.replikativ.spindel.effects.track :refer [track]])
-
-   (spin
-     (try
-       (let [result (await some-spin)]
-         (if (> result 10)
-           (await (process-large result))
-           result))
-       (catch Exception e
-         :fallback)))")
-```
-
-### Loading Partial-CPS Manually
-
-If using the functional API and you need CPS support:
-
-```clojure
-(require '[org.replikativ.spindel.sci.core :as sci-core])
-
-(def sci-ctx (sci/init {...}))
-(sci-core/load-partial-cps! sci-ctx)
-;; Now CPS transformation works in this SCI context
-```
-
-### Why partial-cps loads with a native runtime
-
-`load-partial-cps!` does not interpret all three partial-cps files
-uniformly inside SCI. The split matters:
-
-- **`ioc.clj` and `async.cljc` are interpreted inside SCI.** They
-  contain the CPS-transform machinery (the `async` macro and `invert`)
-  that has to expand against SCI's symbol environment so user-written
-  `spin` bodies inside SCI are transformed correctly.
-- **`runtime.cljc` is injected as a native namespace** carrying the
-  compiled `bound-fn`, `->thunk`, and `Thunk` defrecord from the host
-  JVM's classloader.
-
-The reason is identity. Every trampoline check —
-`(instance? is.simm.partial_cps.runtime.Thunk x)` — runs against the
-**compiled** `Thunk` class. If `runtime.cljc` were interpreted inside
-SCI, `(deftype Thunk [f])` would produce a `sci.impl.deftype.SciType`
-that is *not* an instance of the compiled class. The check would
-silently always return false, the trampoline would never bounce a
-Thunk, and any `recur` after a breakpoint inside a `loop` or
-`dotimes` would hang forever. Keeping one canonical compiled `Thunk`
-class fixes that.
-
-This is invisible to end-user SCI code, but matters if you are
-extending the loader (e.g. adding more native namespaces) or
-debugging a "loop with effect hangs in SCI but works natively" bug.
-
-## API Reference
-
-### `spindel.sci.boundary`
-
-#### `create-spindel-sci-context`
-
-```clojure
-(create-spindel-sci-context {:keys [expose-runtime-state? native-spins]})
-```
-
-Create SCI context with spindel support (functional API). It holds no world: SCI's `make-spin` creates spins in the world bound (`*execution-context*`) for the evaluation, with the calling spin as their creator.
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `:expose-runtime-state?` | boolean | `false` | Expose `get-state`/`swap-state!` |
-| `:native-spins` | map | `{}` | `{symbol → spin}` — auto-wrapped |
-
-#### `wrap-spin-for-sci`
-
-```clojure
-(wrap-spin-for-sci task runtime)
-```
-
-Wrap a native spin for use in SCI. Returns a `BoundaryTask` implementing `IFn` and `IDeref`. It holds `runtime`; SCI code cannot read it under the default class allowlist, but a trusted context with `:allow :all` can.
-
-#### `make-spin-for-sci`
-
-```clojure
-(make-spin-for-sci spin-fn spin-id runtime)
-```
-
-Create a spin in the world `runtime`, for a host that names it. SCI code does not reach it: its `make-spin` creates spins in the world bound for the evaluation.
-
-### `spindel.sci.macro`
-
-#### `create-spin-macro-context`
-
-```clojure
-(create-spin-macro-context {:keys [runtime native-spins expose-track?]})
-```
-
-Create SCI context with full spin macro support.
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `:runtime` | ExecutionContext | (required) | Execution context |
-| `:native-spins` | map | `{}` | `{symbol → spin}` — auto-wrapped |
-| `:expose-track?` | boolean | `true` | Include `track` effect |
-
-Exposed namespaces:
-- `org.replikativ.spindel.spin.cps` — `spin` macro
-- `org.replikativ.spindel.effects.await` — `await`, `await-handler`
-- `org.replikativ.spindel.effects.track` — `track`, `track-handler` (if enabled)
-- `org.replikativ.spindel.spin.core` — `make-spin`
-- `org.replikativ.spindel.engine.core` — `*execution-context*`, `*spin-id*`, `with-context`, etc.
-- `org.replikativ.spindel.engine.addressing` — `next-address!`
-- `is.simm.partial-cps.async` — `invoke-continuation`, `*in-trampoline*`
-
-#### `eval-spin`
-
-```clojure
-(eval-spin sci-ctx code-str)
-```
-
-Evaluate spin code in SCI context. Returns the Spin object (not dereferenced).
-
-#### `eval-and-deref`
-
-```clojure
-(eval-and-deref sci-ctx code-str)
-```
-
-Evaluate spin code and immediately deref (blocking). Requires `*execution-context*` bound in calling thread.
-
-### `spindel.sci.core`
-
-#### `load-partial-cps!`
-
-```clojure
-(load-partial-cps! sci-ctx)
-```
-
-Load partial-cps source files into SCI context. Required for CPS transformation.
-
-#### `common-classes`
-
-```clojure
-(common-classes)
-```
-
-Returns class allowlist map for SCI contexts (Var, IFn, Spin, Thunk, etc.).
-
-## Limitations
-
-- **Performance overhead**: SCI interpretation adds ~7x overhead vs native Clojure. Boundary crossing itself is negligible (~10ns).
-- **Best practice**: Keep hot paths in native code; use SCI for orchestration, configuration, and agent logic.
-- **Wrap once**: Create BoundaryTask wrappers once and reuse — don't re-wrap on every call.
-
-## Performance
-
-| Operation | Native | SCI | Overhead |
-|-----------|--------|-----|----------|
-| Simple arithmetic | ~100ns | ~700ns | ~7x |
-| Function call | ~50ns | ~350ns | ~7x |
-| `make-spin` creation | ~500ns | ~1us | ~2x |
-| Boundary crossing | — | ~10ns | Negligible |
-
-## See Also
-
-- [Getting Started](getting-started.md) — Basic spindel tutorial
-- [Effects](effects.md) — `await` and `track` in depth
-- [Forking](forking.md) — Copy-on-write context forking
+See [World scopes](world-scopes.md) for ownership and cleanup in the host.

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Spindel Infinite Scroll - O(delta) Virtual List Demo</title>
+    <title>Spindel Infinite Scroll - Virtual List Demo</title>
     <style>
         * {
             box-sizing: border-box;
@@ -293,18 +293,14 @@
 </head>
 <body>
     <h1>Spindel Infinite Scroll</h1>
-    <p class="subtitle">O(delta) virtual list rendering with <code>islice</code> combinator</p>
+    <p class="subtitle">Virtual list rendering with <code>islice</code> combinator</p>
 
     <div class="info-box">
         <h3>How Virtual List Works</h3>
-        <p>This demo shows <strong>true O(delta) virtual list</strong> - only entering/exiting items cause DOM changes:</p>
-        <ul>
-            <li><strong>10,000 items</strong> in memory, but only ~10-15 rendered at once</li>
-            <li><strong>Scroll events</strong> produce deltas for items entering/exiting viewport</li>
-            <li><strong><code>islice</code></strong> combinator computes window changes efficiently</li>
-            <li><strong>No virtual DOM diffing</strong> - deltas flow directly to DOM operations</li>
-        </ul>
-        <p>Watch the <strong>DOM Operations</strong> counter - each scroll only adds/removes a few items, not 10!</p>
+        <p>Of 10,000 items, only the current window and its overscan are rendered.
+            <code>islice</code> selects those items and <code>ifor-each</code> keys each row by ID.</p>
+        <p>Scroll down five rows to see which DOM operations are needed when the windows overlap.
+            Jump to the middle to compare two disjoint windows.</p>
     </div>
 
     <div class="container">
@@ -368,7 +364,7 @@
         <div class="panel">
             <h2>DOM Operations Log</h2>
             <p style="color: #666; font-size: 13px; margin-top: 0;">
-                Watch how few operations occur per scroll. Each scroll only touches entering/exiting items.
+                Watch how few operations occur per scroll. Overlapping windows retain their shared rows.
             </p>
             <div id="op-log">
                 <em>Scroll the list or click buttons to see DOM operations</em>

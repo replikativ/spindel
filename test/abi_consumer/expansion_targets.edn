@@ -1,0 +1,60 @@
+;; ^:no-doc vars the expansions of abi-consumer.fixture name: client-callable
+;; compiler targets, not documented API. :clj is exactly what the JVM
+;; macroexpansion names (tests.abi-test); :cljs lists the further targets
+;; only the CLJS expansion emits (test/abi_consumer/check_cljs_references.clj
+;; allows :clj and :cljs in the fixture). :direct is exactly the set of
+;; ^:no-doc vars abi-consumer.fixture-setup calls itself: the router the
+;; fixture's link targets and its test discharge.
+{:clj #{org.replikativ.spindel.impl.engine/*world*
+        org.replikativ.spindel.impl.engine/await-all-effect!
+        org.replikativ.spindel.impl.engine/await-any-effect!
+        org.replikativ.spindel.impl.engine/await-effect!
+        org.replikativ.spindel.impl.engine/await-finalization-effect!
+        org.replikativ.spindel.impl.engine/await-op-effect!
+        org.replikativ.spindel.impl.engine/begin-finalizer!
+        org.replikativ.spindel.impl.engine/close-scope-fx!
+        org.replikativ.spindel.impl.engine/consume-effect!
+        org.replikativ.spindel.impl.engine/create-comp!
+        org.replikativ.spindel.impl.engine/current-world
+        org.replikativ.spindel.impl.engine/custom-effect!
+        org.replikativ.spindel.impl.engine/empty-inputs
+        org.replikativ.spindel.impl.engine/enter-finally!
+        org.replikativ.spindel.impl.engine/exit-finally!
+        org.replikativ.spindel.impl.engine/external-effect!
+        org.replikativ.spindel.impl.engine/finish-finalizer!
+        org.replikativ.spindel.impl.engine/fork-effect!
+        org.replikativ.spindel.impl.engine/guard-catch!
+        org.replikativ.spindel.impl.engine/handle?
+        org.replikativ.spindel.impl.engine/host!
+        org.replikativ.spindel.impl.engine/invalid-ex
+        org.replikativ.spindel.impl.engine/leave-finalizer!
+        org.replikativ.spindel.impl.engine/new-aseq-at
+        org.replikativ.spindel.impl.engine/offload-effect!
+        org.replikativ.spindel.impl.engine/open-scope!
+        org.replikativ.spindel.impl.engine/pop-path!
+        org.replikativ.spindel.impl.engine/push-path!
+        org.replikativ.spindel.impl.engine/register-effect!
+        org.replikativ.spindel.impl.engine/row-of
+        org.replikativ.spindel.impl.engine/savepoint-effect!
+        org.replikativ.spindel.impl.engine/sleep-effect!
+        org.replikativ.spindel.impl.engine/start-task-at!
+        org.replikativ.spindel.impl.engine/track-effect!
+        org.replikativ.spindel.impl.engine/with-key*
+        org.replikativ.spindel.dom.elements/build-element
+        org.replikativ.spindel.dom.elements/hoisted-element
+        org.replikativ.spindel.dom.foreign/foreign-ref
+        org.replikativ.spindel.dom.foreign/with-attrs
+        org.replikativ.spindel.dom.router/href
+        org.replikativ.spindel.dom.router/link-click
+        org.replikativ.spindel.impl.dom.addressing/call-with-context
+        org.replikativ.spindel.impl.dom.addressing/check-keys!
+        org.replikativ.spindel.impl.dom.addressing/current
+        org.replikativ.spindel.impl.dom.addressing/element-address
+        org.replikativ.spindel.impl.dom.addressing/keyed-child-address
+        org.replikativ.spindel.impl.dom.fragment/keyed-fragment
+        org.replikativ.spindel.incremental.interval/as-interval}
+ :cljs #{org.replikativ.spindel.impl.engine/pop-bindings!
+         org.replikativ.spindel.impl.engine/push-bindings!
+         org.replikativ.spindel.impl.engine/register-conveyed!}
+ :direct #{org.replikativ.spindel.dom.router/router
+           org.replikativ.spindel.testing.dom/make-mock}}

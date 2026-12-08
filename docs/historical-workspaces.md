@@ -1,52 +1,17 @@
-# Historical worlds and savepoint boundaries
+# Historical workspaces
 
-A historical world is not a branch name selected on the parent. It is a new
-owned workspace at an immutable historical base. `ygg/fork!` with `:snapshots`
-uses Yggdrasil's positively advertised `overlay-at` contract rather than
-inferring isolation from Snapshotable or Branchable protocol satisfaction.
-Some adapters have logical checkout on one connection; others satisfy a branch
-protocol with no-op methods. Neither is permission to share a writable parent.
+Use the JVM `org.replikativ.spindel.yggdrasil` adapter when a speculative world needs its own writable version of a registered store. A plain engine fork captures engine state. The adapter also records which store versions the new workspace should see.
 
-All requested systems are capability-checked before context construction.
-Known unsupported policies refuse before another selected system allocates a
-workspace. The historical child is an owned Overlay, whose native lifetime
-remains with the ordinary affine ForkHandle. Its canonical base-ref is the
-descriptor's base; a later parent head is not substituted as its merge basis.
+## Select a base
 
-The current historical fork-value hook is synchronous and JVM-first. CLJS
-historical requests explicitly refuse before invoking a constructor. A future
-awaited construction path can extend support; a CPS operation must never be
-stored as if it were a system. Ordinary asynchronous convergent fork support
-is unchanged by this boundary.
+Call `ygg/fork!` from host code with the managed parent world and an options map. The returned fork handle contains the child at `:world`. By default, each registered store starts at the parent handle's snapshot, or at the parent's recorded base if it has no handle yet. To select an older revision, pass `{:bases {sid {:snapshot id}}}`. For a store with a checkpoint origin, use `{:bases {sid {:checkpoint origin}}}`.
 
-## Settlement completion
+Creating the fork records those bases. The first `ygg/system` call for a store opens an owned writable overlay at its recorded base. Further calls in that world reuse the overlay. To read a snapshot-backed store without opening an overlay, use `ygg/view`. An unbranched checkpoint base has no read-only view. See [the adapter and its public docstrings](../src/org/replikativ/spindel/yggdrasil.cljc) and [store integration tests](../test/org/replikativ/spindel/tests/yggdrasil_test.clj).
 
-Native overlay disposal may return a genuine asynchronous operation. Merge,
-skip-disposal and discard paths consume that completion before reporting
-settlement success. A held disposal keeps the ForkHandle pending; rejection
-after mutation retains incomplete ownership rather than reopening the handle
-or fabricating success. There is no timeout-to-success conversion.
+## Settle the workspace
 
-This waits for the native protocol's reported completion, not every possible
-unreported action inside a backend. In particular Datahike's native release
-API returns nil: it must not be passed to a channel-only bridge or promoted to
-a new universal remote-shutdown receipt. Supporting native adapters separately
-own their precise connection/branch/worktree cleanup and report uncertainty.
+Pass the fork handle and an options map to `ygg/merge!` or `ygg/discard!`. A merge into the immediate parent journals its plan and records progress per store. If a later store fails after an earlier store has merged, the status is `:incomplete`; `ygg/recover!` can continue the plan. Callers that need physical completion can use `ygg/await-settlement!` with a deadline in milliseconds and inspect `:acknowledged?` in the returned status. A missed close deadline can leave cleanup pending. See the [settlement contract](engine-spec.md#9-settlement-interface) and [acknowledgement tests](../test/org/replikativ/spindel/tests/yggdrasil_acknowledgement_test.clj).
 
-## Portability remains a stronger law
+## What a historical base captures
 
-The savepoint law is `hydrate(persist(sp), v) ~ resume(fork(sp), v)` within the
-declared captured scope. Correct historical isolation is necessary, not
-sufficient, for that law.
-
-Geschichte's logical snapshot identifies a committed tree; an ordinary physical
-fork can additionally retain dirty worktree/index changes. Full portable
-workspace fidelity therefore needs an explicit retained capture image, not a
-changed logical commit ID, an automatic user commit or today's parent copied
-as a substitute for yesterday. Conversation boundaries and external effects
-belong to the embedding's contract. Snapshot vectors alone do not establish
-coherent multi-system capture or all-or-nothing cross-store publication.
-
-Regression obligations: parent unchanged through historical creation/disposal,
-requested child/base/descriptor agreement, actual owned-resource disposal,
-unsupported refusal before allocation, and held/rejected disposal acknowledgment.
+A snapshot identifies the state its backend committed. For a Geschichte worktree, the commit ID alone omits dirty index or worktree changes. An embedding that needs those changes must capture them explicitly. It must also define how it captures conversation history and external effects. A set of store versions alone cannot guarantee a coherent capture across stores or atomic publication to all of them. [Savepoints](savepoints.md) describes the engine's separate continuation contract.

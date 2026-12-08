@@ -329,15 +329,15 @@
 </head>
 <body>
     <h1>Spindel TODO MVC</h1>
-    <p class="subtitle">Delta-direct incremental DOM rendering without virtual DOM diffing</p>
+    <p class="subtitle">Incremental DOM rendering with the Spindel runtime</p>
 
     <div class="info-box">
         <h3>How to Test Incremental Rendering</h3>
-        <p>This demo shows <strong>O(delta) rendering</strong> - only changed DOM nodes are touched:</p>
+        <p>Use the controls to compare the DOM operations for each change:</p>
         <ul>
             <li><strong>Add items</strong> - Watch only new elements being created</li>
-            <li><strong>Remove middle</strong> - See single REMOVE operation, not re-render</li>
-            <li><strong>Toggle done</strong> - Click checkbox to see attribute updates only</li>
+            <li><strong>Remove middle</strong> - Watch the middle row disappear while its neighbors keep their place</li>
+            <li><strong>Toggle done</strong> - Click a checkbox to update its row and the totals</li>
             <li><strong>Cycle priority</strong> - Click priority badge to change (low/medium/high)</li>
             <li><strong>Filter</strong> - Uses ifilter combinator for reactive filtering</li>
         </ul>

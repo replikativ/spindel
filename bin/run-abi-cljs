@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# ABI check on the CLJS side: the external macro consumer's emitted
+# references must be documented API or listed expansion targets, and the
+# consumer compiled with advanced optimization must run on Node.
+
+set -o errexit
+set -o pipefail
+
+cp='{:paths ["src" "test" "test-cljs"]}'
+clojure -J-Xmx1g -Sdeps "$cp" -M -i test/abi_consumer/check_cljs_references.clj
+clojure -J-Xmx1g -Sdeps "$cp" -M -m cljs.main -t node -O advanced \
+  -d target/abi-adv/out -o target/abi-adv/main.js -c org.replikativ.spindel.tests.abi-node
+node target/abi-adv/main.js

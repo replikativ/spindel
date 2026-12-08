@@ -1,0 +1,7 @@
+{:paths []
+ ;; The driver can override this root to run the same probe on another checkout.
+ :deps {org.replikativ/spindel {:local/root "../../../.."}
+        org.replikativ/foerster
+        {:git/url "https://github.com/replikativ/foerster"
+         :git/sha "7bd6cc7622fb5f3aa246bc7897c7c0dae924fd97"
+         :exclusions [org.replikativ/spindel]}}}

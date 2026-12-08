@@ -1,2835 +1,1611 @@
 (ns org.replikativ.spindel.yggdrasil
-  "Yggdrasil integration for spindel execution contexts — the **ygg-signal** model.
+  "Yggdrasil systems in worlds (not engine core): which stores a world
+   holds, forks that record each store's base and branch it lazily, and their
+   affine settlement (merge, discard, transfer, partition) with a journal the
+   caller makes durable.
 
-   Each registered yggdrasil system lives as its own **ygg-signal**: a spindel
-   signal whose value is the system (a git repo, a datahike conn, a konserve CRDT,
-   or a composite of several). There is NO privileged workspace and no
-   `[:external-refs]` side-channel — systems ARE signal values, so a spin can
-   `track` one and re-run when it changes, and forking is uniform with the rest of
-   the reactive graph.
+   State. A world's state holds plain data only: `[::holder]`, the key of its
+   host entry, and `[::systems sid]` = `{:base b :meta m}` (`b` nil in the world
+   that registered the system and holds its canonical handle, else
+   `{:snapshot id}` or `{:checkpoint origin}`). Handles, overlays, policies and
+   settlement records live in host registries keyed by that holder key; a
+   world is *managed* when it is the world its holder entry names. An engine
+   fork the layer did not make inherits its parent's holder key and is
+   unmanaged: it reads its nearest managed ancestor's stores at their
+   recorded bases (`view`) and cannot resolve them for writing (`system`).
 
-   Key concepts:
-   - register!: create a ygg-signal for a system (indexed under its system-id) and
-     mark it forkable; returns a YggRef keyed by the system-id.
-   - YggRef / system / get-system: resolve a system id to the EFFECTIVE writable
-     system in the current context (unwrapping a fork's Overlay) — the same YggRef
-     works in parent and forked contexts.
-   - fork-context forks each ygg-signal's value via yggdrasil's `Overlayable`
-     (`PForkable/fork-value`): the default OVERLAY fork from the current head
-     (`:following`, degrading to `:frozen` for versioned git/datahike), or a
-     SNAPSHOT fork that pins a fixed snapshot-id (`fork-context … :snapshots`).
-   - context-diff / context-conflicts: per-system delta of a fork vs its
-     parent, using each system's own merge-base.
-   - merge-fork! / discard-fork!: affine parent-controlled settlement of the
-     fork's per-system overlays. The ForkHandle is the only settlement authority.
+   Settlement records are host atoms (`Fork`'s `:record`), plain data plus a
+   few closures under this namespace's keys. Statuses: `:open`, `:settling`,
+   `:incomplete`, `:merged`, `:discarded`, `:transferred` (settled by its
+   `:owner` only) and `:partitioned` (settled through its leaves). A record
+   is unsettled while the registry lists it; it leaves the registry when it
+   is terminal (a partitioned one when every leaf is).
 
-   ASYNC+SYNC (portability, Design B): the engine stays synchronous and every
-   fn that drives a DURABLE yggdrasil op (`fork!`, merge/discard/diff/conflicts)
-   is written `async+sync` — SYNC on the JVM (returns a value, byte-identical to
-   before) and a partial-cps CONTINUATION on cljs (each durable call `await`ed).
-   So a DURABLE convergent-CRDT BRANCH fork works on cljs too; call these fns
-   inside a partial-cps `async` and `await` (`<?`) their result on cljs. Plain
-   engine reads (`system`, `@yref`, `registered-systems`, `set-node-value!`) stay
-   synchronous. Snapshot forks remain JVM-first (see `fork-value`).
-
-   Naming convention: Prefix YggRef vars with 'y' (e.g., ygit, ydb) to signal
-   deref needed.
-
-   Example:
-     (def ygit (ygg/register! (git/create \".\")))   ; one ygg-signal: {git}
-     (def ydb  (ygg/register! (dh/connect cfg)))      ; another: {db}
-
-     @ygit                      ; => the git system in the current context
-     (ygg/system \"dvergr-db\")   ; => the db system (canonical accessor)
-
-     ;; Fork overlays every ygg-signal (git/datahike → branched fork worktree/conn)
-     (let [fork (ygg/fork!)]
-       (ec/with-context (:child-ctx fork)
-         @ygit  ; => git system on the forked overlay branch (automatic!)
-         (d/transact! @@ydb [{:foo/bar 1}]))
-       (ygg/merge-fork! fork))                       ; merge each overlay down"
-  (:require [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.engine.state-backend :as backend]
-            [org.replikativ.spindel.engine.protocols :as rtp]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.nodes :as nodes]
-            [org.replikativ.spindel.signal :as sig]
-            [org.replikativ.spindel.ygg-signal :as ys]
-            [org.replikativ.spindel.yggdrasil.construction :as construction]
-            ;; protocols/types/overlay are cljc → required on BOTH platforms so the
-            ;; bridge resolves/forks/diffs yggdrasil systems in cljs too. Only
-            ;; yggdrasil.gc is JVM-only (it backs gc!/gc-system!, which stay :clj).
-            [yggdrasil.protocols :as ygg]
-            [yggdrasil.types :as ygt]
-            [yggdrasil.convergent :as yc]
-            [yggdrasil.convergent.dag :as dag]
+   Resolution and settlement do I/O on the caller's thread and are JVM host
+   operations: refused in a body or while the thread processes a world (B7)."
+  (:require [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
             [yggdrasil.convergent.overlay :as ovl]
-            [is.simm.partial-cps.async :as pcps]
-            #?(:clj  [is.simm.partial-cps.async :refer [async await]]
-               :cljs [is.simm.partial-cps.async :refer [await]])
-            #?(:clj [yggdrasil.macros :refer [async+sync]])
-            #?@(:clj [[yggdrasil.gc :as ygg-gc]]))
-  #?(:cljs (:require-macros [yggdrasil.macros :refer [async+sync]]
-                            [is.simm.partial-cps.async :refer [async]])))
-
-;; =============================================================================
-;; Index keys
-;; =============================================================================
-
-;; [:ygg-signals]      {system-id -> SignalRef}  — an ADDRESSING INDEX (yggdrasil
-;;                                                  system-id → which signal holds
-;;                                                  it), NOT a parallel signal store:
-;;                                                  the systems are ordinary forkable
-;;                                                  signal nodes in [:nodes]. It only
-;;                                                  exists to resolve/enumerate a
-;;                                                  system by its DOMAIN id (`system`,
-;;                                                  `registered-systems`, the by-id
-;;                                                  YggRef); `@yref` alone wouldn't
-;;                                                  need it.
-;; [:forkable-signals] #{signal-id …}            — the engine's fork hook (set by
-;;                                                  ygg-signal); fork-context forks
-;;                                                  each of these signal values.
-(def registry-key :ygg-signals)
-(def ^:private fork-authority-key ::fork-authority)
-(def ^:private world-shape-key ::world-shape)
-(def ^:private policies-key ::system-policies)
-
-;; Registry shape is part of a fork's settlement authority. On the JVM this
-;; lock closes the validation/CAS race between partition-fork! and a concurrent
-;; register!/unregister!. ClojureScript executes these synchronous transitions
-;; on one event loop, so no monitor is needed there.
-#?(:clj (defonce ^:private registry-authority-lock (Object.)))
-
-(defn- with-registry-authority-lock [f]
-  #?(:clj (locking registry-authority-lock (f))
-     :cljs (f)))
-
-(defn- ensure-world-shape-mutable!
-  ([] (ensure-world-shape-mutable! (ec/current-execution-context)))
-  ([ctx]
-   (when-let [authority (rtp/get-state ctx [fork-authority-key])]
-     (let [{:keys [status operation]} @authority
-           world-shape (rtp/get-state ctx [world-shape-key])]
-       (when (or (not= :open status) (= :frozen world-shape))
-         (throw (ex-info "Fork world system registry is frozen"
-                         {:type ::fork-world-shape-frozen
-                          :status status
-                          :world-shape world-shape
-                          :operation operation})))))
-   true))
-
-(defn freeze-world-shape!
-  "Irreversibly prohibit system registration and removal in the current fork.
-
-   Existing systems remain writable according to their granted fork rights, and
-   the ForkHandle remains open for settlement. This is useful for speculative
-   evaluators which must not acquire child-only external resources after their
-   disposal policy has been fixed. Returns true when frozen."
-  []
-  (with-registry-authority-lock
-    (fn []
-      (let [ctx (ec/current-execution-context)
-            authority (rtp/get-state ctx [fork-authority-key])]
-        (when-not authority
-          (throw (ex-info "Only a fork world has shape authority"
-                          {:type ::not-a-fork-world})))
-        (let [{:keys [status operation]} @authority]
-          (when-not (= :open status)
-            (throw (ex-info "Cannot freeze a settled fork world"
-                            {:type ::fork-world-shape-frozen
-                             :status status
-                             :operation operation})))
-          (rtp/swap-state! ctx [world-shape-key] (constantly :frozen)))
-        true))))
-
-;; =============================================================================
-;; fork-value — how a context fork isolates a yggdrasil system value
-;; =============================================================================
-
-(defn- overlay-fork
-  "OVERLAY fork: an isolated workspace over the system at its CURRENT head.
-   Request the directive's mode (default :following); each system grants it or
-   degrades (versioned git/datahike → :frozen branch fork). Returns an Overlay."
-  [sys directive]
-  (ygg/overlay sys {:mode (or (:mode directive) :following)}))
-
-(defn- snapshot-fork
-  "Pin a historical snapshot through an explicitly supported OWNED overlay.
-   Branchable alone does not promise a private workspace: logical checkout
-   may mutate the parent's connection, or the protocol may be a no-op facade.
-   The overlay owns its actual physical resource and immutable historical base.
-
-   This synchronous fork-value hook remains JVM-first. Refuse on CLJS before
-   allocating anything; an async operation must never be stored as a system."
-  [sys _fork-id snap-id]
-  #?(:clj
-     (let [result (ygg/overlay-at sys snap-id {:sync? true})]
-       (when (fn? result)
-         (throw (ex-info "Historical workspace requires asynchronous construction"
-                         {:type ::async-snapshot-fork})))
-       result)
-     :cljs
-     (throw (ex-info "Historical workspace forks require an asynchronous fork hook"
-                     {:type ::async-snapshot-fork}))))
-
-(defn- checkpoint-fork
-  "Owned physical repository checkpoint. Retention belongs to the admitting
-   host; the portable origin descriptor is not itself a GC lease."
-  [sys checkpoint]
-  #?(:clj
-     (let [result (ygg/overlay-at-checkpoint sys checkpoint {:mode :frozen :sync? true})]
-       (when (fn? result)
-         (throw (ex-info "Checkpoint workspace requires asynchronous construction"
-                         {:type ::async-checkpoint-fork})))
-       result)
-     :cljs
-     (throw (ex-info "Checkpoint forks require an asynchronous engine fork hook"
-                     {:type ::async-checkpoint-fork}))))
-
-(defn- caps [sys]
-  (when (satisfies? ygg/SystemIdentity sys) (ygg/capabilities sys)))
-
-(defn- convergent-branchable?
-  "A convergent system that is GENUINELY branchable — the CAPABILITY, not mere
-   protocol satisfaction (cdvcs satisfies Branchable as no-ops but is `:branchable
-   false`). These fork as a real yggdrasil BRANCH."
-  [sys]
-  (and (satisfies? yc/PConvergent sys)
-       (boolean (:branchable (caps sys)))))
-
-(defn- branch-fork
-  "BRANCH fork (the DEFAULT for convergent systems): a REAL branched system as the
-   fork value — inherits the parent tip, so `@kref`/`g/elements`/`g/conj` operate on
-   it directly (no overlay footguns). `fork-id` is the engine-assigned `:fork-<uuid>`
-   keyword, used as the branch name.
-
-   JVM-ONLY: the engine's `fork-value` hook is synchronous, but durable `branch!`/
-   `checkout` are SYNC on the JVM (values) and ASYNC on cljs (CPS). So on the JVM
-   `fork-value` branch-forks here directly; on cljs `fork-value` DEFERS (returns the
-   parent system unchanged) and `fork!` finishes the branch in an AWAITED post-pass."
-  [sys fork-id]
-  (let [created (ygg/branch! sys fork-id)]
-    ;; Native branch ACK must be owned before checkout can fail.
-    (ctx/report-fork-event! {:phase :branch :value created :branch fork-id})
-    (ygg/checkout created fork-id)))
-
-;; `Object`/`default`: extend the engine's PForkable to ALL values so a forkable
-;; ygg-signal's value is branch/overlay/snapshot-forked; non-yggdrasil values fall to
-;; identity. cljs has no `Object` root — use the `default` dispatch.
-(extend-protocol rtp/PForkable
-  #?(:clj Object :cljs default)
-  (fork-value [this fork-id directive]
-    (cond
-      ;; nested fork (fork of a fork) → fork the overlay's effective system
-      (ovl/overlay? this)
-      (rtp/fork-value (ovl/overlay-system this) fork-id directive)
-
-      (= :checkpoint (:fork directive))
-      (checkpoint-fork this (:checkpoint directive))
-
-      ;; SNAPSHOT fork: only positively advertised isolated historical workspaces.
-      ;; The async lift below covers DEFAULT branch forks, not this synchronous
-      ;; historical hook; snapshot-fork refuses CLJS rather than storing a CPS.
-      (and (= :snapshot (:fork directive)) (satisfies? ygg/Snapshotable this))
-      (snapshot-fork this fork-id (:snapshot directive))
-
-      ;; CONVERGENT + genuinely branchable → BRANCH fork by DEFAULT.
-      ;; `:convergent-fork :overlay` forces the (optional) live-:following overlay.
-      ;; `fork-value` is a SYNC engine hook, but durable branch-fork is async on cljs, so
-      ;; on cljs we DEFER (return `this` unchanged) and let `fork!`'s awaited post-pass
-      ;; branch it; the JVM branch-forks here directly (a value).
-      (convergent-branchable? this)
-      (if (= :overlay (:convergent-fork directive))
-        (overlay-fork this directive)
-        #?(:clj (branch-fork this fork-id) :cljs this))
-
-      ;; CONVERGENT but not branchable (cdvcs) → overlay if it has one, else FAIL LOUD
-      ;; (rather than NPE deep in a GSet op on a non-branchable value).
-      (satisfies? yc/PConvergent this)
-      (if (satisfies? ygg/Overlayable this)
-        (overlay-fork this directive)
-        (throw (ex-info "Cannot fork this convergent system: neither :branchable (no branch-fork) nor Overlayable (no overlay-fork)."
-                        {:system-type (ygg/system-type this)
-                         :system-id   (ygg/system-id this)
-                         :hint "Implement Branchable or Overlayable for it, or fork a branchable convergent CRDT."})))
-
-      ;; VERSIONED, non-convergent (datahike/git) → existing overlay path (UNCHANGED)
-      (satisfies? ygg/Snapshotable this)
-      (overlay-fork this directive)
-
-      ;; not a yggdrasil value → identity (the engine default)
-      :else this)))
-
-;; =============================================================================
-;; Resolution
-;; =============================================================================
-
-(defn- registry
-  "The {system-id -> SignalRef} map in `ctx` (or the current context). Inherited
-   by a fork via overlay fall-through; empty when nothing is registered."
-  ([] (or (ec/get-state [registry-key]) {}))
-  ([ctx] (or (rtp/get-state ctx [registry-key]) {})))
-
-(defn- node-value
-  "The current VALUE (system or Overlay) of ygg-signal `sig-ref` in `ctx`."
-  [ctx sig-ref]
-  (some-> (rtp/get-state ctx [:nodes (:id sig-ref)]) nodes/get-value))
-
-(defn- resolve-system
-  "Resolve `sys-id` to its EFFECTIVE writable system in the current context
-   (unwrapping a fork's Overlay), or nil if absent."
-  [sys-id]
-  (when-let [sig-ref (get (registry) sys-id)]
-    (ys/system-of sig-ref)))
-
-;; =============================================================================
-;; YggRef — fork-safe reference to a registered system
-;; =============================================================================
-
-;; Stores only the system-id; resolves through the registry + the ygg-signal in
-;; the dynamic *execution-context*. The same YggRef works in parent and forks.
-
-#?(:clj
-   (deftype YggRef [id]
-     clojure.lang.IDeref
-     (deref [_this]
-       (if-let [sys (resolve-system id)]
-         sys
-         (throw (ex-info "Yggdrasil system not found in current context"
-                         {:id id
-                          :hint "Ensure you're inside a bound execution context with registered systems"}))))
-
-     clojure.lang.IMeta
-     (meta [_this]
-       (when-let [sys (resolve-system id)]
-         {:system-id id
-          :system-type (ygg/system-type sys)
-          :current-branch (ygg/current-branch sys)})))
-
-   :cljs
-   (deftype YggRef [id]
-     IDeref
-     (-deref [_this]
-       (if-let [sys (resolve-system id)]
-         sys
-         (throw (ex-info "Yggdrasil system not found in current context"
-                         {:id id
-                          :hint "Ensure you're inside a bound execution context with registered systems"}))))
-     IMeta
-     (-meta [_this]
-       (when-let [sys (resolve-system id)]
-         {:system-id id
-          :system-type (ygg/system-type sys)
-          :current-branch (ygg/current-branch sys)}))))
-
-(defn ygg-ref?
-  "Returns true if x is a YggRef."
-  [x]
-  (instance? YggRef x))
-
-(defn ygg-ref-id
-  "Get the system ID from a YggRef."
-  [yref]
-  (.-id yref))
-
-;; =============================================================================
-;; Registration — a ygg-signal per system
-;; =============================================================================
-
-(defn register!
-  "Register a yggdrasil system into the current context as a ygg-signal.
-
-   Creates a forkable ygg-signal holding `sys`, indexes it under its system-id,
-   and returns a YggRef that resolves the system from context. The same YggRef
-   works in the parent and in forked contexts (where it resolves to the fork's
-   isolated overlay/branch).
-
-   Args:
-     sys  - Yggdrasil system (must implement SystemIdentity; Snapshotable for forks)
-     opts - optional settlement policy of the system:
-       :grade      which structural rules its state admits when worlds are
-                   copied (`copy-fork!`) or discarded:
-                     :unrestricted (default) copy and discard freely
-                     :relevant   copy, but a discard must compensate
-                     :linear     neither (legal numbers, seals, sends)
-                     :affine     discard, never copy (live handles)
-                     :divisible  a conserved quantity: never copied (a
-                                 scope's resource authority splits wallets)
-       :compensate (fn [{:keys [system-id child-ctx parent-ctx fork-id]}])
-                   runs before a fork holding the system is discarded: what
-                   a :relevant system does instead of dropping state
-       :realize    (fn [{:keys [system-id child-ctx parent-ctx fork-id]}])
-                   runs when a fork holding the system is merged into a world
-                   that is not itself a fork — the one place deferred linear
-                   operations (a gapless legal number) become real. A :linear
-                   system with :realize defers its linear operations and may
-                   be copied.
-       :intents    (fn [{:keys [system-id child-ctx parent-ctx fork-id]}]) -> [intent]
-                   what a world did to the system beyond its parent, as
-                   intents {:intent/id stable-id :footprint #{key} ...}: the
-                   system settles a reconciled copy family (`settle-family!`)
-                   by replaying intents, never by merging its state. Two
-                   members whose footprints share a key conflict. Requires
-                   :stamp.
-       :stamp      (fn [{:keys [system-id parent-ctx final? contributions]}])
-                   apply `contributions` ([{:member id :intents [...]}], the
-                   copied world's own first, then the members in a canonical
-                   order) to the parent. `final?`: the parent is not a fork,
-                   so deferred linear operations become real. Must be
-                   idempotent per :intent/id: a failed settlement is retried.
-       :parent-footprint (fn [{:keys [system-id child-ctx parent-ctx fork-id]}]) -> #{key}
-                   for an intent system: the keys the PARENT claimed since the
-                   fork; an intent claiming one conflicts (`::merge-conflict`).
-       :footprint  (fn [{:keys [system-id child-ctx parent-ctx fork-id]}]) -> #{key}
-                   for a system settled by merging state: the keys a world
-                   changed. Without it, two members of a reconciled family that
-                   both change the system conflict.
-
-   Returns: YggRef
-
-   Example:
-     (def ygit (register! (git/create \".\")))
-     (deref ygit)  ; => the git system"
-  ([sys] (register! sys nil))
-  ([sys {:keys [grade compensate realize intents stamp footprint parent-footprint]}]
-   (when (and intents (not stamp))
-     (throw (ex-info "A system that settles by intents needs :stamp"
-                     {:type ::intents-without-stamp})))
-   (with-registry-authority-lock
-     (fn []
-       (ensure-world-shape-mutable!)
-       (let [sys-id (ygg/system-id sys)
-             sig    (ys/ygg-signal sys)]
-         (ec/swap-state! [registry-key] #(assoc (or % {}) sys-id sig))
-         (when (or grade compensate realize intents footprint parent-footprint)
-           (ec/swap-state! [policies-key]
-                           #(assoc (or % {}) sys-id
-                                   (cond-> {:grade (or grade :unrestricted)}
-                                     compensate (assoc :compensate compensate)
-                                     realize (assoc :realize realize)
-                                     intents (assoc :intents intents :stamp stamp)
-                                     parent-footprint (assoc :parent-footprint parent-footprint)
-                                     footprint (assoc :footprint footprint)))))
-         (->YggRef sys-id))))))
-
-(defn unregister!
-  "Remove the system identified by `sys-id` — the mirror of `register!`. Drops it
-   from the registry and the forkable-signal set. Returns true if removed."
-  [sys-id]
-  (with-registry-authority-lock
-    (fn []
-      (ensure-world-shape-mutable!)
-      (when-let [sig-ref (get (registry) sys-id)]
-        (ec/swap-state! [registry-key] #(dissoc % sys-id))
-        (ec/swap-state! [policies-key] #(dissoc % sys-id))
-        (ec/swap-state! [:forkable-signals] #(disj (or % #{}) (:id sig-ref)))
-        true))))
-
-(defn- system-policy [ctx sys-id]
-  (get (rtp/get-state ctx [policies-key]) sys-id))
-
-(defn system-grade
-  "The structural grade of registered system `sys-id` (see `register!`):
-   :unrestricted unless registered otherwise."
-  ([sys-id] (system-grade (ec/current-execution-context) sys-id))
-  ([ctx sys-id] (or (:grade (system-policy ctx sys-id)) :unrestricted)))
-
-(defn system
-  "Get a registered system by id from the current context — the EFFECTIVE writable
-   system (branch-correct inside a fork). Returns nil if absent.
-
-   The canonical accessor — prefer this (or @ygg-ref) over reaching into context
-   state by hand."
-  [sys-id]
-  (resolve-system sys-id))
-
-(defn get-system
-  "Alias for `system` (backwards-compatible name)."
-  [sys-id]
-  (system sys-id))
-
-(defn system-signal
-  "The ygg-signal (SignalRef) holding system `sys-id` in the current context, or
-   nil. Use it to `track` the system reactively in a spin, or to `reset!`/`swap!`
-   its value directly (e.g. seat a converged peer value). Prefer `system` /
-   `@yref` for plain reads."
-  [sys-id]
-  (get (registry) sys-id))
-
-(defn registered-systems
-  "All registered systems in the current context as {system-id -> system} (the
-   EFFECTIVE systems). Empty map when nothing is registered."
-  []
-  (into {} (keep (fn [[sid sig-ref]]
-                   (when-let [s (ys/system-of sig-ref)] [sid s])))
-        (registry)))
-
-(defn following
-  "The live-following READ value of registered system `sys-id` (for a `:following`
-   convergent fork this reflects the parent's concurrent evolution joined with the
-   fork's own writes; otherwise the writable system). Use in a spin via `track`."
-  [sys-id]
-  (when-let [sig-ref (get (registry) sys-id)]
-    (ys/following-of sig-ref)))
-
-;; =============================================================================
-;; Per-system fork pairs (child overlay vs parent system)
-;; =============================================================================
-
-(defn- shared-pairs
-  "Seq of [sys-id sig-ref child-val parent-sys] for systems present in BOTH the
-   child and parent registries — child-val is the fork's value (an Overlay when
-   forked), parent-sys the parent context's effective system."
-  [child-ctx parent-ctx]
-  (let [preg (registry parent-ctx)]
-    (for [[sid sig-ref] (registry child-ctx)
-          :let  [psys (when-let [pr (get preg sid)] (ys/effective-system (node-value parent-ctx pr)))]
-          :when psys]
-      [sid sig-ref (node-value child-ctx sig-ref) psys])))
-
-(defn- child-only
-  "{system-id -> SignalRef} for systems registered ONLY in the fork (no parent
-   counterpart)."
-  [child-ctx parent-ctx]
-  (let [preg (registry parent-ctx)]
-    (into {} (remove (fn [[sid _]] (contains? preg sid))) (registry child-ctx))))
-
-(defn- scoped-shared-pairs
-  "Shared pairs for `scope`, failing closed when a descriptor-owned system no
-   longer exists in the parent. A missing parent is a changed settlement shape,
-   never a child-only system that can be silently carried or skipped."
-  [child-ctx parent-ctx scope]
-  (let [pairs (vec (shared-pairs child-ctx parent-ctx))]
-    (if-not scope
-      pairs
-      (let [parent-reg (registry parent-ctx)
-            selected (filterv (fn [[sid child-ref _ _]]
-                                (and (contains? scope sid)
-                                     (= (:id child-ref)
-                                        (:id (get parent-reg sid)))))
-                              pairs)
-            present (set (map first selected))
-            missing (set (remove present scope))]
-        (when (seq missing)
-          (throw (ex-info "Fork settlement system shape changed"
-                          {:type ::fork-system-shape-changed
-                           :missing-from-parent missing
-                           :scope scope})))
-        selected))))
-
-(defn- set-node-value!
-  "Swap ygg-signal `sig-ref`'s node value in `ctx` to `v` (system or overlay),
-   preserving observers and bumping generation."
-  [ctx sig-ref v]
-  (rtp/swap-state! ctx [:nodes (:id sig-ref)]
-                   (fn [node]
-                     (nodes/->signal-node v nil nil false
-                                          (if node (nodes/get-observers node) #{})
-                                          (inc (or (:generation node) 0))))))
-
-(defn- ensure-parent-signal-and-seat!
-  "After durable merge work, atomically verify that `expected-ref` still names
-   `sid` in the parent registry and seat the merged value. This closes the async
-   unregister/re-register race that would otherwise update an obsolete node."
-  [parent-ctx sid expected-ref value]
-  (with-registry-authority-lock
-    (fn []
-      (let [current-ref (get (registry parent-ctx) sid)]
-        (when-not (= (:id expected-ref) (:id current-ref))
-          (throw (ex-info "Fork settlement system shape changed during merge"
-                          {:type ::fork-system-shape-changed
-                           :system sid
-                           :expected-signal (:id expected-ref)
-                           :current-signal (:id current-ref)})))
-        (set-node-value! parent-ctx expected-ref value)))))
-
-(defn- join-into-overlay!
-  "Make `value` the writable system of `overlay`, in place (the same overlay and
-   atom: every holder sees it): joined with the writable system it holds now
-   when both are convergent (a write or a merge that landed meanwhile stays),
-   else `value` (a durable branch handle, whose branch already holds them). A
-   compare-and-set against the value read, retried when another writer (an
-   in-place write, another merge, an advance) changed it in between."
-  [overlay value opts]
-  (async+sync
-   (:sync? (merge yc/default-opts opts))
-   (async
-    (let [cell (:local-writes overlay)]
-      (loop []
-        (let [cur @cell
-              w (if (and (satisfies? yc/PConvergent cur) (satisfies? yc/PConvergent value))
-                  (let [j (yc/-join cur value (merge yc/default-opts opts))]
-                    (if (fn? j) (await j) j))
-                  value)]
-          (if (compare-and-set! cell cur w)
-            overlay
-            (recur))))))))
-
-(defn- validate-registration!
-  "Throw unless `expected-ref` still names `sid` in `parent-ctx`'s registry.
-   Call under the registry authority lock."
-  [parent-ctx sid expected-ref]
-  (let [current-ref (get (registry parent-ctx) sid)]
-    (when-not (= (:id expected-ref) (:id current-ref))
-      (throw (ex-info "Fork settlement system shape changed during merge"
-                      {:type ::fork-system-shape-changed
-                       :system sid
-                       :expected-signal (:id expected-ref)
-                       :current-signal (:id current-ref)})))))
-
-(defn- seat-merged!
-  "Seat `value`, a child world merged into system `sid` of `parent-ctx`.
-
-   When the parent is itself a fork holding an overlay (a fork of a fork: the
-   child forked the overlay's writable system), `value` is the parent's new
-   writable system, not a replacement for its overlay: it goes into that
-   overlay's writable cell, joined with what the cell holds when both are
-   convergent, and the overlay stays seated. Seating `value` itself would
-   leave the parent with a plain system, and its own merge would then land
-   nothing. The join is computed outside the registry lock; under it, the
-   registration is validated, the overlay must still be seated and the cell
-   unchanged (compare-and-set), else it is recomputed."
-  [parent-ctx sid expected-ref value opts]
-  (async+sync
-   (:sync? (merge yc/default-opts opts))
-   (async
-    (loop []
-      (let [current (with-registry-authority-lock
-                      (fn []
-                        (validate-registration! parent-ctx sid expected-ref)
-                        (node-value parent-ctx expected-ref)))]
-        (if (and (ovl/overlay? current) (not (ovl/overlay? value)))
-          (let [cell (:local-writes current)
-                cur @cell
-                w (if (and (satisfies? yc/PConvergent cur) (satisfies? yc/PConvergent value))
-                    (let [j (yc/-join cur value (merge yc/default-opts opts))]
-                      (if (fn? j) (await j) j))
-                    value)
-                seated? (with-registry-authority-lock
-                          (fn []
-                            (validate-registration! parent-ctx sid expected-ref)
-                            (and (identical? current (node-value parent-ctx expected-ref))
-                                 (compare-and-set! cell cur w))))]
-            (if seated? current (recur)))
-          (do (ensure-parent-signal-and-seat! parent-ctx sid expected-ref value)
-              value)))))))
-
-(defn- ensure-registry-mutable! [ctx]
-  (with-registry-authority-lock #(ensure-world-shape-mutable! ctx)))
-
-(defn- carry-child-only!
-  "Atomically carry child-only systems into a mutable parent registry. Internal
-   settlement must obey the same world-shape frontier as public registration."
-  [parent-ctx child-ctx systems]
-  (with-registry-authority-lock
-    (fn []
-      (ensure-world-shape-mutable! parent-ctx)
-      (doseq [[sid sig-ref] systems]
-        (rtp/swap-state! parent-ctx [registry-key] #(assoc (or % {}) sid sig-ref))
-        (rtp/swap-state! parent-ctx [:forkable-signals] #(conj (or % #{}) (:id sig-ref)))
-        (set-node-value! parent-ctx sig-ref (node-value child-ctx sig-ref))))))
-
-;; =============================================================================
-;; Async context conveyance
-;; =============================================================================
-
-(defn- convey-context
-  "Wrap a durable-op partial-cps thunk so its resolve/reject re-bind the
-   *execution-context* captured NOW. spindel deliberately EXCLUDES
-   *execution-context* from partial-cps binding capture (engine/bindings.cljc):
-   it is re-bound only by the engine on a spin resume. So when a spin `await`s a
-   durable bridge op, the op's INTERNAL konserve await resolves on a foreign
-   thread (JVM) / a later microtask (cljs) and the spin's continuation would
-   otherwise resume with NO context bound — `@yref`, `system-signal`,
-   `resolve-system` (and the spin's own result-caching) all read the context and
-   would throw. Re-binding around resolve/reject carries the captured context
-   into that continuation, so the NATURAL fork API works fully async through a
-   spin (mirrors distributed/core's `chan->spin` rebind).
-
-   Returns a THUNK (partial-cps-compatible), so a raw `async`/`<?` caller keeps
-   working too (and also gains the re-bind, dropping the manual post-await
-   `binding` those call sites used). On the JVM SYNC path the arg is a plain
-   VALUE (not a fn) and is returned unchanged — byte-identical sync behavior."
-  [x]
-  (if (fn? x)
-    (let [ctx ec/*execution-context*]
-      (fn [resolve reject]
-        ;; `*in-trampoline* false` forces a FRESH synchronous trampoline for the
-        ;; resume so the continuation runs to its next suspend WITHIN this binding
-        ;; (on cljs a live outer trampoline would otherwise bounce it to a later
-        ;; microtask, escaping the binding) — mirrors distributed/core `chan->spin`.
-        (x (fn [v] (binding [ec/*execution-context* ctx pcps/*in-trampoline* false] (resolve v)))
-           (fn [e] (binding [ec/*execution-context* ctx pcps/*in-trampoline* false] (reject e))))))
-    x))
-
-;; =============================================================================
-;; Fork Handle (explicit affine control)
-;; =============================================================================
-
-(defrecord ForkHandle [child-ctx parent-ctx fork-id descriptor authority token])
-
-(defn fork-handle?
-  "Returns true if x is a ForkHandle."
-  [x]
-  (instance? ForkHandle x))
-
-(defn fork-descriptor
-  "Portable creation-time description of `fork-handle` plus its current owner and
-   settlement status. The descriptor contains only data; live contexts, callbacks,
-   errors, and the affine authority token never cross this boundary.
-
-   For Snapshotable systems, per-system `:head` is the head observed immediately
-   after fork creation. A durable branch remains the live locator after it
-   advances; a later settlement journal/export API will checkpoint terminal
-   heads for restart recovery. Non-forkable compatibility systems are reported
-   honestly as `:kind :shared` rather than pretending they were isolated."
-  [fork-handle]
-  (let [{:keys [status owner operation partitions]} @(:authority fork-handle)]
-    (cond-> (assoc (:descriptor fork-handle)
-                   :fork/owner owner
-                   :fork/status status)
-      operation (assoc :fork/operation operation)
-      partitions (assoc :fork/partitions partitions))))
-
-(defn fork-disposition
-  "Process-local lifecycle view of a ForkHandle, without its authority token."
-  [fork-handle]
-  (dissoc @(:authority fork-handle) :token :error :last-error ::remaining-merge ::preparation))
-
-(defn open-fork?
-  "True when this exact handle still owns the open settlement capability. A
-   transferred handle is stale even though the adopted handle remains open."
-  [fork-handle]
-  (let [{:keys [status token]} @(:authority fork-handle)]
-    (and (= :open status) (= token (:token fork-handle)))))
-
-(defn- authority-error [fork-handle state]
-  (if (not= (:token fork-handle) (:token state))
-    (ex-info "ForkHandle settlement authority was transferred"
-             {:type ::stale-fork-handle
-              :fork-id (:fork-id fork-handle)
-              :owner (:owner state)
-              :status (:status state)})
-    (ex-info "ForkHandle is not open"
-             {:type ::fork-not-open
-              :fork-id (:fork-id fork-handle)
-              :owner (:owner state)
-              :status (:status state)
-              :operation (:operation state)})))
-
-(defn- ensure-open-authority! [fork-handle]
-  (let [state @(:authority fork-handle)]
-    (when-not (and (= :open (:status state))
-                   (= (:token fork-handle) (:token state)))
-      (throw (authority-error fork-handle state))))
-  fork-handle)
-
-(defn transfer-fork!
-  "Transfer an OPEN fork's affine settlement authority to `new-owner`.
-
-   Returns a new ForkHandle over the same child/parent world. The old handle is
-   immediately stale and can no longer merge, discard, transfer, or advance from
-   its parent. No substrate state is copied and no branch is created. This is the
-   primitive a durable proposal/room adoption layer uses after it has persisted
-   ownership and arranged GC retention."
-  [fork-handle new-owner]
-  (when (nil? new-owner)
-    (throw (ex-info "Fork owner cannot be nil"
-                    {:type ::invalid-fork-owner
-                     :fork-id (:fork-id fork-handle)})))
-  (loop []
-    (let [authority (:authority fork-handle)
-          state @authority]
-      (when-not (and (= :open (:status state))
-                     (= (:token fork-handle) (:token state)))
-        (throw (authority-error fork-handle state)))
-      (let [new-token (random-uuid)
-            next-state (assoc state :owner new-owner :token new-token)]
-        (if (compare-and-set! authority state next-state)
-          (assoc fork-handle
-                 :token new-token
-                 :descriptor (assoc (:descriptor fork-handle) :fork/owner new-owner))
-          (recur))))))
-
-(defn- partition-fork-under-lock!
-  [fork-handle partitions]
-  ;; Fail on affine authority before inspecting caller-supplied partition data;
-  ;; an in-flight advance/settlement is the governing state of the capability.
-  (ensure-open-authority! fork-handle)
-  (when (:family fork-handle)
-    (throw (ex-info "A copy family member settles with its family; it cannot be partitioned"
-                    {:type ::invalid-fork-partition
-                     :fork-id (:fork-id fork-handle)})))
-  (let [parts (vec partitions)
-        descriptor (:descriptor fork-handle)
-        described (set (keys (:fork/systems descriptor)))
-        registered (set (keys (registry (:child-ctx fork-handle))))
-        world-systems (or (:fork/world-systems descriptor) described)
-        system-sets (mapv (comp set :systems) parts)
-        frequencies (frequencies (mapcat seq system-sets))
-        overlap (into #{} (keep (fn [[sid n]] (when (> n 1) sid))) frequencies)
-        covered (set (keys frequencies))
-        unknown (set (remove described covered))
-        omitted (set (remove covered described))]
-    (when (empty? parts)
-      (throw (ex-info "Fork partition requires at least one part"
-                      {:type ::invalid-fork-partition
-                       :partition-count (count parts)})))
-    (when-let [idx (first (keep-indexed (fn [idx part]
-                                          (when (or (not (set? (:systems part)))
-                                                    (empty? (:systems part)))
-                                            idx))
-                                        parts))]
-      (throw (ex-info "Each fork partition must name a non-empty system set"
-                      {:type ::invalid-fork-partition
-                       :partition-index idx
-                       :partition (nth parts idx)})))
-    (when-let [idx (first (keep-indexed (fn [idx part]
-                                          (when (nil? (:owner part)) idx))
-                                        parts))]
-      (throw (ex-info "Each fork partition requires an owner"
-                      {:type ::invalid-fork-owner
-                       :partition-index idx})))
-    (when (seq overlap)
-      (throw (ex-info "Fork partitions overlap"
-                      {:type ::overlapping-fork-partition
-                       :systems overlap})))
-    (when (or (seq unknown) (seq omitted))
-      (throw (ex-info "Fork partitions must exactly cover the described world"
-                      {:type ::incomplete-fork-partition
-                       :unknown unknown
-                       :omitted omitted
-                       :described described})))
-    ;; New child-only systems and removed descriptor systems do not yet have a
-    ;; portable creation/basis entry. Refuse to mint misleading partial handles;
-    ;; a later descriptor checkpoint/journal can make this case partitionable.
-    (when (not= world-systems registered)
-      (throw (ex-info "Fork system shape changed after creation"
-                      {:type ::fork-system-shape-changed
-                       :described world-systems
-                       :registered registered
-                       :added (set (remove world-systems registered))
-                       :removed (set (remove registered world-systems))})))
-    (let [partition-of (or (:fork/settlement-id descriptor)
-                           (:fork/id descriptor))
-          prepared
-          (mapv (fn [{:keys [systems owner purpose]}]
-                  (let [settlement-id (random-uuid)
-                        token (random-uuid)
-                        part-descriptor
-                        (cond-> (assoc descriptor
-                                       :fork/settlement-id settlement-id
-                                       :fork/partition-of partition-of
-                                       :fork/world-systems world-systems
-                                       :fork/systems (select-keys (:fork/systems descriptor)
-                                                                  systems)
-                                       :fork/owner owner)
-                          purpose (assoc :fork/purpose purpose))]
-                    {:descriptor part-descriptor
-                     :authority (atom {:status :open :owner owner :token token})
-                     :token token}))
-                parts)
-          authority (:authority fork-handle)]
-      (loop []
-        (let [state @authority]
-          (when-not (and (= :open (:status state))
-                         (= (:token fork-handle) (:token state)))
-            (throw (authority-error fork-handle state)))
-          (let [next-state (assoc state
-                                  :status :partitioned
-                                  :operation :partition
-                                  :partitions (mapv #(get-in % [:descriptor
-                                                                :fork/settlement-id])
-                                                    prepared))]
-            (if (compare-and-set! authority state next-state)
-              (mapv (fn [{:keys [descriptor authority token]}]
-                      (->ForkHandle (:child-ctx fork-handle)
-                                    (:parent-ctx fork-handle)
-                                    (:fork-id fork-handle)
-                                    descriptor authority token))
-                    prepared)
-              (recur))))))))
-
-(defn partition-fork!
-  "Consume one OPEN fork settlement capability and return disjoint capabilities
-   over the same execution world.
-
-   `partitions` is a vector of one or more maps:
-
-     [{:systems #{system-id ...} :owner owner-id :purpose optional-tag} ...]
-
-   Every descriptor-named system must occur exactly once: overlaps, omissions,
-   unknown systems, nil owners, and worlds whose registered system shape changed
-   after fork creation are rejected without consuming the original handle. Each
-   returned handle may then be transferred, merged, or discarded independently.
-   A single exhaustive partition seals the scope without splitting the world;
-   it still consumes the original handle and issues fresh settlement authority.
-
-   This partitions substrate *settlement authority*, not runtime access. The
-   handles intentionally retain the same child execution context and must remain
-   trusted host capabilities rather than values exposed to sandboxed code. Once
-   partitioned, that world's system registry is frozen so its exhaustive scopes
-   cannot be invalidated by later registration changes."
-  [fork-handle partitions]
-  (with-registry-authority-lock
-    #(partition-fork-under-lock! fork-handle partitions)))
-
-(defn- terminal-status [operation]
-  (case operation
-    :merge :merged
-    :discard :discarded
-    (throw (ex-info "Unknown fork settlement operation"
-                    {:type ::invalid-settlement-operation
-                     :operation operation}))))
-
-(defn- claim-settlement! [fork-handle operation opts]
-  (loop []
-    (let [authority (:authority fork-handle)
-          state @authority]
-      (cond
-        (not= (:token fork-handle) (:token state))
-        (throw (authority-error fork-handle state))
-
-        (and (not= :open (:status state))
-             (:operation-id opts) (:operation-id state)
-             (not= (:operation-id opts) (:operation-id state)))
-        (throw (authority-error fork-handle state))
-
-        (and (= :settling (:status state))
-             (::preparation opts)
-             (= (::preparation opts) (::preparation state)))
-        {:execute? true}
-
-        (= :open (:status state))
-        (let [next-state (-> state
-                             (assoc :status :settling
-                                    :operation operation
-                                    :phase :preflight)
-                             (cond-> (:operation-id opts)
-                               (assoc :operation-id (:operation-id opts)))
-                             (dissoc :last-operation :last-error))]
-          (if (compare-and-set! authority state next-state)
-            {:execute? true}
-            (recur)))
-
-        (and (= :incomplete (:status state))
-             (= operation (:operation state))
-             (::remaining-merge state)
-             (= (:operation-id opts) (:operation-id state)))
-        (if (compare-and-set! authority state (cond-> (assoc state :status :settling)
-                                                (::preparation opts) (assoc ::preparation (::preparation opts))))
-          {:execute? true :remaining-merge (::remaining-merge state)}
-          (recur))
-
-        (and (= (terminal-status operation) (:status state))
-             (= operation (:operation state)))
-        {:execute? false :result (:result state)}
-
-        :else
-        (throw (authority-error fork-handle state))))))
-
-(defn- complete-settlement! [fork-handle operation result]
-  (swap! (:authority fork-handle)
-         (fn [state]
-           (if (and (= (:token fork-handle) (:token state))
-                    (= :settling (:status state))
-                    (= operation (:operation state)))
-             (-> state
-                 (assoc :status (terminal-status operation) :result result)
-                 (dissoc :phase :last-operation :last-error ::remaining-merge ::preparation))
-             state)))
-  result)
-
-(defn- mark-settlement-mutating! [fork-handle operation]
-  (swap! (:authority fork-handle)
-         (fn [state]
-           (if (and (= (:token fork-handle) (:token state))
-                    (= :settling (:status state))
-                    (= operation (:operation state)))
-             (assoc state :phase :mutating)
-             state))))
-
-(defn- fail-settlement! [fork-handle operation error]
-  (swap! (:authority fork-handle)
-         (fn [state]
-           (if (and (= (:token fork-handle) (:token state))
-                    (= :settling (:status state))
-                    (= operation (:operation state)))
-             ;; Read-only preflight failures leave the capability retryable. Once
-             ;; any substrate may have changed, reopening would falsely advertise
-             ;; a pristine world and permit destructive double settlement.
-             (if (= :preflight (:phase state))
-               (-> state
-                   (assoc :status :open
-                          :last-operation operation
-                          :last-error error)
-                   (update :settlement-attempts (fnil inc 0))
-                   (dissoc :operation :phase))
-               (-> state
-                   (assoc :status :incomplete
-                          :last-operation operation
-                          :last-error error)
-                   (update :settlement-attempts (fnil inc 0))))
-             state)))
-  error)
-
-(defn- claim-advance! [fork-handle]
-  (loop []
-    (let [authority (:authority fork-handle)
-          state @authority]
-      (when-not (and (= :open (:status state))
-                     (= (:token fork-handle) (:token state)))
-        (throw (authority-error fork-handle state)))
-      (let [next-state (-> state
-                           (assoc :status :advancing
-                                  :operation :advance-from-parent
-                                  :phase :preflight)
-                           (dissoc :last-operation :last-error))]
-        (if (compare-and-set! authority state next-state)
-          true
-          (recur))))))
-
-(defn- mark-advance-mutating! [fork-handle]
-  (swap! (:authority fork-handle)
-         (fn [state]
-           (if (and (= (:token fork-handle) (:token state))
-                    (= :advancing (:status state))
-                    (= :advance-from-parent (:operation state)))
-             (assoc state :phase :mutating)
-             state))))
-
-(defn- complete-advance! [fork-handle]
-  (swap! (:authority fork-handle)
-         (fn [state]
-           (if (and (= (:token fork-handle) (:token state))
-                    (= :advancing (:status state))
-                    (= :advance-from-parent (:operation state)))
-             (-> state
-                 (assoc :status :open)
-                 (dissoc :operation :phase :last-operation :last-error))
-             state)))
+            [yggdrasil.protocols :as yp]))
+
+;; ---------------------------------------------------------------------------
+;; Host registries (process-wide)
+
+(defonce ^:private holders (atom {}))       ; holder key -> entry atom
+(defonce ^:private policies (atom {}))      ; [holder key, sid] -> policy map
+(defonce ^:private settlements (atom {}))   ; fork id -> record atom, unsettled only
+(defonce ^:private world-holders            ; managed world -> its holder key
+  #?(:clj (java.util.Collections/synchronizedMap (java.util.WeakHashMap.))
+     :cljs (js/WeakMap.)))
+(defonce ^:private executor
+  (atom #?(:clj (fn [f] (future-call f) nil)
+           :cljs (fn [f] (js/setTimeout f 0) nil))))
+
+;; every decision that reads more than one record (claims, child adds,
+;; parent-ended) is taken under this lock; it guards no I/O
+(defonce ^:private claim-lock #?(:clj (Object.) :cljs #js {}))
+
+;; a world gets its holder once: the check, the mint and the state write are
+;; one step (review 6)
+(defonce ^:private holder-lock #?(:clj (Object.) :cljs #js {}))
+
+(def ^:private default-deadline-ms 30000)
+
+(defrecord Fork [id world record])
+
+(defn set-executor!
+  "The executor that runs the layer's lifecycle work (cleanup and discards
+   after a world completed): `(f thunk)` runs `thunk` on a host thread. The
+   engine's `on-complete` callbacks only hand work to it. When `f` throws
+   (a refusing or shut-down pool), the work runs once on a fresh thread
+   (JVM) or as a macrotask (JS) instead."
+  [f]
+  (reset! executor f)
   nil)
 
-(defn- fail-advance! [fork-handle error]
-  (swap! (:authority fork-handle)
-         (fn [state]
-           (if (and (= (:token fork-handle) (:token state))
-                    (= :advancing (:status state))
-                    (= :advance-from-parent (:operation state)))
-             (if (= :preflight (:phase state))
-               (-> state
-                   (assoc :status :open
-                          :last-operation :advance-from-parent
-                          :last-error error)
-                   (update :advance-attempts (fnil inc 0))
-                   (dissoc :operation :phase))
-               (-> state
-                   (assoc :status :incomplete
-                          :last-operation :advance-from-parent
-                          :last-error error)
-                   (update :advance-attempts (fnil inc 0))))
-             state)))
-  error)
+(defn- run-later!
+  "Lifecycle work off the gate, once: handed to the layer's executor, or,
+   when handing it over throws, run on a fresh thread (JVM, through
+   `hs/execute-surely-or!`'s once-only claim and failure rule) or as a
+   macrotask (JS, the same claim). An executor that queued the work and
+   then threw never runs it twice. The work's own throw is dropped."
+  [thunk]
+  (let [work (fn [] (try (thunk) (catch #?(:clj Throwable :cljs :default) _ nil)))]
+    #?(:clj (hs/execute-surely! (reify java.util.concurrent.Executor
+                                  (execute [_ r] (@executor #(.run ^Runnable r))))
+                                work)
+       :cljs (let [claim (volatile! false)
+                   run (fn [] (when-not @claim (vreset! claim true) (work)))]
+               (try (@executor run)
+                    (catch :default _ (hs/macrotask! run)))))
+    nil))
 
-(defn- complete-callback! [fork-handle]
-  (swap! (:authority fork-handle)
-         #(-> % (assoc :callback-status :completed) (dissoc :callback-error))))
+(defn- refusal [type msg data]
+  (ex-info msg (assoc data :type type)))
 
-(defn- fail-callback! [fork-handle error]
-  ;; Settlement is already terminal: callback failure must never resurrect the
-  ;; consumed world. Keep a portable diagnostic so an owner can repair the
-  ;; post-commit integration without retrying substrate settlement.
-  (swap! (:authority fork-handle)
-         #(assoc % :callback-status :failed :callback-error (ex-message error)))
-  error)
+(defn- weak [w] #?(:clj (java.lang.ref.WeakReference. w) :cljs (js/WeakRef. w)))
+(defn- deref-weak [r] (when r #?(:clj (.get ^java.lang.ref.WeakReference r) :cljs (.deref r))))
 
-(defn- run-post-commit! [fork-handle callback payload]
-  (when callback
-    (try
-      (callback payload)
-      (complete-callback! fork-handle)
-      (catch #?(:clj Throwable :cljs :default) error
-        (fail-callback! fork-handle error)
-        (throw error)))))
+(defn- host-only! [op]
+  (when (or (engine/in-run?) (engine/processing-world))
+    (throw (refusal ::not-host (str op ": a host operation, refused in a body or while processing a world (B7)")
+                    {:op op}))))
 
-(defn- memoized-cps
-  "Return a single-execution partial-CPS expression. Every invocation observes
-   the same resolution; callers that invoke it while running are joined rather
-   than executing its body again."
-  [start]
-  (let [state (atom {:status :idle :waiters []})]
-    (fn [resolve reject]
-      (let [launch? (volatile! false)
-            snapshot
-            (swap! state
-                   (fn [s]
-                     (case (:status s)
-                       :idle (do (vreset! launch? true)
-                                 {:status :running :waiters [[resolve reject]]})
-                       :running (update s :waiters conj [resolve reject])
-                       s)))]
-        (cond
-          @launch?
-          (letfn [(settle! [status value]
-                    (let [waiters (volatile! nil)]
-                      (swap! state
-                             (fn [s]
-                               (vreset! waiters (:waiters s))
-                               (assoc s
-                                      :status status
-                                      (if (= :resolved status) :value :error) value
-                                      :waiters [])))
-                      (doseq [[res rej] @waiters]
-                        ((if (= :resolved status) res rej) value))))]
-            (try
-              (start #(settle! :resolved %)
-                     #(settle! :rejected %))
-              (catch #?(:clj Throwable :cljs :default) error
-                (settle! :rejected error))))
+(defn- entry [hk] (when hk (get @holders hk)))
+(defn- entry-world [e] (some-> e deref :world deref-weak))
+(defn- own-holder [w] #?(:clj (.get ^java.util.Map world-holders w) :cljs (.get world-holders w)))
 
-          (= :resolved (:status snapshot)) (resolve (:value snapshot))
-          (= :rejected (:status snapshot)) (reject (:error snapshot))
-          :else nil)))))
+(defn- released-ex? [e] (hs/condition? e :released))
 
-(defn- settle-sync!
-  [fork-handle operation opts operation-f result-f callback]
-  (let [{:keys [execute? result remaining-merge]} (claim-settlement! fork-handle operation opts)]
-    (if-not execute?
-      result
-      (let [operation-f (if remaining-merge
-                          #((:operation-f remaining-merge) opts)
-                          operation-f)
-            callback (if remaining-merge (:callback remaining-merge) callback)
-            payload (try
-                      (operation-f)
-                      (catch #?(:clj Throwable :cljs :default) error
-                        (fail-settlement! fork-handle operation error)
-                        (throw error)))
-            result (result-f payload)]
-        (complete-settlement! fork-handle operation result)
-        (if-let [callbacks (::post-commit opts)]
-          (when callback (swap! callbacks conj #(run-post-commit! fork-handle callback payload)))
-          (run-post-commit! fork-handle callback payload))
-        result))))
+(defn- released? [w]
+  (try (engine/world-state w) false
+       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+         (if (released-ex? e) true (throw e)))))
 
-(defn- settle-async!
-  [fork-handle operation opts operation-f result-f callback]
-  ;; Claim authority only when the CPS expression is actually executed. Merely
-  ;; constructing an awaitable must not strand the fork in :settling.
-  (memoized-cps
-   (fn [resolve reject]
-     (try
-       (let [{:keys [execute? result]} (claim-settlement! fork-handle operation opts)]
-         (if-not execute?
-           (resolve result)
-           (letfn [(succeed! [payload]
-                     (let [result (result-f payload)]
-                       (complete-settlement! fork-handle operation result)
-                       (try
-                         (run-post-commit! fork-handle callback payload)
-                         (resolve result)
-                         (catch #?(:clj Throwable :cljs :default) error
-                           (reject error)))))
-                   (fail! [error]
-                     (fail-settlement! fork-handle operation error)
-                     (reject error))]
-             (try
-               (let [x (operation-f)]
-                 (if (fn? x)
-                   (x succeed! fail!)
-                   (succeed! x)))
-               (catch #?(:clj Throwable :cljs :default) error
-                 (fail! error))))))
-       (catch #?(:clj Throwable :cljs :default) error
-         (reject error))))))
+(defn- inherited-holder
+  "The holder key in `w`'s state (its own, or inherited by an engine fork),
+   nil when it has none or `w` is released."
+  [w]
+  (try (get (engine/world-state w) ::holder)
+       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+         (if (released-ex? e) nil (throw e)))))
 
-(defn- settle-fork!
-  [fork-handle operation opts operation-f result-f callback]
-  (if (:sync? (merge yc/default-opts opts))
-    (settle-sync! fork-handle operation opts operation-f result-f callback)
-    (settle-async! fork-handle operation opts operation-f result-f callback)))
+(defn- record-data
+  "The record without the layer's closures: what `status` and the journal see."
+  [r]
+  (into {} (remove (fn [[k _]] (= (namespace k) (namespace ::x)))) r))
 
-(defn- fail-construction!
-  [owner error opts]
-  (convey-context
-   (async+sync
-    (:sync? (merge yc/default-opts opts))
-    (async
-     (construction/failed! owner error)
-     (let [cleanup-error (try (await (construction/dispose! owner opts)) nil
-                              (catch #?(:clj Throwable :cljs :default) failure failure))]
-       (if-not cleanup-error
-         (throw error)
-         (let [handoff (construction/offer! owner (:on-fork-failure opts))]
-           (throw (ex-info "Fork construction failed with retained native ownership"
-                           (cond-> {:type ::construction-incomplete
-                                    :construction/info (construction/info owner)
-                                    :construction/claimed? (:claimed? handoff)
-                                    :cleanup-error cleanup-error}
-                             (not (:claimed? handoff)) (assoc :construction/owner (:owner handoff))
-                             (:error handoff) (assoc :handoff-error (:error handoff)))
-                           error)))))))))
+(defn- unsettled? [id] (contains? @settlements id))
 
-(defn fork!
-  "Create a forked execution context with every ygg-signal overlaid (or snapshot-
-   forked, per `opts`). Returns a ForkHandle for explicit merge/discard control.
+(defn- records-where [k v]
+  (filter #(= v (get @% k)) (vals @settlements)))
 
-   opts (optional): forwarded to `ctx/fork-context` —
-     :mode      :following (default) | :frozen — overlay fork relation to parent
-     :executor  optional child executor (default: share the parent's executor)
-     :snapshots {system-id -> snapshot-id} — pin those systems at fixed values
-     :checkpoints {system-id -> exact checkpoint origin} — HOST admission input,
-       distinct from logical snapshots. The host retains each origin before
-       admission and through cleanup/evidence obligations. Not inherited by a
-       recursive child fork unless explicitly requested again.
-     :systems   :all (default) | :none | #{system-id ...} — systems visible and
-       forked in the child. Excluded systems are hidden, never shared writable.
-     :rights    {system-id :write} — optional explicit grants. Other rights are
-       rejected until the substrate can enforce them rather than merely label them.
-     :purpose   portable descriptor tag such as :run/:particle/:proposal
-     :owner     initial affine settlement owner (default parent context fork-id)
-     :on-fork-failure HOST atomic ownership callback for an incomplete native
-       construction. Returning true claims its opaque cleanup owner, not a world.
-     :convergent-fork :branch (default) | :overlay — a CONVERGENT CRDT forks as a
-       real yggdrasil BRANCH by default (the natural CRDT API works in the fork: read
-       `@ref`, write `g/conj`, `merge-fork!` folds back). `:overlay` forces the live-
-       `:following` overlay workspace instead. datahike/git always overlay-fork.
+;; ---------------------------------------------------------------------------
+;; Holders and world completion
 
-   Permission model:
-   - An agent CAN fork from its current context (creating children).
-   - An agent CAN merge its own children back into its branch.
-   - An agent CANNOT merge its own context into its parent.
+(declare world-completed! discard-internal!)
+;; settlement (and its pending cleanup) is JVM-only
+#?(:clj (declare finish-pending-cleanup!))
 
-   Example:
-     (let [fork (fork!)]
-       (with-fork fork
-         (spit (str (git/worktree-path @ygit) \"/new.clj\") \"...\"))
-       (merge-fork! fork))"
-  ([] (fork! {}))
-  ([opts]
-   (convey-context
-    (async+sync
-     (:sync? (merge yc/default-opts opts))
-     (async
-      (let [parent-ctx (ec/current-execution-context)
-            parent-reg (registry parent-ctx)
-            systems-opt (get opts :systems :all)
-            selected-ids (cond
-                           (= :all systems-opt) (set (keys parent-reg))
-                           (= :none systems-opt) #{}
-                           (set? systems-opt) systems-opt
-                           :else (throw (ex-info "Invalid :systems fork policy"
-                                                 {:type ::invalid-systems-policy
-                                                  :systems systems-opt})))
-            unknown (seq (remove #(contains? parent-reg %) selected-ids))
-            _known-systems (when unknown
-                             (throw (ex-info "Fork policy names unregistered systems"
-                                             {:type ::unknown-fork-systems
-                                              :systems (vec unknown)
-                                              :registered (vec (keys parent-reg))})))
-            rights (or (:rights opts) {})
-            unknown-rights (seq (remove selected-ids (keys rights)))
-            _known-rights (when unknown-rights
-                            (throw (ex-info "Fork rights name systems outside the selected world"
-                                            {:type ::unknown-fork-rights
-                                             :systems (vec unknown-rights)
-                                             :selected (vec selected-ids)})))
-            unsupported-rights (seq (remove (fn [[_ right]] (= :write right)) rights))
-            _enforced-rights (when unsupported-rights
-                               (throw (ex-info "Only :write fork rights are currently enforceable"
-                                               {:type ::unsupported-fork-rights
-                                                :rights (into {} unsupported-rights)
-                                                :supported #{:write}})))
-            checkpoints (if (nil? (:checkpoints opts)) {} (:checkpoints opts))
-            _checkpoint-map (when-not (map? checkpoints)
-                              (throw (ex-info "Checkpoint policy must be a map"
-                                              {:type ::invalid-checkpoint-policy})))
-            checkpoint-ids (set (keys checkpoints))
-            _checkpoint-selection
-            (when-let [excluded (seq (remove selected-ids checkpoint-ids))]
-              (throw (ex-info "Checkpoint policy names systems excluded from the fork"
-                              {:type ::excluded-checkpoint-systems :systems (vec excluded)})))
-            _checkpoint-overlap
-            (when-let [overlap (seq (filter #(contains? (:snapshots opts) %) checkpoint-ids))]
-              (throw (ex-info "A system cannot use both a logical snapshot and a physical checkpoint"
-                              {:type ::overlapping-historical-policies :systems (vec overlap)})))
-            _checkpoint-shape
-            (doseq [[sid origin] checkpoints]
-              (when-not (ygg/checkpoint-origin? origin)
-                (throw (ex-info "Invalid checkpoint origin"
-                                {:type ::invalid-checkpoint-origin :system sid}))))
-            _checkpoint-platform
-            #?(:clj nil
-               :cljs (when (seq checkpoints)
-                       (throw (ex-info "Checkpoint forks require an asynchronous engine fork hook"
-                                       {:type ::async-checkpoint-fork}))))
-            ;; First check the ENTIRE map's capabilities before source reads.
-            _checkpoint-capabilities
-            (doseq [sid checkpoint-ids]
-              (when-not (ygg/supports-checkpoint-validation? (resolve-system sid)
-                                                             {:mode :frozen :sync? true})
-                (throw (ex-info "System cannot validate an exact checkpoint workspace"
-                                {:type ::unsupported-checkpoint-fork :system sid}))))
-            ;; Validation is read-only and acquires no workspace/writer/lease.
-            ;; Constructors recheck authoritatively after this whole-map pass.
-            _checkpoint-sources
-            (doseq [[sid origin] checkpoints]
-              (let [validated (ygg/validate-checkpoint-origin! (resolve-system sid) origin
-                                                               {:mode :frozen :sync? true})]
-                (when-not (= validated origin)
-                  (throw (ex-info "Checkpoint validation must complete synchronously with the same origin"
-                                  {:type ::invalid-checkpoint-validation :system sid})))))
-            snapshot-ids (set (keys (:snapshots opts)))
-            _included-snapshots (when-let [excluded (seq (remove selected-ids snapshot-ids))]
-                                  (throw (ex-info "Snapshot policy names systems excluded from the fork"
-                                                  {:type ::excluded-snapshot-systems
-                                                   :systems (vec excluded)})))
-            ;; Refuse deterministic unsupported historical policies BEFORE any
-            ;; system is forked. A later refusal must not strand earlier native
-            ;; workspaces merely because registry iteration order differed.
-            _supported-snapshots
-            (doseq [[sid snapshot] (:snapshots opts)]
-              (when-not (and (or (uuid? snapshot)
-                                 (and (string? snapshot) (seq snapshot)))
-                             (ygg/supports-snapshot-overlay? (resolve-system sid)))
-                (throw (ex-info "System cannot create the requested historical workspace"
-                                {:type ::unsupported-snapshot-fork :system sid})))
-              #?(:cljs
-                 (throw (ex-info "Historical workspace forks require an asynchronous fork hook"
-                                 {:type ::async-snapshot-fork :system sid}))))
-            ;; A known unsupported adapter is a pure preflight refusal, not an
-            ;; attempted native acquisition whose outcome needs reconciliation.
-            _supported-convergent
-            (doseq [sid selected-ids
-                    :let [system (ys/effective-system (resolve-system sid))]
-                    :when (and (satisfies? yc/PConvergent system)
-                               (not (convergent-branchable? system))
-                               (not (satisfies? ygg/Overlayable system)))]
-              (throw (ex-info "Cannot fork this convergent system: neither :branchable (no branch-fork) nor Overlayable (no overlay-fork)."
-                              {:system-type (ygg/system-type system)
-                               :system-id sid})))
-            selected-reg (select-keys parent-reg selected-ids)
-            selected-signal-ids (into #{} (map (comp :id val)) selected-reg)
-            excluded-signal-ids (into #{}
-                                      (keep (fn [[sid sig-ref]]
-                                              (when-not (contains? selected-ids sid)
-                                                (:id sig-ref))))
-                                      parent-reg)
-            ;; A registry-only filter is insufficient: a retained raw SignalRef
-            ;; otherwise falls through the context overlay to the parent's mutable
-            ;; system. Seat nil-valued child-local nodes for every excluded signal,
-            ;; preserving the parent while making the retained capability inert.
-            attenuated-nodes
-            (into {}
-                  (keep (fn [sig-id]
-                          (when-let [pnode (rtp/get-state parent-ctx [:nodes sig-id])]
-                            [sig-id (nodes/->signal-node nil nil nil false #{}
-                                                         (inc (or (:generation pnode) 0)))])))
-                  excluded-signal-ids)
-           ;; translate :snapshots from SYSTEM-id keys (what callers know) to the
-           ;; SIGNAL-id keys fork-context forks by.
-            snaps  (when-let [s (:snapshots opts)]
-                     (into {} (keep (fn [[sid snap]]
-                                      (when-let [sr (get selected-reg sid)]
-                                        [(:id sr) snap])))
-                           s))
-            origins (into {} (map (fn [[sid origin]] [(:id (get selected-reg sid)) origin])) checkpoints)
-            state-updates (-> (or (:state-updates opts) {})
-                              (assoc registry-key
-                                     (backend/full-replacement selected-reg)
-                                     :forkable-signals selected-signal-ids)
-                              (update :nodes #(merge (or % {}) attenuated-nodes)))
-            construction-owner (construction/create (into {} (map (fn [[sid sr]] [(:id sr) sid])) selected-reg))
-            observe! #(construction/observe! construction-owner %)
-            popts (merge yc/default-opts opts)
-            owner (or (:owner opts) (:fork-id parent-ctx))
-            fopts  (cond-> (-> opts
-                               (dissoc :systems :purpose :owner :rights :on-fork-failure)
-                               (assoc :state-updates state-updates
-                                      :forkable-signals selected-signal-ids
-                                      :fork-owner construction-owner))
-                     snaps (assoc :snapshots snaps)
-                     (seq origins) (assoc :checkpoints origins))]
-        (try
-          (let [child-ctx (apply ctx/fork-context parent-ctx (mapcat identity fopts))
-                fork-id (:fork-id child-ctx)]
-       ;; POST-PASS (Design B async lift): the engine's `fork-context`/`fork-value`
-       ;; hook is SYNCHRONOUS, so a convergent BRANCH fork — durable `branch!`/`checkout`
-       ;; that only yield a value synchronously on the JVM — is done here, AWAITED, over
-       ;; the parent's branchable-convergent signals. On the JVM `fork-value` already
-       ;; branched each (its `current-branch` is a `fork-<uuid>`), so the guard makes this
-       ;; a NO-OP; on cljs `fork-value` deferred (left the parent value), so this branches
-       ;; each and seats the branched system as the fork's value. ONE code path, both
-       ;; platforms (async+sync collapses to `do` on the JVM).
-            (loop [ps (seq (shared-pairs child-ctx parent-ctx))]
-              (when ps
-                (let [[_sid sig-ref cval _psys] (first ps)]
-                  (when (and (convergent-branchable? cval)
-                             (not= fork-id (ygg/current-branch cval)))
-                    (observe! {:phase :before :signal (:id sig-ref) :source cval})
-                    (let [created (await (ygg/branch! cval fork-id (ygg/current-branch cval) popts))
-                          _ (observe! {:phase :branch :signal (:id sig-ref) :value created :branch fork-id})
-                          branched (await (ygg/checkout created fork-id popts))]
-                      (observe! {:phase :value :signal (:id sig-ref) :source cval :value branched})
-                      (set-node-value! child-ctx sig-ref branched))))
-                (recur (next ps))))
-        ;; Capture the actual granted per-system fork shape, not merely the
-        ;; requested policy. Versioned systems may degrade :following to :frozen.
-            (let [systems
-                  (loop [ps (seq (shared-pairs child-ctx parent-ctx)) acc {}]
-                    (if ps
-                      (let [[sid _ cval psys] (first ps)
-                            csys (ys/effective-system cval)
-                            pv (when (satisfies? ygg/Snapshotable psys)
-                                 (ygg/snapshot-id psys))
-                            cv (when (satisfies? ygg/Snapshotable csys)
-                                 (ygg/snapshot-id csys))
-                            parent-head (if (fn? pv) (await pv) pv)
-                            child-head (if (fn? cv) (await cv) cv)
-                            snapshot? (contains? snapshot-ids sid)
-                            checkpoint? (contains? checkpoint-ids sid)
-                            branch (when (satisfies? ygg/Branchable csys)
-                                     (ygg/current-branch csys))
-                            kind (cond snapshot? :snapshot
-                                       (ovl/overlay? cval) :overlay
-                                       (= fork-id branch) :branch
-                                       (= cval psys) :shared
-                                       :else :forked)
-                            entry {:base-snapshot (cond (ovl/overlay? cval) (ygg/base-ref cval)
-                                                        snapshot? (get-in opts [:snapshots sid])
-                                                        :else parent-head)
-                                   :head child-head
-                                   :branch branch
-                                   :mode (cond (ovl/overlay? cval) (:mode cval)
-                                               (= :shared kind) :shared
-                                               :else :frozen)
-                                   :kind kind
-                                   :rights (if (= :shared kind)
-                                             :shared
-                                             (get-in opts [:rights sid] :write))}]
-                        (recur (next ps) (assoc acc sid (cond-> entry checkpoint? (assoc :checkpoint (get checkpoints sid))))))
-                      acc))
-                  descriptor {:fork/id fork-id
-                              :fork/parent (:fork-id parent-ctx)
-                              :fork/purpose (or (:purpose opts) :unspecified)
-                              :fork/owner owner
-                              :fork/systems systems}
-                  token (random-uuid)
-                  authority (atom {:status :open :owner owner :token token})]
-          ;; The child world observes this shared authority atom. It remains
-          ;; mutable while OPEN, but partition-fork!'s atomic transition freezes
-          ;; registry shape for every recursively subdivided capability.
-              (rtp/swap-state! child-ctx [fork-authority-key] (constantly authority))
-              (rtp/swap-state! child-ctx [world-shape-key] (constantly :mutable))
-              (let [handle (->ForkHandle child-ctx parent-ctx fork-id descriptor authority token)]
-                (construction/transfer! construction-owner)
-                handle)))
-          (catch #?(:clj Throwable :cljs :default) error
-            ;; A throwing success continuation already received the handle.
-            ;; It cannot resurrect or dispose transferred native ownership.
-            (if (= :transferred (:status (construction/info construction-owner)))
-              (throw error)
-              (await (fail-construction! construction-owner error opts)))))))))))
+(defn- mint-holder!
+  "A new holder entry for `w`, which becomes managed. Its completion is
+   observed once (`world-completed!`)."
+  [w fork-id parent-hk rec]
+  (let [hk (random-uuid)
+        e (atom {:key hk :world (weak w) :fork-id fork-id :parent parent-hk :record rec
+                 :systems {} :handles {} :overlays {} :pending {} :obligations {}
+                 :complete? false})]
+    (swap! holders assoc hk e)
+    #?(:clj (.put ^java.util.Map world-holders w hk) :cljs (.set world-holders w hk))
+    (engine/on-complete w (fn [] (run-later! #(world-completed! hk))))
+    hk))
 
-;; `with-fork` is a JVM-only convenience macro. On cljs use the engine form it
-;; expands to directly: `(ec/with-context (:child-ctx fork) …)`.
-#?(:clj
-   (defmacro with-fork
-     "Execute body in fork's context. YggRef derefs (@ygit, @ydb) resolve to
-      forked instances within body."
-     [fork-handle & body]
-     `(ec/with-context (:child-ctx ~fork-handle)
-        ~@body)))
+(defn- drop-holder! [hk]
+  (swap! holders dissoc hk)
+  (swap! policies #(into {} (remove (fn [[[k _] _]] (= k hk))) %)))
 
-;; =============================================================================
-;; Diff / Conflicts (per-system merge-base)
-;; =============================================================================
+(defn- maybe-drop-holder!
+  "Drops a holder whose world completed, with no unsettled record of it and
+   no cleanup still to run (§2.2 retention)."
+  [hk]
+  (when-let [e (entry hk)]
+    (locking claim-lock
+      (let [m @e
+            rec (:record m)]
+        (when (and (or (nil? rec) (:acknowledged? @rec))
+                   (empty? (:obligations m))
+                   (or (:complete? m) (some-> (deref-weak (:world m)) engine/complete-mark?)
+                       (nil? (entry-world e))))
+          (drop-holder! hk))))))
 
-(defn- catalog-merge-base
-  "Find a merge base without assuming either isolated catalog knows the
-   other's current tip. Each side is traversed through its own immutable
-   Graphable catalog; no commit is imported or published by inspection."
-  [fsys fsnap psys psnap]
-  (async+sync
-   (:sync? yc/default-opts)
-   (async
-    (when (and (satisfies? ygg/Graphable fsys) (satisfies? ygg/Graphable psys))
-      (let [fgraph (let [v (ygg/commit-graph fsys)] (if (fn? v) (await v) v))
-            pgraph (let [v (ygg/commit-graph psys)] (if (fn? v) (await v) v))
-            fnodes (:nodes fgraph)
-            pnodes (:nodes pgraph)]
-        (when (and (contains? fnodes fsnap) (contains? pnodes psnap))
-          (let [child-parents (fn [id] (async (when-let [node (get fnodes id)]
-                                                (vec (:parent-ids node)))))
-                result (await
-                        (dag/lowest-common-ancestors
-                         child-parents
-                         #{fsnap}
-                         (fn [id] (async (when-let [node (get pnodes id)]
-                                           (vec (:parent-ids node)))))
-                         #{psnap}
-                         yc/default-opts))
-                candidates (:lcas result)
-              ;; The shared BFS returns an intersection frontier, which can
-              ;; include an older ancestor alongside a newer common commit
-              ;; (e.g. redundant merge parents). Never choose that older base
-              ;; merely because its id sorts first.
-                ancestors (if (> (count candidates) 1)
-                            (loop [remaining (seq candidates) acc #{}]
-                              (if-let [id (first remaining)]
-                                (let [history (await (dag/commit-history child-parents id yc/default-opts))]
-                                  (recur (next remaining) (into acc (remove #{id} history))))
-                                acc))
-                            #{})]
-            (first (sort-by str (remove ancestors candidates))))))))))
+;; A join installs a one-shot signal on its exact holder. Notify its ancestor
+;; joins as well, since a descendant may be the outstanding writer.
+(defn- signal-progress! [hk]
+  #?(:clj
+     (loop [hk hk]
+       (when-let [e (entry hk)]
+         (locking e
+           (when-let [signal (::progress @e)]
+             (swap! e dissoc ::progress)
+             (deliver signal true)))
+         (recur (:parent @e))))))
 
-(defn- system-merge-base-diff
-  "The fork's OWN changes in one system. Diff the MERGE-BASE (common ancestor of
-   parent + fork) → fork, so a live parent's concurrent advance is excluded.
-   Resolves everything to SNAPSHOT-IDS (git sha / datahike db hash). `fsys` is
-   the fork's writable system (the overlay's overlay-system)."
-  [fsys psys]
-  (async+sync
-   (:sync? yc/default-opts)
-   (async
-    (let [psnap (let [v (ygg/snapshot-id psys)] (if (fn? v) (await v) v))
-          fsnap (let [v (ygg/snapshot-id fsys)] (if (fn? v) (await v) v))]
-      ;; `snapshot-id`/`common-ancestor`/`diff` are `async+sync` on the system's DEFAULT
-      ;; opts (no opts arity) — a partial-cps CONTINUATION on cljs / under async, but a
-      ;; plain VALUE on the JVM (default `:sync? true`). So `await` ONLY when the result is
-      ;; a continuation (a fn); awaiting a plain value crashes the JVM async path (partial-
-      ;; cps would invoke the value as `(v resolve reject)`).
-      (or (try
-            (let [v (ygg/common-ancestor fsys psnap fsnap)
-                  base (if (fn? v) (await v) v)]
-              (when base
-                (let [d (ygg/diff fsys base fsnap)]
-                  (if (fn? d) (await d) d))))
-            (catch #?(:clj Throwable :cljs :default) _ nil))
-          (try
-            (let [v (catalog-merge-base fsys fsnap psys psnap)
-                  base (if (fn? v) (await v) v)
-                  d (ygg/diff fsys (or base psnap) fsnap)]
-              (if (fn? d) (await d) d))
-            (catch #?(:clj Throwable :cljs :default) t
-              (ygt/diff-error psnap fsnap (ex-message t)))))))))
+(defn- observe-progress! [rec]
+  (add-watch rec ::progress
+             (fn [_ _ old new]
+               (when (not= old new) (signal-progress! (:parent new)))))
+  rec)
 
-(defn- intent-args [child-ctx parent-ctx sid]
-  {:system-id sid :child-ctx child-ctx :parent-ctx parent-ctx
-   :fork-id (:fork-id child-ctx)})
+(defn- parent-live? [r]
+  (let [pe (entry (:parent r))
+        pw (entry-world pe)]
+    (and pe pw (not (:complete? @pe)) (not (engine/complete-mark? pw)))))
 
-(defn- context-diff-scoped
-  [child-ctx scope]
-  (convey-context
-   (async+sync
-    (:sync? yc/default-opts)
-    (async
-     (when-let [parent-ctx (:parent-ctx child-ctx)]
-      ;; accumulating loop (not `into`/`keep`) — `system-merge-base-diff` is awaited.
-       (loop [ps (seq (scoped-shared-pairs child-ctx parent-ctx scope))
-              acc {}]
-         (if ps
-           (let [[sid _ cval psys] (first ps)
-                 fsys (ys/effective-system cval)
-                 intents (:intents (system-policy child-ctx sid))
-                 acc* (cond
-                        ;; a system that settles by intents: its intents ARE
-                        ;; what the world contributes (its state is never merged)
-                        intents
-                        (assoc acc sid {:intents (vec (intents (intent-args child-ctx parent-ctx sid)))})
-                        (and (satisfies? ygg/Mergeable fsys)
-                             (satisfies? ygg/Graphable fsys))
-                        (assoc acc sid (await (system-merge-base-diff fsys psys)))
-                        :else acc)]
-             (recur (next ps) acc*))
-           acc)))))))
+(defn- parent-ended!
+  "§2.5: the end of the parent's world (or a discard of the parent) discards
+   an unsettled fork (F11). The record is flagged first: one mid-operation is
+   discarded when that operation lets go of it."
+  [rec reason]
+  (let [run? (locking claim-lock
+               (swap! rec assoc ::parent-ended reason)
+               (contains? #{:open :transferred :incomplete} (:status @rec)))]
+    (when run?
+      (try (discard-internal! rec reason)
+           (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+             ;; claimed meanwhile: the flag discards it when it is let go
+             (when-not (= ::settling (:type (ex-data e))) (throw e)))))))
 
-(defn context-diff
-  "Per-system delta of a forked context vs its parent — the unified diff a
-   reviewer reads: {system-id -> typed yggdrasil delta (GitDiff / DatahikeDiff /
-   DiffError)}. nil when the context has no parent. Non-Mergeable systems are
-  omitted. A system that settles by intents (`register!` :intents) reports
-  `{:intents [...]}` — what its settlement would stamp — instead of a state
-  delta."
-  [child-ctx]
-  (context-diff-scoped child-ctx nil))
+(defn- world-completed! [hk]
+  (some-> (entry hk) (swap! assoc :complete? true))
+  ;; the records name the parent by key: they are found after its holder went
+  (doseq [rec (records-where :parent hk)]
+    (try (parent-ended! rec :parent-ended)
+         (catch #?(:clj Throwable :cljs :default) _ nil)))
+  #?(:clj (finish-pending-cleanup! hk))
+  (maybe-drop-holder! hk))
 
-(defn- context-conflicts-scoped
-  [child-ctx scope]
-  (convey-context
-   (async+sync
-    (:sync? yc/default-opts)
-    (async
-     (when-let [parent-ctx (:parent-ctx child-ctx)]
-      ;; accumulating loop (not `into`/`mapcat`) — durable calls are awaited.
-       (loop [ps (seq (scoped-shared-pairs child-ctx parent-ctx scope))
-              acc []]
-         (if ps
-           (let [[sid _ cval psys] (first ps)
-                 fsys (ys/effective-system cval)
-                 {:keys [intents parent-footprint]} (system-policy child-ctx sid)
-                 more (cond
-                        ;; its conflicts are the parent's claims on its intents'
-                        ;; footprints, never a state conflict
-                        intents
-                        (let [args (intent-args child-ctx parent-ctx sid)
-                              claims (if parent-footprint (set (parent-footprint args)) #{})]
-                          (vec (distinct (for [i (intents args)
-                                               k (:footprint i)
-                                               :when (contains? claims k)]
-                                           {:system sid :key k :intent (:intent/id i) :with :parent}))))
-                        (satisfies? ygg/Mergeable fsys)
-                        (try
-                          (let [ps1 (let [v (ygg/snapshot-id psys)]
-                                      (if (fn? v) (await v) v))
-                                fs1 (let [v (ygg/snapshot-id fsys)]
-                                      (if (fn? v) (await v) v))
-                                pres (ygg/conflicts psys ps1 fs1)
-                                cs (if (fn? pres) (await pres) pres)]
-                            (mapv #(assoc % :system sid) cs))
-                          (catch #?(:clj Throwable :cljs :default) _ nil))
-                        :else nil)]
-             (recur (next ps) (into acc (or more []))))
-           acc)))))))
+;; ---------------------------------------------------------------------------
+;; Policies and the journal
 
-(defn context-conflicts
-  "Per-system conflicts of a forked context vs its parent, each tagged
-   `:system`. nil when the context has no parent. For a system that settles
-   by intents: the intents whose footprint the parent claimed since the fork
-   (`register!` :parent-footprint)."
-  [child-ctx]
-  (context-conflicts-scoped child-ctx nil))
+(defn- policy-of
+  "The policy registered for `sid` at `hk` or the nearest ancestor holder."
+  [hk sid]
+  (loop [k hk n 0]
+    (when (and k (< n 10000))
+      (or (get @policies [k sid])
+          (recur (some-> (entry k) deref :parent) (inc n))))))
 
-(declare handle-system-scope)
+(defn- branch-name [h]
+  (when (satisfies? yp/Branchable h)
+    (try (yp/current-branch h) (catch #?(:clj Throwable :cljs :default) _ nil))))
 
-(defn fork-diff
-  "Per-system delta restricted to the settlement authority of `fork-handle`.
-   Original handles see the whole child world; partition handles see only their
-   disjoint descriptor-named scope."
-  [fork-handle]
-  (convey-context
-   (async+sync
-    (:sync? yc/default-opts)
-    (async
-     (let [x (context-diff-scoped (:child-ctx fork-handle)
-                                  (handle-system-scope fork-handle))]
-       (if (fn? x) (await x) x))))))
-
-(defn fork-conflicts
-  "Conflict projection restricted to `fork-handle`'s settlement scope."
-  [fork-handle]
-  (convey-context
-   (async+sync
-    (:sync? yc/default-opts)
-    (async
-     (let [x (context-conflicts-scoped (:child-ctx fork-handle)
-                                       (handle-system-scope fork-handle))]
-       (if (fn? x) (await x) x))))))
-
-;; =============================================================================
-;; Merge / Discard (Parent-Controlled)
-;; =============================================================================
-
-(defn- managed-branch?
-  "True only when this handle's creation descriptor names the branch currently
-   held by `cval`. Prefixes are not authority: user-created fork-/snap- branches
-   must never be settled accidentally."
-  [fork-handle sid cval]
-  (let [{:keys [kind branch]} (get-in (:descriptor fork-handle) [:fork/systems sid])]
-    (and (contains? #{:branch :snapshot} kind)
-         (= branch (ygg/current-branch cval)))))
-
-(defn- handle-system-scope
-  "nil means the original handle owns the whole evolving child world. A
-   partitioned handle owns exactly the systems named in its descriptor."
-  [fork-handle]
-  (when (contains? (:descriptor fork-handle) :fork/partition-of)
-    (set (keys (get-in fork-handle [:descriptor :fork/systems])))))
-
-(defn- handle-shared-pairs [fork-handle]
-  (scoped-shared-pairs (:child-ctx fork-handle)
-                       (:parent-ctx fork-handle)
-                       (handle-system-scope fork-handle)))
-
-(defn- handle-child-only [fork-handle]
-  ;; A partition's descriptor systems were all shared when the exhaustive split
-  ;; was minted. If one later disappears from the parent, handle-shared-pairs
-  ;; fails closed; it must never be reclassified as child-only.
-  (if (handle-system-scope fork-handle)
-    {}
-    (child-only (:child-ctx fork-handle) (:parent-ctx fork-handle))))
-
-(defn- merge-fork-context!
-  "Merge a ForkHandle's per-system overlays into its parent.
-
-   Algorithm:
-     1. Pre-check conflicts (unless :strategy or :force given); abort untouched
-        if any system conflicts.
-     2. For each shared system: `merge-down!` the fork's overlay into the parent
-        system, point the parent's ygg-signal at the merged system, and discard
-        the overlay (delete the fork branch / worktree).
-     3. Carry CHILD-ONLY systems (registered only in the fork) into the parent.
-   A system merge that throws leaves the parent ygg-signal for that system
-   unchanged and re-throws with diagnostics (git/datahike have no cross-store
-   2PC; the conflict pre-check makes mid-merge failure unlikely).
-
-   Internal substrate operation. Public callers must settle through
-   `merge-fork!`, which owns the affine lifecycle and post-commit callback."
-  [fork-handle opts]
-  (let [child-ctx (:child-ctx fork-handle)]
-    (convey-context
-     (async+sync
-      (:sync? (merge yc/default-opts opts))
-      (async
-       (when-let [parent-ctx (:parent-ctx child-ctx)]
-         (let [skip (::skip-systems opts #{})
-               all-pairs (handle-shared-pairs fork-handle)
-               ;; systems settled by replaying intents: their overlays are
-               ;; dropped, not merged (see `settle-family!`)
-               skipped (filterv #(contains? skip (first %)) all-pairs)
-               pairs (filterv #(not (contains? skip (first %))) all-pairs)
-               co (into {} (remove #(contains? skip (key %))) (handle-child-only fork-handle))]
-           ;; Carrying a newly registered child system changes the parent's
-           ;; world shape. Reject before any substrate mutation when that parent
-           ;; has already been partitioned/frozen.
-           (when (seq co)
-             (ensure-registry-mutable! parent-ctx))
-         ;; 1. conflict pre-check (FAIL-SAFE: a throwing detector counts as an
-         ;; indeterminate conflict so the gate aborts rather than blind-merges).
-         ;; `snapshot-id`/`conflicts` are `await`ed ONLY when a continuation (a fn):
-         ;; default-opts `snapshot-id` is a plain value on the JVM but a CPS on cljs;
-         ;; `conflicts` is `[]` for conflict-free convergent CRDTs, CPS for versioned.
-           (when-not (or (:strategy opts) (:force opts))
-             (let [confs (loop [ps (seq pairs) acc []]
-                           (if ps
-                             (let [[sid _ cval psys] (first ps)
-                                   fsys (ys/effective-system cval)
-                                   more (if (satisfies? ygg/Mergeable fsys)
-                                          (try
-                                            (let [ps1  (let [v (ygg/snapshot-id psys)] (if (fn? v) (await v) v))
-                                                  fs1  (let [v (ygg/snapshot-id fsys)] (if (fn? v) (await v) v))
-                                                  pres (ygg/conflicts psys ps1 fs1)
-                                                  cs   (if (fn? pres) (await pres) pres)]
-                                              (mapv #(assoc % :system sid) cs))
-                                            (catch #?(:clj Throwable :cljs :default) e
-                                              [{:system sid :indeterminate? true
-                                                :error (ex-message e)}]))
-                                          [])]
-                               (recur (next ps) (into acc more)))
-                             acc))]
-               (when (seq confs)
-                 (throw (ex-info "context merge has conflicts; aborting (pass :strategy or :force)"
-                                 {:conflicts (vec confs)})))))
-         ;; 2. merge each overlay down, repoint the parent ygg-signal, discard.
-         ;; ROLLBACK SEMANTICS PRESERVED: each merged value is COMPUTED first, and the
-         ;; parent ygg-signal is repointed only AFTER; a throwing/rejecting durable op
-         ;; leaves that system's parent untouched and propagates (git/datahike have no
-         ;; cross-store 2PC — the pre-check makes mid-merge failure unlikely).
-           (when (or (seq pairs) (seq co) (seq skipped))
-             (mark-settlement-mutating! fork-handle :merge))
-           (loop [ps (seq skipped)]
-             (when ps
-               (let [[sid _ cval _] (first ps)]
-                 (cond
-                   (ovl/overlay? cval)
-                   (let [result (ygg/discard! cval opts)]
-                     (if (fn? result) (await result) result))
-                   (and (satisfies? ygg/Branchable cval)
-                        (managed-branch? fork-handle sid cval))
-                   (await (ygg/delete-branch! cval (ygg/current-branch cval) (merge yc/default-opts opts)))))
-               (recur (next ps))))
-           (let [merged (loop [ps (seq pairs) acc []]
-                          (if ps
-                            (let [[sid sig-ref cval psys] (first ps)
-                                  acc* (cond
-                                       ;; OVERLAY fork (convergent :overlay opt + datahike/git): join back.
-                                         (ovl/overlay? cval)
-                                         (let [m (await (ygg/merge-down! cval opts))]
-                                           (await (seat-merged! parent-ctx sid sig-ref m opts))
-                                           (let [result (ygg/discard! cval opts)]
-                                             (if (fn? result) (await result) result))
-                                           (conj acc sid))
-
-                                       ;; Managed BRANCH fork: `cval` is a real system on a private
-                                       ;; `:fork-<uuid>` or `:snap-<uuid>` branch.
-                                       ;; Check out the parent branch (loads its LIVE head for durable stores),
-                                       ;; `merge!` the fork branch in, drop the fork branch. Await each (can't
-                                       ;; thread-first through CPS on cljs); `mopts` threads `:sync?`.
-                                         (and (satisfies? ygg/Branchable cval)
-                                              (satisfies? ygg/Mergeable cval)
-                                              (managed-branch? fork-handle sid cval))
-                                         (let [mopts   (merge yc/default-opts opts)
-                                               fbranch (ygg/current-branch cval)
-                                               pbranch (ygg/current-branch psys)
-                                               co      (await (ygg/checkout cval pbranch mopts))
-                                               mg      (await (ygg/merge! co fbranch mopts))]
-                                           (await (seat-merged! parent-ctx sid sig-ref mg mopts))
-                                           (let [m (await (ygg/delete-branch! mg fbranch mopts))]
-                                             (await (seat-merged! parent-ctx sid sig-ref m mopts)))
-                                           (conj acc sid))
-
-                                         ;; the fork was minted as an overlay but no
-                                         ;; longer holds one: merging nothing would
-                                         ;; report success and lose its changes
-                                         (= :overlay (get-in (:descriptor fork-handle) [:fork/systems sid :kind]))
-                                         (throw (ex-info "Fork system is no longer an overlay; refusing to merge nothing"
-                                                         {:type ::overlay-lost :system sid
-                                                          :fork-id (:fork-id fork-handle)}))
-
-                                         :else acc)]
-                              (recur (next ps) acc*))
-                            acc))]
-            ;; 3. carry child-only systems into the parent registry + nodes.
-             (when (seq co)
-               (carry-child-only! parent-ctx child-ctx co))
-             {:merged merged :child-only (vec (keys co))
-              :parent-ctx parent-ctx :child-ctx child-ctx}))))))))
-
-(defn- discard-fork-context!
-  "Discard a ForkHandle's per-system overlays without merging — `discard!`
-   each shared overlay (deleting git worktrees / fork branches). Fork-ONLY
-   systems have no shared overlay; the `:on-discard` callback receives them so
-   an external owner can clean up (delete the store, drop a deferred grant).
-
-   Internal substrate operation. Public callers must settle through
-   `discard-fork!`."
-  [fork-handle opts]
-  (let [child-ctx (:child-ctx fork-handle)]
-    (convey-context
-     (async+sync
-      (:sync? (merge yc/default-opts opts))
-      (async
-       (when-let [parent-ctx (:parent-ctx child-ctx)]
-         (let [pairs (handle-shared-pairs fork-handle)
-               co (handle-child-only fork-handle)]
-           (when (seq pairs)
-             (mark-settlement-mutating! fork-handle :discard))
-       ;; Native overlay discard can own asynchronous store/workspace cleanup.
-       ;; Join its actual completion, as for branch deletion. Loop (not doseq)
-       ;; so the await threads on cljs.
-           (loop [ps (seq pairs)]
-             (when ps
-               (let [[sid _ cval _] (first ps)]
-                 (cond
-                   (ovl/overlay? cval)
-                   (let [result (ygg/discard! cval opts)]
-                     (if (fn? result) (await result) result))
-               ;; Managed branch fork: drop the private branch (its nodes GC later).
-                   (and (satisfies? ygg/Branchable cval)
-                        (managed-branch? fork-handle sid cval))
-                   (await (ygg/delete-branch! cval (ygg/current-branch cval) (merge yc/default-opts opts)))))
-               (recur (next ps))))
-           {:child-only (vec (keys co))
-            :child-only-systems (into {} (keep (fn [[sid sr]]
-                                                 (when-let [s (ys/effective-system (node-value child-ctx sr))]
-                                                   [sid s])))
-                                      co)
-            :child-ctx child-ctx})))))))
-
-(defn- handle-systems
-  "The system ids a handle settles: its partition's, or every system of the
+(defn- scope
+  "The systems a record settles: its partition's, else every system of the
    child world."
-  [fork-handle]
-  (or (handle-system-scope fork-handle)
-      (set (keys (registry (:child-ctx fork-handle))))))
+  [r ce]
+  (or (:systems r) (set (keys (:systems ce)))))
 
-(defn- run-system-hooks!
-  "Call each system's `hook` (see `register!`) for the systems of the handle."
-  [fork-handle hook]
-  (let [child (:child-ctx fork-handle)
-        parent (:parent-ctx child)]
-    (doseq [sid (sort-by str (handle-systems fork-handle))
-            :let [f (get (system-policy child sid) hook)]
-            :when f]
-      (f {:system-id sid :child-ctx child :parent-ctx parent
-          :fork-id (:fork-id fork-handle)}))))
+(defn- located
+  "What the `:locate` policy (or, by default, the adapter's branch name)
+   says identifies a branched system's overlay for a cleanup after a crash."
+  [hk sid h meta]
+  (if-let [f (:locate (policy-of hk sid))]
+    (try (f {:sid sid :handle h :meta meta})
+         (catch #?(:clj Throwable :cljs :default) _ nil))
+    (when-let [b (branch-name h)] {:branch b})))
 
-(defn- final-settlement?
-  "Whether merging `fork-handle` lands in a world that is not itself a fork:
-   where deferred linear operations become real."
-  [fork-handle]
-  (nil? (some-> (:parent-ctx (:child-ctx fork-handle))
-                (rtp/get-state [fork-authority-key]))))
+(defn- locators* [r]
+  (when-let [e (entry (:child r))]
+    (let [ce @e]
+      (into {}
+            (keep (fn [sid]
+                    (when-let [{:keys [base meta]} (get-in ce [:systems sid])]
+                      [sid (cond
+                             (nil? base) {:base nil :child-only true :meta meta}
+                             (get-in ce [:overlays sid])
+                             (merge {:base base} (located (:child r) sid (get-in ce [:handles sid]) meta))
+                             :else {:base base})])))
+            (scope r ce)))))
 
-(defn- and-then
-  "Apply `f` to a value-or-CPS result."
-  [x f]
-  (if (fn? x)
-    (fn [resolve reject]
-      (x (fn [v] (try (resolve (f v))
-                      (catch #?(:clj Throwable :cljs :default) e (reject e))))
-         reject))
-    (f x)))
+(defn locators
+  "F6a: per system of `fork`, what a durable fork row needs to clean up after
+   a crash: `{sid {:base b}}`, plus, once branched, what the system's
+   `:locate` policy returns (`(f {:sid :handle :meta})`, a map merged into
+   the locator; e.g. a workspace id), by default `{:branch (yp/current-branch
+   overlay)}`; or `{:base nil :child-only true :meta m}` for a system
+   registered in the fork (its store config is the registrant's, in `meta`)."
+  [fork]
+  (locators* @(:record fork)))
 
-(defn- merge-fork*
-  [fork-handle opts]
-  (settle-fork! fork-handle :merge opts
-                #(and-then (merge-fork-context! fork-handle (dissoc opts :on-merge))
-                           (fn [payload]
-                             (when (final-settlement? fork-handle)
-                               (run-system-hooks! fork-handle :realize))
-                             (if-let [finish (::before-complete opts)]
-                               (let [remaining {:operation-f (fn [resume-opts] (finish payload resume-opts))
-                                                :callback (:on-merge opts)}]
-                                 ;; The substrate and hooks have completed. Retain
-                                 ;; their witness before stamping, so recovery never
-                                 ;; reads discarded overlays or merges them twice.
-                                 (mark-settlement-mutating! fork-handle :merge)
-                                 (swap! (:authority fork-handle) assoc ::remaining-merge remaining)
-                                 ((:operation-f remaining) opts))
-                               payload)))
-                #(select-keys % [:merged :child-only :stamps])
-                (:on-merge opts)))
+(defn- descriptor [r]
+  (let [msg (fn [x] (if (instance? #?(:clj Throwable :cljs js/Error) x) (ex-message x) x))]
+    (-> (record-data r)
+        (dissoc :hook-error)
+        (update :last-error msg)
+        (update :restart-error msg)
+        (update :journal-error msg)
+        (update :close-report #(if (map? %) (update % :error msg) %))
+        (assoc :locators (locators* r)))))
 
-(defn- discard-fork*
-  [fork-handle opts]
-  (settle-fork! fork-handle :discard opts
-                ;; compensation runs in preflight: if it throws, nothing was
-                ;; dropped and the fork stays open
-                #(do (run-system-hooks! fork-handle :compensate)
-                     (discard-fork-context! fork-handle (dissoc opts :on-discard)))
-                (constantly nil)
-                (:on-discard opts)))
+(defn describe
+  "A plain-data descriptor of `fork` the caller can persist as EDN:
+   `:fork/id`, `:parent-world-id`/`:child-world-id` (`core/world-id`, unique
+   within the family), `:status`, `:phase`, `:operation`, `:plan`, `:done`,
+   `:cleaned`, `:owner`, `:meta`, `:leaves`/`:leaf-spec` (a partitioned
+   fork), `:partition-of`/`:leaf`/`:systems` (a leaf), `:hook-status`,
+   errors as messages and `:locators` (F6a). The journal hook receives the
+   same map with `:event`."
+  [fork]
+  (descriptor @(:record fork)))
 
-;; =============================================================================
-;; Copy families (additive contraction: alternatives that settle at most once)
-;; =============================================================================
-;;
-;; A family is one atom:
-;;   {:id uuid :status :open | :preparing | :merging | :failed | :merged | :discarded
-;;    :attempt-id uuid :group-id op :winner fork-id :resume continuation
-;;    :nodes {fork-id {:via fork-id-or-nil     ; the handle it was copied from
-;;                     :internal ForkHandle    ; a copied (consumed) handle, held
-;;                                             ; by the family to settle it later
-;;                     :children #{fork-id}    ; its copies still unsettled
-;;                     :settled :merged | :discarded}}}
-;; Members carry it as `:family`. Merging a member merges it into the world it
-;; was copied from and then that world, up to the original handle, into its
-;; parent; discarding the last copy of a world discards that world.
+(defn- journal-data [r event]
+  (assoc (descriptor r) :event event))
 
-(defn- ensure-sync! [opts operation]
-  (when-not (:sync? (merge yc/default-opts opts))
-    (throw (ex-info "Copy families settle synchronously"
-                    {:type ::async-copy-unsupported :operation operation}))))
+(defn- journal!
+  "Calls the caller's `:journal` hook with the record's data (F6a). A throw
+   is the failure of the step it records."
+  ([rec event] (journal! rec event @rec))
+  ([rec event r]
+   (when-let [f (::journal @rec)] (f (journal-data r event)))))
 
-(defn- copy-forbidden
-  "{system-id grade} of the systems of `fork-handle` whose state may not be
-   copied."
-  [fork-handle]
-  (let [child (:child-ctx fork-handle)]
-    (into {}
-          (keep (fn [sid]
-                  (let [grade (if (= :shared (get-in (:descriptor fork-handle)
-                                                     [:fork/systems sid :kind]))
-                                :linear
-                                (system-grade child sid))
-                        deferred? (and (= :linear grade)
-                                       (let [policy (system-policy child sid)]
-                                         (or (:realize policy) (:intents policy))))]
-                    (when (and (contains? #{:affine :linear :divisible} grade)
-                               (not deferred?))
-                      [sid grade]))))
-          (handle-systems fork-handle))))
+(defn- journal-quietly!
+  "journal! after the outcome is fixed: a failure is kept, not raised."
+  [rec event]
+  (try (journal! rec event)
+       (catch #?(:clj Throwable :cljs :default) t (swap! rec assoc :journal-error t))))
 
-(defn copy-fork!
-  "Consume the OPEN `fork-handle` and return `k` copies of its world as it is
-   now: alternatives that share ONE settlement. The first member to
-   `merge-fork!` settles the family — its world merges into the copied one,
-   and that into the original parent — and every other member may then only
-   `discard-fork!`. Discarding every copy of a world discards that world.
-   Copies of a member join the same family (resampling a particle twice).
+;; ---------------------------------------------------------------------------
+;; Registration
 
-   The copies are frozen forks of the world (`opts` are `fork!` options), so
-   each is coherent. Copying is refused while a system of the world may not
-   be copied: `:affine`, `:linear` without `:realize`, `:divisible`, or a
-   `:shared` system (see `register!`). A conserved quantity is split between
-   copies by a scope's resource authority instead (`world.scope/copy!`).
+(defn- check-forkable! [sys sid]
+  (when-not (or (yp/supports-snapshot-overlay? sys) (yp/supports-checkpoint-overlay? sys))
+    (throw (refusal ::unsupported-system
+                    "register!: the system supports neither snapshot nor checkpoint overlays" {:sid sid}))))
 
-   `:admit` (fn [copies]), when given, runs once the copies exist and before
-   the family takes the world: a throw discards the copies and leaves
-   `fork-handle` open and its world untouched. JVM / synchronous only.
+(defn- check-record-open! [rec op]
+  (when (and rec (not= :open (:status @rec)))
+    (throw (refusal ::fork-not-open (str op ": the fork's settlement is not open")
+                    {:fork/id (:fork/id @rec) :status (:status @rec)}))))
 
-   An optional synchronous `:on-copy-failure` receives {:copies raw-handles
-   :phase :construction|:admission|:source-transfer :error error}, plus
-   :construction when a partial native constructor also needs recovery. Returning
-   true claims cleanup ownership of ALL supplied handles and that construction, suppressing automatic
-   discard. The callback must atomically claim ownership without throwing; no
-   copy is returned as a successful result. Source transfer has not succeeded
-   at these failure boundaries."
-  ([fork-handle k] (copy-fork! fork-handle k {}))
-  ([fork-handle k {:keys [admit on-copy-failure] :as opts}]
-   (ensure-sync! opts :copy)
-   (when-not (or (nil? (:checkpoints opts)) (= {} (:checkpoints opts)))
-     (throw (ex-info "A copy preserves its source world; select checkpoints with fork!"
-                     {:type ::checkpoint-copy-policy})))
-   (when-not (pos-int? k)
-     (throw (ex-info "copy-fork! needs a positive number of copies"
-                     {:type ::invalid-copy-count :k k})))
-   (ensure-open-authority! fork-handle)
-   (let [forbidden (copy-forbidden fork-handle)]
-     (when (seq forbidden)
-       (throw (ex-info "World holds systems that cannot be copied"
-                       {:type ::copy-forbidden
-                        :fork-id (:fork-id fork-handle)
-                        :systems forbidden}))))
-   (let [family (or (:family fork-handle)
-                    (atom {:id (random-uuid) :status :open :nodes {}}))
-         fid (:fork-id fork-handle)
-         owner (:owner @(:authority fork-handle))
-         made (volatile! [])
-         fail! (fn [phase error]
-                 (let [copies @made
-                       partial (:construction/owner (ex-data error))
-                       payload {:copies copies :phase phase :error error}
-                       handoff (if partial
-                                 (construction/offer! partial
-                                                      (when on-copy-failure
-                                                        #(on-copy-failure (assoc payload :construction %))))
-                                 (try {:claimed? (and on-copy-failure (true? (on-copy-failure payload)))}
-                                      (catch #?(:clj Throwable :cljs :default) failure
-                                        {:claimed? false :error failure})))
-                       cleanup-errors (when-not (:claimed? handoff)
-                                        (reduce (fn [errors c]
-                                                  (try (discard-fork* c {}) errors
-                                                       (catch #?(:clj Throwable :cljs :default) failure
-                                                         (conj errors failure))))
-                                                [] (rseq copies)))]
-                   (if (or (:claimed? handoff) (:error handoff) (seq cleanup-errors))
-                     (throw (ex-info "Copy construction failed"
-                                     (cond-> (dissoc (ex-data error) :construction/owner)
-                                       (:claimed? handoff) (assoc :copy/claimed? true :construction/claimed? (boolean partial))
-                                       (and partial (not (:claimed? handoff))) (assoc :construction/owner partial)
-                                       (:error handoff) (assoc :handoff-error (:error handoff))
-                                       (seq cleanup-errors) (assoc :copy/cleanup-errors cleanup-errors
-                                                                   :copy/unsettled (filterv #(not (#{:discarded :merged} (:status (fork-disposition %)))) copies)))
-                                     error))
-                     (throw error))))
-         copies (try
-                  (binding [ec/*execution-context* (:child-ctx fork-handle)]
-                    (dotimes [_ k]
-                      (vswap! made conj
-                              (fork! (merge {:mode :frozen :owner owner :purpose :copy}
-                                            (dissoc opts :admit :on-copy-failure :on-fork-failure))))))
-                  @made
-                  (catch #?(:clj Throwable :cljs :default) error
-                    (fail! :construction error)))
-         phase (volatile! :admission)
-         internal (try
-                    (when admit (admit copies))
-                    (vreset! phase :source-transfer)
-                    ;; refused when the handle was settled meanwhile
-                    (transfer-fork! fork-handle [::copy-family (:id @family)])
-                    (catch #?(:clj Throwable :cljs :default) error
-                      (fail! @phase error)))]
-     (swap! family
-            (fn [f]
-              (reduce (fn [f c] (assoc-in f [:nodes (:fork-id c)] {:via fid :children #{}}))
-                      (update-in f [:nodes fid] merge
-                                 {:internal internal
-                                  :children (set (map :fork-id copies))})
-                      copies)))
-     (mapv #(assoc % :family family) copies))))
+(defn- holder-for-write!
+  "`w`'s own holder, minted when `w` has none; refused in an unmanaged world."
+  [w op]
+  (or (own-holder w)
+      (locking holder-lock
+        (or (own-holder w)
+            (if (inherited-holder w)
+              (throw (refusal ::unmanaged-world (str op ": a world the layer did not make (F10)") {}))
+              (let [hk (mint-holder! w nil nil nil)]
+                (engine/swap-world! w assoc ::holder hk)
+                hk))))))
 
-(defn copy-family
-  "A portable view of the copy family of `fork-handle`, or nil."
-  [fork-handle]
-  (when-let [family (:family fork-handle)]
-    (let [f @family]
-      (-> (select-keys f [:id :status :winner :winners :group-id])
-          (assoc :members (into {} (map (fn [[id n]] [id (select-keys n [:via :settled])]))
-                                (:nodes f)))))))
+(defn register!
+  "Registers `sys` in world `w` and returns its id (default
+   `(yp/system-id sys)`). `w` holds the canonical handle; in a fork it is a
+   child-only system, adopted by the parent on merge. `:policy` overrides
+   per-system settlement hooks (`:conflicts`, `:diff`, `:merge`, `:cleanup`,
+   each called with a map, §2.6) and `:locate` (what identifies a branched
+   overlay in `locators`); `:meta` is the registrant's plain data
+   (`:merge-rank` orders merges). Refused in a body, in an unmanaged world,
+   in a fork whose settlement is not `:open`, for an id `w` already has and
+   for a system without owned snapshot or checkpoint overlays."
+  [w sys {:keys [id policy meta]}]
+  (host-only! "register!")
+  (let [sid (or id (yp/system-id sys))
+        _ (check-forkable! sys sid)
+        hk (holder-for-write! w "register!")
+        e (entry hk)]
+    ;; admission and the reservation of the id are one step under the
+    ;; record's serialization point (review 6): a settlement claim either
+    ;; sees the system or refuses it
+    (locking claim-lock
+      (check-record-open! (:record @e) "register!")
+      (when (contains? (:systems @e) sid)
+        (throw (refusal ::already-registered "register!: the world already has this system" {:sid sid})))
+      (swap! e #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] sys)))
+      (if policy (swap! policies assoc [hk sid] policy) (swap! policies dissoc [hk sid])))
+    (try (engine/swap-world! w assoc-in [::systems sid] {:base nil :meta meta})
+         (catch #?(:clj Throwable :cljs :default) t
+           (locking claim-lock
+             (swap! e #(-> % (update :systems dissoc sid) (update :handles dissoc sid)))
+             (swap! policies dissoc [hk sid]))
+           (throw t)))
+    sid))
 
-(defn copy-member-settlement
-  "How member `fork-id` of `fork-handle`'s copy family settled (`:discarded`
-  …), or nil. `copy-family` without building the family's view."
-  [fork-handle fork-id]
-  (some-> (:family fork-handle) deref (get-in [:nodes fork-id :settled])))
+(defn unregister!
+  "Drops the registration of `sid` in `w`, the world that registered it: its
+   record and handle go, the store's lifetime stays the caller's (L6).
+   Refused for a system `w` inherited and in a fork whose settlement is not
+   `:open`. True when it was registered."
+  [w sid]
+  (host-only! "unregister!")
+  (let [hk (own-holder w)
+        e (entry hk)]
+    (when e
+      (when (locking claim-lock
+              (check-record-open! (:record @e) "unregister!")
+              (when-let [s (get-in @e [:systems sid])]
+                (when (:base s)
+                  (throw (refusal ::inherited-system "unregister!: the system is inherited from the parent" {:sid sid})))
+                (swap! e #(-> % (update :systems dissoc sid) (update :handles dissoc sid)))
+                (swap! policies dissoc [hk sid])
+                true))
+        (engine/swap-world! w update ::systems dissoc sid)
+        true))))
 
-(defn copied-from
-  "The member of `fork-handle`'s copy family that member `fork-id` was copied
-  from, or nil."
-  [fork-handle fork-id]
-  (some-> (:family fork-handle) deref (get-in [:nodes fork-id :via])))
+(defn systems
+  "{sid meta} of the systems world `w` has: its own and those it inherits
+   from its parent (for an unmanaged world, as at its fork)."
+  [w]
+  (let [m (if-let [e (entry (own-holder w))]
+            (:systems @e)
+            (get (try (engine/world-state w)
+                      (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+                        (if (released-ex? e) nil (throw e))))
+                 ::systems))]
+    (into {} (map (fn [[k v]] [k (:meta v)])) m)))
 
-(defn copied-descriptor
-  "The descriptor of the world `fork-id` that `member`'s family copied (see
-  `fork-descriptor`), as it is now, or nil."
-  [member fork-id]
-  (some-> (:family member) deref (get-in [:nodes fork-id :internal]) fork-descriptor))
+;; ---------------------------------------------------------------------------
+;; Queries
 
-(defn- transition-family!
-  "One CAS publishes a family transition, fenced by status and attempt UUID.
-   The public group id is never an ownership fence. Concurrent node cleanup is
-   preserved; recovery requires exactly the authenticated failed state.
+(defn fork-of
+  "The layer `Fork` of world `w`, or nil when `w` is not one (or its record
+   settled and its world completed)."
+  [w]
+  (when-let [e (entry (own-holder w))]
+    (let [{:keys [fork-id record]} @e]
+      (when fork-id (->Fork fork-id w record)))))
 
-   From-status  x event                      -> to-status
-   :open        x :prepare (fresh attempt)    -> :preparing
-   :preparing   x :start (captured resume)    -> :merging
-   :preparing   x :release (claims released) -> :open
-   :merging     x :release (read-only)       -> :open
-   :merging     x :fail (resume retained)    -> :failed
-   :failed      x :recover (fresh attempt)   -> :merging
-   :merging     x :complete (drop resume)    -> :merged
-   :open        x :discard (all discarded)  -> :discarded
-   Terminal states have no outgoing settlement transitions."
-  [family expected event data]
-  (loop []
-    (let [f @family]
-      (when (and (contains? (case event
-                              :prepare #{:open}
-                              :start #{:preparing}
-                              :recover #{:failed}
-                              :fail #{:merging}
-                              :release #{:preparing :merging}
-                              :complete #{:merging}
-                              :discard #{:open})
-                            (:status f))
-                 (= (:status expected) (:status f))
-                 (= (:attempt-id expected) (:attempt-id f))
-                 (or (not= :recover event) (identical? expected f)))
-        (let [next-state
-              (case event
-                :prepare (merge f data {:status :preparing})
-                :start (merge f data {:status :merging})
-                :recover (assoc f :status :merging :attempt-id (:attempt-id data))
-                :fail (assoc f :status :failed)
-                :release (-> f (assoc :status :open)
-                             (dissoc :attempt-id :winner :winners :group-id :resume :handles))
-                :complete (reduce (fn [f id] (assoc-in f [:nodes id :settled] :merged))
-                                  (-> f (assoc :status :merged) (dissoc :resume :handles))
-                                  (:settled-ids data))
-                :discard (assoc f :status :discarded))]
-          (if (compare-and-set! family f next-state)
-            next-state
-            (recur)))))))
+(defn fork?
+  "Whether `w` is a fork the layer made (F8: a transient fork)."
+  [w]
+  (some? (fork-of w)))
 
-(defn- family-settled-error [family]
-  (let [f @family]
-    (ex-info "The copy family has already settled"
-             {:type ::copy-family-settled :family (:id f)
-              :status (:status f) :winner (:winner f)})))
+(defn fork-handle?
+  "Whether `x` is a Yggdrasil fork handle, in any settlement state."
+  [x]
+  (instance? Fork x))
 
-(defn- claim-family! [family selection group-id]
-  (let [f @family]
-    (or (when (= :open (:status f))
-          (transition-family! family f :prepare
-                              (assoc selection :group-id group-id :attempt-id (random-uuid))))
-        (throw (family-settled-error family)))))
+(defn managed-ancestor
+  "The nearest world, `w` included, the layer made or registered in, or nil
+   (F10)."
+  [w]
+  (if (own-holder w)
+    w
+    (let [anc (entry-world (entry (inherited-holder w)))]
+      (when (and anc (engine/descendant? w anc)) anc))))
 
-(declare intent-systems contribution parent-conflicts stamp-plan run-stamp! merge-fork!)
+(defn status
+  "The settlement state of `fork`: `:status`, `:phase`, `:operation`,
+   `:plan`, `:done`, `:cleaned`, `:owner`, `:leaves`, `:last-error`,
+   `:hook-status`, `:hook-error`, `:cleanup` and the rest of the record's
+   data."
+  [fork]
+  (let [r @(:record fork)
+        children (some-> (entry (:child r)) deref :obligations keys seq)]
+    (cond-> (assoc (record-data r) :hook-error (:hook-error r))
+      children (assoc :pending-children (set children)))))
 
-(defn- capability-operation-id [group-id handle]
-  ;; A group coordinates recovery; a Record still settles exactly one :cap.
-  ;; Copy-family capabilities are unpartitioned, so fork-id identifies each
-  ;; capability in the group. [group-id fork-id] is stable across retries and
-  ;; gives each Record its own [op i] step-effect namespace.
-  [group-id (:fork-id handle)])
+;; ---------------------------------------------------------------------------
+;; Settlement records: claims and transitions
 
-(defn- rollback-preparation!
-  [{:keys [claims]}]
-  (doseq [[handle previous reserved] (reverse claims)]
-    (let [authority (:authority handle)]
-      (loop []
-        (let [state @authority]
-          (when (and (= (:token handle) (:token state))
-                     (= (::preparation reserved) (::preparation state))
-                     (or (and (= :settling (:status state)) (= :preflight (:phase state)))
-                         (and (= :open (:status state)) (= :merge (:last-operation state)))))
-            (when-not (compare-and-set! authority state previous)
-              (recur))))))))
+(defn- unsettled-children [r]
+  (keep #(get @settlements %) (:children r)))
 
-(defn- prepare-chain!
-  "Reserve every capability before installing family work or touching substrates."
-  [handles opts]
-  (let [attempt-id (:attempt-id opts)
-        claims (atom [])]
-    (try
-      (doseq [handle handles]
-        (let [authority (:authority handle)]
-          (loop []
-            (let [state @authority]
-              (when-not (and (= (:token handle) (:token state)) (= :open (:status state)))
-                (throw (authority-error handle state)))
-              (let [reserved (assoc state :status :settling :operation :merge :phase :preflight
-                                    :operation-id (capability-operation-id (:group-id opts) handle)
-                                    :group-id (:group-id opts) ::preparation attempt-id)]
-                (if (compare-and-set! authority state reserved)
-                  (swap! claims conj [handle state reserved])
-                  (recur)))))))
-      {:claims @claims}
-      (catch #?(:clj Throwable :cljs :default) error
-        (rollback-preparation! {:claims @claims})
-        (throw error)))))
-
-(defn- chain-mutated? [handles]
-  (some #(let [state @(:authority %)]
-           (or (= :mutating (:phase state)) (= :merged (:status state))))
-        handles))
-
-(defn- fail-family-preparation!
-  [family lease handles preparation]
-  (if (chain-mutated? handles)
-    ;; :resume was installed with :merging, so failure publishes the complete
-    ;; recoverable state. There is no trailing write after this CAS.
-    (transition-family! family lease :fail {})
-    (do
-      (rollback-preparation! preparation)
-      ;; Keep the family lease until every authority has been released.
-      (transition-family! family lease :release {}))))
-
-(defn- run-family!
-  [family lease handles preparation]
-  (let [callbacks (atom [])
-        result (try
-                 (let [result ((:resume lease) lease callbacks)]
-                   (transition-family! family lease :complete
-                                       {:settled-ids (mapv :fork-id handles)})
-                   result)
-                 (catch #?(:clj Throwable :cljs :default) error
-                   (fail-family-preparation! family lease handles preparation)
-                   (throw error)))]
-    ;; Every capability and the family are terminal. Callback exceptions are
-    ;; diagnosed by run-post-commit!, outside the settlement failure boundary.
-    (doseq [callback @callbacks] (callback))
-    result))
-
-(defn- recover-family!
-  [family failed handles]
-  (let [lease (or (transition-family! family failed :recover {:attempt-id (random-uuid)})
-                  (throw (family-settled-error family)))]
-    (run-family! family lease handles nil)))
-
-(defn- merge-chain!
-  "Keep every capability settling until the final operation has succeeded."
-  [[fork-handle & more] opts finish]
-  (merge-fork* fork-handle
-               (assoc opts :sync? true
-                      :operation-id (capability-operation-id (:group-id opts) fork-handle)
-                      ::before-complete
-                      (fn [payload current-opts]
-                        (if (seq more)
-                          (let [result (merge-chain! more
-                                                     (select-keys current-opts [:group-id ::skip-systems ::preparation ::post-commit])
-                                                     finish)]
-                            (cond-> payload
-                              (contains? result :stamps) (assoc :stamps (:stamps result))))
-                          (finish payload))))))
-
-(defn- merge-family-member!
-  [fork-handle opts]
-  (ensure-sync! opts :merge)
-  (let [family (:family fork-handle)
-        f @family
-        state @(:authority fork-handle)
-        chain (loop [via (get-in f [:nodes (:fork-id fork-handle) :via]) acc []]
-                (if via
-                  (recur (get-in f [:nodes via :via])
-                         (conj acc [via (get-in f [:nodes via :internal])]))
-                  acc))
-        handles (vec (cons fork-handle (map second chain)))]
-    (when-not (= (:token fork-handle) (:token state))
-      (throw (authority-error fork-handle state)))
+(defn- claim-refusal
+  "Why `op` cannot claim record `r` (nil when it can)."
+  [r op opts]
+  (let [id (:fork/id r)
+        st (:status r)
+        internal? (::internal opts)
+        merging? (or (= :merge op) (and (= :recover op) (= :merge (:operation r))))
+        allowed (case op
+                  (:merge :transfer :partition) #{:open :transferred}
+                  :discard #{:open :transferred :incomplete}
+                  :recover #{:incomplete})]
     (cond
-      (and (= :failed (:status f)) (= (:fork-id fork-handle) (:winner f)))
-      (do
-        (when-not (and (= :incomplete (:status state))
-                       (= (capability-operation-id (:group-id f) fork-handle) (:operation-id state))
-                       (contains? #{(:group-id f) (:operation-id state)} (:operation-id opts)))
-          (throw (authority-error fork-handle state)))
-        (recover-family! family f (:handles f)))
+      (= :settling st)
+      (refusal ::settling "another settlement holds the fork" {:fork/id id :operation (:operation r)})
+      (= :partitioned st)
+      (refusal ::partitioned "the fork is partitioned: settle its leaves" {:fork/id id :leaves (:leaves r)})
+      (#{:merged :discarded} st)
+      (refusal ::settled "the fork is settled" {:fork/id id :status st})
+      (not (contains? allowed st))
+      (refusal ::fork-not-open (str (name op) ": the fork's settlement is not open") {:fork/id id :status st})
+      (and (#{:transferred :incomplete} st) (some? (:owner r)) (not internal?) (not= (:owner opts) (:owner r)))
+      (refusal ::not-owner "the fork was transferred: its owner settles it" {:fork/id id :owner (:owner r)})
+      (and merging? (or (::parent-ended r) (not (parent-live? r))))
+      (refusal ::parent-ended "the parent's runtime ended: the fork cannot merge (F4)" {:fork/id id})
+      (and merging? (some-> (entry (:parent r)) deref :record deref :status (not= :open)))
+      (refusal ::parent-not-open "the parent's settlement is not open (F4)" {:fork/id id})
+      (and (#{:merge :transfer :partition} op)
+           (some #(= :constructing (:status @%)) (vals (:obligations @(entry (:child r))))))
+      (refusal ::open-children "a fork of this fork is under construction" {:fork/id id})
+      (and (#{:merge :transfer :partition} op) (seq (unsettled-children r)))
+      (refusal ::open-children "the fork has unsettled forks: settle them first (F4)"
+               {:fork/id id :children (mapv #(:fork/id @%) (unsettled-children r))})
+      (and (= :discard op) (not internal?) (some #(= :settling (:status @%)) (unsettled-children r)))
+      (refusal ::children-settling "a fork of this fork is settling" {:fork/id id})
+      (and (#{:transfer :partition} op) (not (some-> (entry (:child r)) entry-world engine/complete-mark?)))
+      (refusal ::runtime-live (str (name op) ": the fork's runtime has not ended") {:fork/id id}))))
 
-      (not= :open (:status f))
-      (throw (family-settled-error family))
+(defn- claim!
+  "Moves `rec` to `:settling` for `op`, or throws the refusal. Returns the
+   record before the claim."
+  [rec op opts]
+  (locking claim-lock
+    (let [r @rec]
+      (when-let [ex (claim-refusal r op opts)] (throw ex))
+      (reset! rec (-> r
+                      (assoc :status :settling
+                             :operation (if (= :recover op) (:operation r) op)
+                             :phase :claimed
+                             ::prior (select-keys r [:status :operation :phase]))
+                      (dissoc :last-error :stop-report)))
+      r)))
 
-      :else
-      (let [group-id (or (:operation-id opts) (random-uuid))
-            lease (claim-family! family {:winner (:fork-id fork-handle)} group-id)
-            preparation (try (prepare-chain! handles {:group-id group-id :attempt-id (:attempt-id lease)})
-                             (catch #?(:clj Throwable :cljs :default) error
-                               (transition-family! family lease :release {})
-                               (throw error)))
-            work (try
-                   (let [top (or (second (peek chain)) fork-handle)
-                         skip (intent-systems fork-handle)
-                         contributions (when (seq skip)
-                                         (vec (reverse (mapv contribution handles))))
-                         _ (when (seq skip)
-                             (when-let [conflicts (seq (parent-conflicts top contributions))]
-                               (throw (ex-info "The world's intents conflict with its parent's"
-                                               {:type ::merge-conflict :conflicts (vec conflicts)}))))
-                         plan (when (seq skip)
-                                (assoc (stamp-plan top contributions skip)
-                                       :group-id group-id :pending-id (random-uuid)
-                                       :witnesses (atom {})
-                                       :retry #(merge-fork! fork-handle {:sync? true :operation-id group-id})))]
-                     (fn [leased callbacks]
-                       (merge-chain! handles
-                                     (assoc opts ::skip-systems skip :group-id group-id
-                                            ::preparation (:attempt-id leased) ::post-commit callbacks)
-                                     (fn [payload]
-                                       (cond-> payload (seq skip) (assoc :stamps (run-stamp! plan)))))))
-                   (catch #?(:clj Throwable :cljs :default) error
-                     (fail-family-preparation! family lease handles preparation)
-                     (throw error)))
-            merging (transition-family! family lease :start {:resume work :handles handles})]
-        (run-family! family merging handles preparation)))))
+(defn- let-go!
+  "Ends a claim with `changes` (a non-terminal status). A parent that ended
+   meanwhile discards the fork now, unless the claim released was that
+   discard itself (an `:incomplete` discard waits for `recover!` or
+   `discard!`, it does not reschedule itself)."
+  [rec changes]
+  (let [ended? (locking claim-lock
+                 (swap! rec #(-> % (merge changes) (dissoc ::prior)))
+                 (and (::parent-ended @rec)
+                      (not= :discard (:operation @rec))
+                      (contains? #{:open :transferred :incomplete} (:status @rec))))]
+    (when ended? (run-later! #(discard-internal! rec (::parent-ended @rec))))))
 
-(defn- merge-single!
-  "Merge a fork that is not a copy. Systems settled by intents are not
-   merged as state: their intents are checked against the parent's and
-   stamped into it."
-  [fork-handle opts]
-  (let [skip (intent-systems fork-handle)]
-    (if (empty? skip)
-      (merge-fork* fork-handle opts)
-      (let [_ (ensure-sync! opts :merge)
-            c (contribution fork-handle)]
-        (when-let [conflicts (seq (parent-conflicts fork-handle [c]))]
-          (throw (ex-info "The world's intents conflict with its parent's"
-                          {:type ::merge-conflict :conflicts (vec conflicts)})))
-        (let [operation-id (or (:operation-id opts) (random-uuid))
-              plan (assoc (stamp-plan fork-handle [c] skip)
-                          :operation-id operation-id
-                          :pending-id (random-uuid)
-                          :witnesses (atom {})
-                          :retry #(merge-fork! fork-handle {:sync? true :operation-id operation-id}))]
-          (merge-fork* fork-handle
-                       (assoc opts ::skip-systems skip :operation-id operation-id
-                              ::before-complete (fn [payload _] (assoc payload :stamps (run-stamp! plan))))))))))
+(defn- prior-status [r] (get-in r [::prior :status] :open))
 
-(defn- winner-path
-  "The worlds a winning member merges through: its copied-from chain."
-  [f]
-  (loop [id (some->> (:winner f) (get (:nodes f)) :via) acc #{}]
-    (if id (recur (get-in f [:nodes id :via]) (conj acc id)) acc)))
+(defn- leaf-records [rec]
+  (if (= :partitioned (:status @rec))
+    (mapcat leaf-records (vals (::leaf-records @rec)))
+    [rec]))
 
-(defn- release-copied-world!
-  "`child-id` is settled: drop it from its world's copies, and discard that
-   world when it was the last one and the world is not on the merged path."
-  [family via child-id]
-  (when via
-    (let [[before after] (swap-vals! family update-in [:nodes via :children] disj child-id)
-          node (get-in after [:nodes via])]
-      (when (and (seq (get-in before [:nodes via :children]))
-                 (empty? (:children node))
-                 (nil? (:settled node))
-                 ;; the worlds the winner merges through are the winner's
-                 (not (contains? (winner-path after) via)))
-        (discard-fork* (:internal node) {})
-        (swap! family assoc-in [:nodes via :settled] :discarded)
-        (if-let [up (:via node)]
-          (release-copied-world! family up via)
-          (transition-family! family @family :discard {}))))))
+(defn- acknowledge-partitions! [rec]
+  (when (and (= :partitioned (:status @rec)) (not (:acknowledged? @rec)))
+    (let [leaves (vals (::leaf-records @rec))]
+      (doseq [leaf leaves] (acknowledge-partitions! leaf))
+      (when (every? #(:acknowledged? @%) leaves)
+        (swap! rec assoc :acknowledged? true)))))
 
-(defn- clean-terminal-family! [family]
-  (let [f @family]
-    (when (and (= :open (:status f))
-               (every? #(= :discarded (:settled %)) (vals (:nodes f))))
-      (transition-family! family f :discard {}))))
+(defn- acknowledge!
+  "The parent retains the physical fork through its last leaf's cleanup and
+   host acknowledgement, independently of the terminal decision registry."
+  [rec]
+  (let [r @rec
+        ch (:child r)
+        physical (:record @(entry ch))
+        parent (entry (:parent r))
+        finished? (locking claim-lock
+                    (swap! rec assoc :acknowledged? true)
+                    (acknowledge-partitions! physical)
+                    (when (:acknowledged? @physical)
+                      (swap! parent update :obligations dissoc (:fork/id @physical))
+                      true))]
+    (when finished?
+      (signal-progress! (:parent r))
+      (maybe-drop-holder! ch)
+      #?(:clj (finish-pending-cleanup! (:parent r)))
+      (maybe-drop-holder! (:parent r)))))
 
-(defn- discard-family-member!
-  [fork-handle opts]
-  (ensure-sync! opts :discard)
-  (let [family (:family fork-handle)
-        id (:fork-id fork-handle)
-        result (discard-fork* fork-handle opts)]
-    (when-not (get-in @family [:nodes id :settled])
-      (swap! family assoc-in [:nodes id :settled] :discarded)
-      (release-copied-world! family (get-in @family [:nodes id :via]) id))
-    (clean-terminal-family! family)
-    result))
+(defn- leaf-settled! [rec]
+  (when-let [pid (:partition-of @rec)]
+    (when-let [prec (get @settlements pid)]
+      (when (and (= :partitioned (:status @prec)) (not-any? unsettled? (:leaves @prec)))
+        (swap! settlements dissoc pid)
+        (journal-quietly! prec :leaves-settled)
+        (maybe-drop-holder! (:child @prec))
+        (leaf-settled! prec)))))
 
-(defn merge-fork!
-  "Merge an OPEN fork's overlays to its parent exactly once. Repeating the same
-   successful operation returns its cached result; discard/transfer afterwards
-   fails without touching the substrate. `:on-merge`, when supplied, runs once
-   after terminal settlement; its failure is reported as `:callback-status
-   :failed` and never reopens the already-mutated world.
+(defn- terminal!
+  "Fixes the outcome `st`: the record leaves the registry and its parent's
+   `:children` (review 10), is journaled, and its holder may go."
+  [rec st]
+  (locking claim-lock
+    (swap! rec #(-> % (assoc :status st :phase nil) (dissoc ::prior)))
+    (swap! settlements dissoc (:fork/id @rec))
+    (when-let [p (get @settlements (:parent-fork @rec))]
+      (swap! p update :children disj (:fork/id @rec))))
+  (journal-quietly! rec st)
+  (leaf-settled! rec)
+  (maybe-drop-holder! (:child @rec)))
 
-   A member of a copy family (`copy-fork!`) settles the whole family: it is
-   refused with `::copy-family-settled` once another member has merged.
+(defn- run-hook!
+  "Runs the record's pending post-commit hooks in order, each once; a throw
+   marks `:hook-status :failed` (the outcome stands) and `recover!` reruns
+   the hooks that did not complete."
+  [rec]
+  (loop []
+    (if-let [h (first (::hooks @rec))]
+      (when (try (h)
+                 (swap! rec update ::hooks (comp vec rest))
+                 true
+                 (catch #?(:clj Throwable :cljs :default) t
+                   (swap! rec assoc :hook-status :failed :hook-error t)
+                   false))
+        (recur))
+      (when (#{:pending :failed} (:hook-status @rec))
+        (swap! rec #(-> % (assoc :hook-status :completed) (dissoc :hook-error)))))))
 
-   A system registered with `:intents` is not merged as state: the world's
-   intents are checked against what the parent claimed since the fork
-   (`::merge-conflict`, nothing changed) and stamped into the parent. A stamp
-   that throws leaves the capability `:incomplete`. Retry with the same
-   `:operation-id` (supplied in opts, otherwise generated and available through
-   `fork-disposition`), or use `retry-stamps!`. Completed substrate work and
-   stamp results are retained; recovery resumes the original captured plan."
-  ([fork-handle] (merge-fork! fork-handle {}))
-  ([fork-handle opts]
-   (let [state @(:authority fork-handle)
-         family (:family fork-handle)
-         winner? (or (nil? family)
-                     (and (= :merged (:status @family))
-                          (= (:fork-id fork-handle) (:winner @family))))
-         replay-opts (if (and (:group-id state) (= (:operation-id opts) (:group-id state)))
-                       (assoc opts :operation-id (:operation-id state))
-                       opts)]
-     (if (and winner? (or (::remaining-merge state) (= :merged (:status state))))
-       ;; Recovery and terminal replay must not reconstruct disposed overlays.
-       (do (when (::remaining-merge state) (ensure-sync! opts :merge))
-           (merge-fork* fork-handle replay-opts))
-       (if family
-         (merge-family-member! fork-handle opts)
-         (merge-single! fork-handle opts))))))
-
-(defn discard-fork!
-  "Discard an OPEN fork exactly once. Repeating the same successful operation is
-   idempotent and returns the cached result. `:on-discard` has the same
-   post-commit, single-execution semantics as `:on-merge`. The systems' `:compensate`
-   hooks (see `register!`) run first; a hook that throws leaves the fork open."
-  ([fork-handle] (discard-fork! fork-handle {}))
-  ([fork-handle opts]
-   (if (:family fork-handle)
-     (discard-family-member! fork-handle opts)
-     (discard-fork* fork-handle opts))))
-
-;; =============================================================================
-;; Reconciled families (multiplicative settlement of several copies)
-;; =============================================================================
-;;
-;; Several members of one copy family may settle together when their
-;; contributions are disjoint (lambda-join's join side condition): a system
-;; settled by intents reports each member's intents with footprints, one
-;; settled by merging state may report the keys it changed. Footprints must
-;; not overlap between members; then the members' ordinary systems merge into
-;; the copied world, that world into its parent, and every intent is stamped
-;; into that parent in one canonical order. Conflicts are data, never a
-;; silent resolution.
-
-(defn- delta-changed?
-  "Whether a system delta (`fork-diff`) records a change. A convergent system
-   reports none: its merges commute."
-  [delta]
-  (cond
-    (nil? delta) false
-    (contains? delta :error) true
-    (contains? delta :files) (boolean (seq (:files delta)))
-    (contains? delta :summary) (pos? (long (or (:added-datoms (:summary delta)) 0)))
-    (map? delta) (boolean (seq delta))
-    :else true))
-
-(defn- intent-systems [fork-handle]
-  (let [child (:child-ctx fork-handle)]
-    (into #{} (filter #(:intents (system-policy child %))) (handle-systems fork-handle))))
-
-(defn- contribution
-  "What the world of `fork-handle` contributes to its parent: its intents per
-   intent system, footprints of its other changed systems, and their deltas."
-  [fork-handle]
-  (let [child (:child-ctx fork-handle)
-        parent (:parent-ctx child)
-        fid (:fork-id fork-handle)
-        by-intents (intent-systems fork-handle)
-        args (fn [sid] {:system-id sid :child-ctx child :parent-ctx parent :fork-id fid})
-        diff (fork-diff fork-handle)]
-    {:member fid
-     :intents (into {} (for [sid (sort-by str by-intents)]
-                         [sid (vec ((:intents (system-policy child sid)) (args sid)))]))
-     :diff (into {} (remove (fn [[sid _]] (contains? by-intents sid))) diff)
-     :footprints (into {} (for [[sid delta] diff
-                                :when (and (not (contains? by-intents sid)) (delta-changed? delta))]
-                            [sid (if-let [f (:footprint (system-policy child sid))]
-                                   (set (f (args sid)))
-                                   ::whole-system)]))}))
-
-(defn- member-conflicts
-  "Conflicts between the contributions `cs`: footprint keys two members share.
-   The same intent in two members (same :intent/id) is one intent."
-  [cs]
-  (let [claims (for [{:keys [member intents footprints]} cs
-                     claim (concat
-                            (for [[sid is] intents, i is, k (:footprint i)]
-                              [[sid k] member (:intent/id i)])
-                            (for [[sid fp] footprints
-                                  k (if (set? fp) fp [::whole-system])]
-                              [[sid k] member nil]))]
-                 claim)]
-    (vec (for [[[sid k] cl] (group-by first claims)
-               :let [members (set (map second cl))
-                     ids (set (map #(nth % 2) cl))]
-               :when (and (> (count members) 1)
-                          (not (and (= 1 (count ids)) (some? (first ids)))))]
-           {:system sid :key k :members members}))))
-
-(defn- parent-claims
-  "{system-id #{key}}: what the parent of `fork-handle` claimed since the fork,
-   per intent system with a `:parent-footprint` (see `register!`)."
-  [fork-handle]
-  (let [child (:child-ctx fork-handle)
-        parent (:parent-ctx child)]
-    (into {} (for [sid (intent-systems fork-handle)
-                   :let [f (:parent-footprint (system-policy child sid))]
-                   :when f]
-               [sid (set (f {:system-id sid :child-ctx child :parent-ctx parent
-                             :fork-id (:fork-id fork-handle)}))]))))
-
-(defn- parent-conflicts
-  "Intents of `contributions` whose footprint the parent of `fork-handle`
-   claimed since the fork."
-  [fork-handle contributions]
-  (let [claims (parent-claims fork-handle)]
-    (vec (distinct
-          (for [{:keys [member intents]} contributions
-                [sid is] intents
-                i is
-                k (:footprint i)
-                :when (contains? (get claims sid) k)]
-            {:system sid :key k :members #{member} :with :parent})))))
-
-(defn- stamp-plan
-  "The stamp of `contributions` into the parent of `fork-handle`."
-  [fork-handle contributions systems]
-  (let [child (:child-ctx fork-handle)]
-    {:parent-ctx (:parent-ctx child)
-     :final? (final-settlement? fork-handle)
-     :contributions contributions
-     :systems (sort-by str systems)
-     :policies (into {} (map (fn [sid] [sid (system-policy child sid)])) systems)}))
-
-(declare stamp!)
-
-(def ^:private pending-stamps-key ::pending-stamps)
-
-(defn- run-stamp!
-  "Stamp `plan`; one that throws is kept pending in its parent world."
-  [plan]
-  (try
-    (let [result (stamp! plan)]
-      (when (:retry plan)
-        (rtp/swap-state! (:parent-ctx plan) [:world/ephemeral pending-stamps-key]
-                         #(dissoc % (:pending-id plan))))
-      result)
-    (catch #?(:clj Throwable :cljs :default) error
-      (let [id (or (:pending-id plan) (random-uuid))]
-        (rtp/swap-state! (:parent-ctx plan) [:world/ephemeral pending-stamps-key]
-                         #(assoc (or % {}) id plan))
-        (throw (ex-info "Stamping the world's intents failed; retry-stamps! retries it"
-                        {:type ::stamp-failed :pending id} error))))))
-
-(defn retry-stamps!
-  "Retry the stamps that failed into world `ctx` (default: the current one).
-   Stamps are idempotent per intent, so a retry numbers nothing twice.
-   Returns the ids retried; one that fails again stays pending and throws."
-  ([] (retry-stamps! (ec/current-execution-context)))
-  ([ctx]
-   (vec (for [[id plan] (rtp/get-state ctx [:world/ephemeral pending-stamps-key])
-              :when (= (:fork-id ctx) (:fork-id (:parent-ctx plan)))]
-          (do (if-let [retry (:retry plan)] (retry) (stamp! plan))
-              (rtp/swap-state! ctx [:world/ephemeral pending-stamps-key] #(dissoc % id))
-              id)))))
-
-(defn- reseat-systems!
-  "Drop the child's state of `sids` and fork the parent's current head again:
-   the world continues from what its parent now holds."
-  [fork-handle sids]
-  (let [child (:child-ctx fork-handle)
-        opts (merge yc/default-opts {:sync? true})]
-    (doseq [[sid sig-ref cval psys] (handle-shared-pairs fork-handle)
-            :when (contains? sids sid)]
-      (cond
-        (ovl/overlay? cval) (ygg/discard! cval)
-        (and (satisfies? ygg/Branchable cval) (managed-branch? fork-handle sid cval))
-        (ygg/delete-branch! cval (ygg/current-branch cval) opts))
-      (set-node-value! child sig-ref
-                       (rtp/fork-value (ys/effective-system psys) (:fork-id fork-handle)
-                                       {:mode (get-in (:descriptor fork-handle)
-                                                      [:fork/systems sid :mode] :frozen)})))))
-
-(defn checkpoint!
-  "Settle what the world of `fork-handle` has done so far in its systems
-   settled by intents, and keep the world open: its intents are checked
-   against the parent's (`::merge-conflict`, nothing changed), stamped into
-   the parent, and those systems of the world then continue from the
-   parent's new head (a rebase), so the next checkpoint or merge carries
-   only what came after. Other systems are untouched until the world merges.
-   For long-lived worlds: settling as they go keeps the parent's record
-   current and lets it close periods. Call it while the world is idle.
-   Returns {system-id what its :stamp returned}. JVM / synchronous only; not
-   for copy-family members, which settle with their family."
-  [fork-handle]
-  (ensure-open-authority! fork-handle)
-  (when (:family fork-handle)
-    (throw (ex-info "A copy family member settles with its family"
-                    {:type ::checkpoint-in-family :fork-id (:fork-id fork-handle)})))
-  (let [skip (intent-systems fork-handle)]
-    (when (seq skip)
-      (let [c (contribution fork-handle)]
-        (when-let [conflicts (seq (parent-conflicts fork-handle [c]))]
-          (throw (ex-info "The world's intents conflict with its parent's"
-                          {:type ::merge-conflict :conflicts (vec conflicts)})))
-        (let [stamps (run-stamp! (stamp-plan fork-handle [c] skip))]
-          (reseat-systems! fork-handle skip)
-          stamps)))))
-
-(defn- family-of [members]
-  (let [families (set (map :family members))]
-    (when (or (some nil? families) (not= 1 (count families)))
-      (throw (ex-info "Members of one copy family settle together"
-                      {:type ::not-one-family})))
-    (first families)))
-
-(defn- copied-world
-  "The node the `members` were copied from: reconciled settlement handles one
-   level of copies."
-  [family members]
-  (let [f @family
-        vias (set (map #(get-in f [:nodes (:fork-id %) :via]) members))
-        via (first vias)]
-    (when (or (not= 1 (count vias)) (nil? via) (get-in f [:nodes via :via]))
-      (throw (ex-info "Reconciled settlement handles copies of one world, one level deep"
-                      {:type ::nested-reconcile-unsupported})))
-    [via (get-in f [:nodes via :internal])]))
-
-(defn family-review
-  "What deciding a reconciled settlement of `members` (copies of one world,
-   see `settle-family!`) needs: {:tier :contributions :conflicts}, `:tier` as
-   dvergr and simmis read it — `:trivial` (nothing contributed), `:reviewable`
-   or `:conflict`. JVM / synchronous only."
-  [members]
-  (let [family (family-of members)
-        [_ internal] (copied-world family members)
-        cs (mapv contribution (sort-by #(str (:fork-id %)) members))
-        conflicts (into (member-conflicts cs)
-                        (parent-conflicts internal (cons (contribution internal) cs)))]
-    {:tier (cond
-             (seq conflicts) :conflict
-             (every? (fn [{:keys [intents footprints]}]
-                       (and (every? empty? (vals intents)) (empty? footprints)))
-                     cs) :trivial
-             :else :reviewable)
-     :contributions cs
-     :conflicts conflicts}))
-
-(defn- stamp!
-  "Stamp every intent system's contributions into the parent. Returns
-   {system-id what its :stamp returned} (e.g. a renumber map)."
-  [{:keys [parent-ctx final? contributions systems policies witnesses]}]
-  (into {}
-        (for [sid systems
-              :let [cs (vec (for [c contributions
-                                  :let [is (get-in c [:intents sid])]
-                                  :when (seq is)]
-                              {:member (:member c) :intents is}))]]
-          [sid (if (and witnesses (contains? @witnesses sid))
-                 (get @witnesses sid)
-                 (let [result ((:stamp (get policies sid))
-                               {:system-id sid :parent-ctx parent-ctx :final? final? :contributions cs})]
-                   (when witnesses (swap! witnesses assoc sid result))
-                   result))])))
-
-(defn settle-family!
-  "Settle several `members` of one copy family together (a reconciled
-   settlement): their contributions must be disjoint (`family-review`), or
-   the settlement throws `::family-conflict` with the conflicts and changes
-   nothing. Then each member's systems merge into the copied world, except
-   those settled by intents, whose state is dropped; the copied world merges
-   into its parent; and every intent — the copied world's own first, then the
-   members' by fork id — is stamped into that parent (`register!` :stamp).
-   The family is then `:merged`; its other members may only be discarded.
-
-   A stamp that throws leaves every participating capability `:incomplete`
-   and the family `:failed` with the original operation and stamp pending:
-   calling `settle-family!` again with a current participating subset retries
-   it. The :operation-id option names the group; fork-disposition exposes each
-   capability's own :operation-id and the shared :group-id. Stamps are idempotent
-   per intent. JVM / synchronous only."
-  ([members] (settle-family! members {}))
-  ([members opts]
-   (ensure-sync! opts :merge)
-   (doseq [member members
-           :let [state @(:authority member)]]
-     (when-not (= (:token member) (:token state))
-       (throw (authority-error member state))))
-   (let [family (family-of members)
-         f @family]
-     (cond
-       (and (= :merged (:status f))
-            (every? #(contains? (:winners f) (:fork-id %)) members))
-       nil
-
-       (or (:winner f) (not (#{:open :failed} (:status f))))
-       (throw (ex-info "The copy family has already settled"
-                       {:type ::copy-family-settled :family (:id f) :status (:status f)}))
-
-       (= :failed (:status f))
-       (do
-         ;; Authenticate the caller's subset before looking up the saved work.
-         ;; Captured handles in :resume cannot confer authority on its caller.
-         (doseq [member members
-                 :let [state @(:authority member)]]
-           (when-not (and (contains? (:winners f) (:fork-id member))
-                          (contains? #{:incomplete :settling} (:status state))
-                          (= (capability-operation-id (:group-id f) member) (:operation-id state)))
-             (throw (authority-error member state))))
-         (when (and (:operation-id opts) (not= (:operation-id opts) (:group-id f)))
-           (throw (ex-info "The copy family's operation id changed"
-                           {:type ::copy-family-settled :family (:id f) :status (:status f)})))
-         (recover-family! family f (:handles f)))
-
-       :else
-       (let [[_via internal] (copied-world family members)
-             handles (conj (vec (sort-by #(str (:fork-id %)) members)) internal)
-             group-id (or (:operation-id opts) (random-uuid))
-             ids (set (map :fork-id members))
-             lease (claim-family! family {:winners ids} group-id)
-             preparation (try (prepare-chain! handles {:group-id group-id :attempt-id (:attempt-id lease)})
-                              (catch #?(:clj Throwable :cljs :default) error
-                                (transition-family! family lease :release {})
-                                (throw error)))
-             work (try
-                    (let [{:keys [conflicts contributions]} (family-review members)]
-                      (when (seq conflicts)
-                        (throw (ex-info "The members' contributions conflict"
-                                        {:type ::family-conflict :family (:id f) :conflicts conflicts})))
-                      (let [skip (into #{} (mapcat intent-systems) (cons internal members))
-                            base (contribution internal)
-                            pending (assoc (stamp-plan internal (into [base] contributions) skip)
-                                           :witnesses (atom {}))
-                            finish (fn [payload]
-                                     (let [stamps (try (stamp! pending)
-                                                       (catch #?(:clj Throwable :cljs :default) error
-                                                         (throw (ex-info "Stamping a reconciled family failed; settle-family! retries it"
-                                                                         {:type ::family-stamp-failed :family (:id f)
-                                                                          :group-id group-id} error))))]
-                                       (assoc payload :stamps stamps)))]
-                        (fn [leased callbacks]
-                          (let [result (merge-chain! handles
-                                                     {::skip-systems skip :group-id group-id
-                                                      ::preparation (:attempt-id leased) ::post-commit callbacks}
-                                                     finish)]
-                            (-> pending (dissoc :policies :witnesses) (assoc :stamps (:stamps result)))))))
-                    (catch #?(:clj Throwable :cljs :default) error
-                      (fail-family-preparation! family lease handles preparation)
-                      (throw error)))
-             merging (transition-family! family lease :start {:resume work :handles handles})]
-         (run-family! family merging handles preparation))))))
-
-;; =============================================================================
-;; Merge From Parent (Parent → Child sync)
-;; =============================================================================
-
-(defn- merge-fork-context-from-parent!
-  "Merge the parent's current state INTO a child context (inverse of
-   merge-fork!) — for long-lived agent forks that need to stay in sync.
-   Per shared system, merge the parent's branch into the fork's writable system
-   and repoint the fork's ygg-signal. Called from within / on the child context.
-
-   Args:
-     fork-handle - The open fork to update
-     opts        - Optional merge opts {:strategy … :message …}
-
-   Returns: nil"
-  ([fork-handle] (merge-fork-context-from-parent! fork-handle {}))
-  ([fork-handle opts]
-   (let [child-ctx (:child-ctx fork-handle)]
-     (convey-context
-      (async+sync
-       (:sync? (merge yc/default-opts opts))
-       (async
-        ;; Claim when the CPS expression executes, not when it is constructed.
-        ;; The :advancing lease excludes transfer, partition, and settlement for
-        ;; the full async checkout/merge interval.
-        (claim-advance! fork-handle)
-        (try
-          (when-let [parent-ctx (:parent-ctx child-ctx)]
-            (let [pairs (vec (filter (fn [[sid _ _ _]]
-                                       (not= :shared (get-in (:descriptor fork-handle)
-                                                             [:fork/systems sid :kind])))
-                                     (handle-shared-pairs fork-handle)))]
-              (when (seq pairs)
-                ;; From this point a durable adapter may have changed even if a
-                ;; later operation rejects; do not reopen authority on failure.
-                (mark-advance-mutating! fork-handle))
-              ;; Loop (not doseq) so checkout/merge await-thread on cljs.
-              (loop [ps (seq pairs)]
-                (when ps
-                  (let [[_ sig-ref cval psys] (first ps)
-                        fsys (ys/effective-system cval)]
-                    (when (and (satisfies? ygg/Branchable fsys)
-                               (satisfies? ygg/Mergeable fsys))
-                      (let [cbranch (ygg/current-branch fsys)
-                            pbranch (ygg/current-branch psys)
-                            ;; Thread :sync?; otherwise the JVM async branch can
-                            ;; accidentally seat a CPS continuation as a system.
-                            mopts (merge yc/default-opts
-                                         {:message (str "Merge from " (name pbranch))}
-                                         opts)
-                            co (await (ygg/checkout fsys cbranch mopts))
-                            m (await (ygg/merge! co pbranch mopts))]
-                        (if (ovl/overlay? cval)
-                          ;; in place and joined: a nested fork that merged into
-                          ;; this one meanwhile is not overwritten
-                          (await (join-into-overlay! cval m mopts))
-                          (set-node-value! child-ctx sig-ref m)))))
-                  (recur (next ps))))))
-          (complete-advance! fork-handle)
-          (catch #?(:clj Throwable :cljs :default) error
-            (fail-advance! fork-handle error)
-            (throw error)))))))))
-
-(defn merge-fork-from-parent!
-  "Merge the parent's current state into an OPEN fork. The ForkHandle is the
-   authority for both settlement directions; raw child contexts cannot bypass it."
-  ([fork-handle] (merge-fork-from-parent! fork-handle {}))
-  ([fork-handle opts]
-   (merge-fork-context-from-parent! fork-handle opts)))
-
-;; =============================================================================
-;; Accessors
-;; =============================================================================
-
-(defn parent-system
-  "Get the parent context's version of a system (read-only). Works with a YggRef
-   or a raw system. Must be called from a child context. Returns nil at root."
-  [sys-or-ref]
-  (let [sys-id (if (ygg-ref? sys-or-ref)
-                 (ygg-ref-id sys-or-ref)
-                 (ygg/system-id sys-or-ref))
-        ctx        (ec/current-execution-context)
-        parent-ctx (:parent-ctx ctx)]
-    (when parent-ctx
-      (when-let [sig-ref (get (registry parent-ctx) sys-id)]
-        (ys/effective-system (node-value parent-ctx sig-ref))))))
-
-;; =============================================================================
-;; Optional Helpers (datahike double-deref ergonomics + GC)
-;; =============================================================================
-
-(defn db
-  "Get current db value from a datahike YggRef. Equivalent to @@ydb."
-  [ydb-ref]
-  @@ydb-ref)
+(defn- arm-hooks!
+  "Queues the hooks of a settlement: `(hook payload)` when given, then the
+   record's standing `:on-settled` with `{:fork/id :status :reason}` (P2:
+   the owner of a transferred or partitioned record hears of every terminal
+   outcome, the layer's own discards included)."
+  [rec hook payload st]
+  (let [r @rec
+        settled (::on-settled r)
+        note (cond-> {:fork/id (:fork/id r) :status st :reason (when (= :discarded st) (:reason r))}
+               (:partition-of r) (assoc :partition-of (:partition-of r) :leaf (:leaf r)))
+        hs (cond-> []
+             hook (conj #(hook payload))
+             settled (conj #(settled note)))]
+    (when (seq hs)
+      (swap! rec assoc ::hooks hs :hook-status :pending :hook-error nil))))
 
 #?(:clj
-   (defn q
-     "Query helper that handles datahike double-deref automatically.
+   (do
+     ;; ------------------------------------------------------------------------
+     ;; Resolution
 
-      Example: (q ydb '[:find ?n :where [?e :user/name ?n]])"
-     [ydb-ref query & args]
-     (apply (requiring-resolve 'datahike.api/q) query @@ydb-ref args)))
+     (declare resolve-system!)
+
+     (defn- unknown-system [sid]
+       (refusal ::unknown-system "the world has no such system" {:sid sid}))
+
+     (defn- open-overlay [ph base]
+       (if-let [cp (:checkpoint base)]
+         (yp/overlay-at-checkpoint ph cp {:sync? true :mode :frozen})
+         (yp/overlay-at ph (:snapshot base) {:sync? true})))
+
+     (defn- branch!
+       "The first resolution of an inherited system in a fork: an owned
+        overlay at the recorded base, over the immediate parent's handle (F4).
+        Single-flight per holder and system."
+       [hk sid]
+       (let [e (entry hk)
+             p (promise)
+             [old _] (swap-vals! e (fn [m] (if (or (get-in m [:handles sid]) (get-in m [:pending sid]))
+                                             m
+                                             (assoc-in m [:pending sid] p))))]
+         (cond
+           (get-in old [:handles sid]) (get-in old [:handles sid])
+           (get-in old [:pending sid]) (let [[h t] @(get-in old [:pending sid])] (if t (throw t) h))
+           :else
+           (try
+             (let [{:keys [record parent systems]} @e
+                   base (get-in systems [sid :base])]
+               (check-record-open! record "system")
+               (when-not (entry parent)
+                 (throw (refusal ::parent-ended "system: the parent's holder is gone" {:sid sid})))
+               (let [ph (resolve-system! parent sid)
+                     ov (open-overlay ph base)
+                     h (ovl/overlay-system ov)
+                     ;; the settlement claim serializes with this install: a
+                     ;; resolution that lost the race (the fork was claimed or
+                     ;; settled meanwhile) discards the overlay it opened, so
+                     ;; no branch escapes settlement (review 2)
+                     installed? (locking claim-lock
+                                  (when (and (identical? e (entry hk))
+                                             (or (nil? record) (= :open (:status @record))))
+                                    (swap! e #(-> % (assoc-in [:handles sid] h) (assoc-in [:overlays sid] ov)
+                                                  (update :pending dissoc sid)))
+                                    true))]
+                 (when-not installed?
+                   (try (yp/discard! ov) (catch Throwable _ nil))
+                   (throw (refusal ::fork-not-open "system: the fork was claimed or settled while branching"
+                                   {:sid sid})))
+                 (when record
+                   (try (journal! record :branched)
+                        (catch Throwable t
+                          (swap! e #(-> % (update :handles dissoc sid) (update :overlays dissoc sid)))
+                          (try (yp/discard! ov) (catch Throwable _ nil))
+                          (throw t))))
+                 (deliver p [h nil])
+                 h))
+             (catch Throwable t
+               (swap! e update :pending dissoc sid)
+               (deliver p [nil t])
+               (throw t))))))
+
+     (defn- resolve-system! [hk sid]
+       (let [e (entry hk)
+             m (some-> e deref)]
+         (or (get-in m [:handles sid])
+             (let [s (get-in m [:systems sid])]
+               (if (and s (:base s)) (branch! hk sid) (throw (unknown-system sid)))))))
+
+     (defn system
+       "The handle world `w` uses for system `sid`. In a fork the first call
+        branches the store at the base recorded at the fork (an owned overlay
+        over the immediate parent's handle, which branches the parent first if
+        it has not); later calls return the same handle. Refused in an
+        unmanaged world (F10), in a body or under a world's gate (B7), and for
+        an unbranched system of a fork whose settlement is not `:open`."
+       [w sid]
+       (host-only! "system")
+       (if-let [hk (own-holder w)]
+         (if (entry hk)
+           (resolve-system! hk sid)
+           (throw (refusal ::fork-not-open "system: the fork is settled and its world complete" {:sid sid})))
+         (if (inherited-holder w)
+           (throw (refusal ::unmanaged-world "system: a world the layer did not make resolves no store for writing (F10)"
+                           {:sid sid}))
+           (throw (unknown-system sid)))))
+
+     (defn- as-of-base
+       "A read-only view of `sid` at `base`, through the nearest holder from
+        `hk` up that has a handle of it."
+       [hk sid base]
+       (when (:checkpoint base)
+         (throw (refusal ::no-view "view: an unbranched checkpoint base has no read-only view" {:sid sid})))
+       (loop [k hk n 0]
+         (let [m (some-> (entry k) deref)]
+           (cond
+             (or (nil? m) (> n 10000)) (throw (unknown-system sid))
+             (get-in m [:handles sid]) (yp/as-of (get-in m [:handles sid]) (:snapshot base))
+             :else (recur (:parent m) (inc n))))))
+
+     (defn view
+       "A read-only view of system `sid` in world `w` that never branches: `w`'s
+        handle when it has one, else the store at `w`'s recorded base (`as-of`).
+        An unmanaged world reads its nearest managed ancestor's store at the
+        base that ancestor recorded (F10); it is refused (`::no-frozen-base`)
+        when that ancestor registered the system itself, and a world with no
+        managed ancestor reads none."
+       [w sid]
+       (host-only! "view")
+       (if-let [hk (own-holder w)]
+         (let [m @(entry hk)]
+           (or (get-in m [:handles sid])
+               (if-let [s (get-in m [:systems sid])]
+                 (as-of-base hk sid (:base s))
+                 (throw (unknown-system sid)))))
+         (let [ihk (inherited-holder w)
+               anc (entry-world (entry ihk))]
+           (when-not (and anc (engine/descendant? w anc))
+             (throw (refusal ::no-managed-ancestor "view: the world has no managed ancestor (F10)" {:sid sid})))
+           (let [s (get-in (engine/world-state w) [::systems sid])]
+             (cond
+               (nil? s) (throw (unknown-system sid))
+               (:base s) (as-of-base ihk sid (:base s))
+               ;; the ancestor registered the system: there is no frozen
+               ;; base, and its moving head is never read (F10, review 9)
+               :else (throw (refusal ::no-frozen-base
+                                     "view: the managed ancestor recorded no base for this system (F10)"
+                                     {:sid sid})))))))
+
+     (defn snapshot-ids
+       "{sid snapshot-id} of world `w`: a branched or registered system's head,
+        else its recorded base (the snapshot id, or the checkpoint origin): the
+        fork's state token."
+       [w]
+       (host-only! "snapshot-ids")
+       (let [token (fn [handles sid base]
+                     (if-let [h (get handles sid)]
+                       (some-> (yp/snapshot-id h) str)
+                       (or (:snapshot base) (:checkpoint base))))]
+         (if-let [e (entry (own-holder w))]
+           (let [{:keys [systems handles]} @e]
+             (into {} (map (fn [[sid {:keys [base]}]] [sid (token handles sid base)])) systems))
+           (into {} (map (fn [[sid {:keys [base]}]] [sid (token {} sid base)]))
+                 (get (engine/world-state w) ::systems)))))
+
+     ;; ------------------------------------------------------------------------
+     ;; Forks
+
+     (defn- base-of [pe sid]
+       (if-let [h (get-in pe [:handles sid])]
+         {:snapshot (str (yp/snapshot-id h))}
+         (get-in pe [:systems sid :base])))
+
+     (defn- check-base! [sid base]
+       (let [s (:snapshot base) cp (:checkpoint base)]
+         (when-not (and (map? base)
+                        (if cp
+                          (and (nil? s) (yp/checkpoint-origin? cp))
+                          (or (uuid? s) (and (string? s) (seq s)))))
+           (throw (refusal ::invalid-base "fork!: a base is {:snapshot id} or {:checkpoint origin}"
+                           {:sid sid :base base})))))
+
+     (defn fork!
+       "A host fork of `parent` with the layer's record (F1): the engine fork is
+        uncounted and owned by `:owner`'s root scope (default `parent`), so the
+        owner's close joins it. Each system of `parent` gets a base, from
+        `:bases` (`{sid {:snapshot id}}` or `{sid {:checkpoint origin}}`), else
+        the parent's handle's snapshot id, else the parent's own base; nothing
+        branches now. `:meta` is the caller's data, `:journal` is called with
+        the record's data at creation and at every change of status, plan,
+        done set and branches (F6a), and `:on-discard` runs when the layer
+        discards the fork by itself (its parent's world ended, or a discard of
+        its parent cascaded). `:before-cleanup` is a standing host action
+        called with {:fork/id :operation :reason} after world completion and
+        child settlement, before the physical fork's stores are cleaned. Its
+        successful return is shared by all leaves; throw to request retry.
+        `:init-state` is passed to the engine fork
+        unchanged (`core/fork!`: `(f state {:world-id id})`, the child's initial
+        world state, seen by its first entry); not with another `:owner`.
+        Refused in an unmanaged world and when `parent` is a fork whose
+        settlement is not `:open`."
+       [parent {:keys [owner bases meta journal on-discard before-cleanup init-state]}]
+       (host-only! "fork!")
+       (let [phk (holder-for-write! parent "fork!")
+             pe (entry phk)
+             prec (:record @pe)]
+         (check-record-open! prec "fork!")
+         (doseq [[sid b] bases]
+           (when-not (contains? (:systems @pe) sid) (throw (unknown-system sid)))
+           (check-base! sid b))
+         (let [id (random-uuid)
+               rec (atom {:fork/id id :parent phk :parent-fork (:fork-id @pe) :status :constructing
+                          :parent-world-id (engine/world-id parent)
+                          :plan nil :done #{} :cleaned #{} :children #{} :owner nil :meta meta
+                          ::journal journal ::on-discard on-discard ::before-cleanup before-cleanup})
+               child-world (volatile! nil)
+               chk (volatile! nil)
+               rollback! (fn []
+                           (when @chk (drop-holder! @chk))
+                           (locking claim-lock (swap! pe update :obligations dissoc id))
+                           (signal-progress! phk)
+                           (finish-pending-cleanup! phk)
+                           (maybe-drop-holder! phk))]
+           (locking claim-lock
+             (when (or (not (identical? pe (entry phk))) (:complete? @pe) (engine/complete-mark? parent))
+               (throw (refusal ::parent-ended "fork!: the parent completed during construction" {})))
+             (check-record-open! prec "fork!")
+             (swap! pe assoc-in [:obligations id] (observe-progress! rec)))
+           (let [[fork ended]
+                 (try
+                   (let [child (vreset! child-world
+                                        (engine/fork! parent (cond-> {}
+                                                               owner (assoc :owner owner)
+                                                               init-state (assoc :init-state init-state))))
+                         pm @pe
+                         syss (into {} (map (fn [[sid {m :meta}]]
+                                              [sid {:base (or (get bases sid) (base-of pm sid)) :meta m}]))
+                                    (:systems pm))
+                         hk (mint-holder! child id phk rec)]
+                     (vreset! chk hk)
+                     (swap! rec assoc :child hk :child-world-id (engine/world-id child))
+                     (engine/swap-world! child #(-> % (assoc ::holder hk) (assoc ::systems syss)))
+                     (swap! (entry hk) assoc :systems syss)
+                     (journal! rec :created (assoc @rec :status :open))
+                     ;; After successful journaling the admission must publish.
+                     ;; If the parent ended, the new fork owes a discard.
+                     (let [ended (locking claim-lock
+                                   (let [reason (or (::parent-ended @rec)
+                                                    (when (or (:complete? @pe) (engine/complete-mark? parent)) :parent-ended))]
+                                     (when (and prec (unsettled? (:fork/id @prec)))
+                                       (swap! prec update :children conj id))
+                                     (swap! rec #(cond-> (assoc % :status :open) reason (assoc ::parent-ended reason)))
+                                     (swap! settlements assoc id rec)
+                                     reason))]
+                       [(->Fork id child rec) ended]))
+                   (catch Throwable t
+                     ;; The engine can hand inherited work off before fork!
+                     ;; returns. Hold the parent's stores until that work exits.
+                     (if-let [child (or @child-world
+                                        (when (hs/condition? t :released) (:child (ex-data t))))]
+                       (do (swap! rec assoc ::rollback-world child)
+                           ;; off this thread on the agent pool with the
+                           ;; caller's bindings, as `future`; once on a fresh
+                           ;; thread if the pool refuses; on this host thread
+                           ;; when no thread starts and no queued copy runs
+                           (let [undo (bound-fn* (fn []
+                                                   (try (engine/on-complete child rollback!) (catch Throwable _ nil))
+                                                   (try (engine/release-world! child) (catch Throwable _ nil))))]
+                             (hs/execute-surely-or! clojure.lang.Agent/soloExecutor (fn [_] (undo)) undo)))
+                       (try (rollback!) (catch Throwable _ nil)))
+                     (throw t)))]
+             (when ended (run-later! #(parent-ended! rec ended)))
+             fork))))
+
+     ;; ------------------------------------------------------------------------
+     ;; Diff and conflicts
+
+     (defn- branched [r ce]
+       (filter #(get-in ce [:overlays %]) (sort-by str (scope r ce))))
+
+     (defn- policy-ctx [r sid]
+       (let [ce @(entry (:child r))
+             ov (get-in ce [:overlays sid])]
+         {:sid sid
+          :parent (get-in (some-> (entry (:parent r)) deref) [:handles sid])
+          :child (get-in ce [:handles sid])
+          :overlay ov
+          :base (get-in ce [:systems sid :base])
+          :meta (get-in ce [:systems sid :meta])}))
+
+     (defn- default-conflicts [{:keys [sid parent child]}]
+       (if (nil? parent)
+         []  ; an unbranched parent fork is still at its base
+         (try (vec (yp/conflicts parent (str (yp/snapshot-id parent)) (str (yp/snapshot-id child))))
+              (catch Throwable t [{:system sid :indeterminate? true :error (ex-message t)}]))))
+
+     (defn- system-conflicts [r sid]
+       (let [ctx (policy-ctx r sid)
+             f (or (:conflicts (policy-of (:child r) sid)) default-conflicts)]
+         (mapv #(assoc % :system sid) (f ctx))))
+
+     (defn conflicts
+       "The conflicts of `fork`'s branched systems (in its scope) against the
+        parent's head, each tagged `:system`: the system's `:conflicts`
+        policy, by default `yp/conflicts` of parent head and child head (a
+        throwing detector is an indeterminate conflict). Host data only: also
+        on a closed fork."
+       [fork]
+       (host-only! "conflicts")
+       (let [r @(:record fork)
+             ce @(entry (:child r))]
+         (vec (mapcat #(system-conflicts r %) (branched r ce)))))
+
+     (defn- default-diff [{:keys [child overlay]}]
+       (yp/diff child (str (yp/base-ref overlay)) (str (yp/snapshot-id child))))
+
+     (defn diff
+       "{sid delta} of `fork`'s branched systems (in its scope): the system's
+        `:diff` policy, by default `yp/diff` from the recorded base to the
+        child's head (the fork's own changes). Host data only: also on a
+        closed fork."
+       [fork]
+       (host-only! "diff")
+       (let [r @(:record fork)
+             ce @(entry (:child r))]
+         (into {} (map (fn [sid]
+                         [sid ((or (:diff (policy-of (:child r) sid)) default-diff) (policy-ctx r sid))]))
+               (branched r ce))))
+
+     ;; ------------------------------------------------------------------------
+     ;; Settlement steps
+
+     (defn- stuck? [rep]
+       (or (= :stuck rep) (= :stuck (:status rep))))
+
+     (defn- seal-live!
+       "Seals `w` and returns true, or false when its runtime already ended
+        (released or complete): nothing to stop, restart or close."
+       [w]
+       (if (engine/complete-mark? w)
+         false
+         (try (engine/seal! w) true
+              (catch clojure.lang.ExceptionInfo e (if (released-ex? e) false (throw e))))))
+
+     (defn- refused-ex [rec reason cause data]
+       (ex-info (str "settlement refused: " (name reason))
+                (merge {:type ::refused :reason reason :fork/id (:fork/id @rec)} data)
+                cause))
+
+     (defn- reopen!
+       "A refusal before any store changed: the fork goes back to its state
+        before the claim, unsealed with its runtime restarted when it was live
+        (F5). Returns the exception to throw."
+       [rec child opts live? reason cause data]
+       (let [restart-error (when live?
+                             (try (engine/unseal! child)
+                                  (when-let [f (:restart opts)] (f))
+                                  nil
+                                  (catch Throwable t t)))]
+         (let-go! rec (cond-> {:status (prior-status @rec) :phase nil :plan nil :last-error cause}
+                        restart-error (assoc :restart-error restart-error)))
+         (journal-quietly! rec :refused)
+         (refused-ex rec reason cause (cond-> data restart-error (assoc :restart-error restart-error)))))
+
+     (defn- incomplete! [rec cause]
+       (let-go! rec {:status :incomplete :last-error cause})
+       (journal-quietly! rec :incomplete)
+       (ex-info "settlement incomplete: some systems landed, recover! resumes it"
+                {:type ::incomplete :fork/id (:fork/id @rec) :done (:done @rec)} cause))
+
+     (defn- close!
+       "Ends the fork's runtime: the caller's `:close`, by default release and
+        a join bounded by `:deadline-ms`. Returns the report (nil when it
+        completed in time)."
+       [child opts]
+       (try
+         (if-let [f (:close opts)]
+           (f)
+           (do (engine/release-world! child)
+               (when (= ::timeout (engine/await-complete child (:deadline-ms opts default-deadline-ms) ::timeout))
+                 :timeout)))
+         (catch Throwable t {:error t})))
+
+     (defn- cleanup-system! [r sid]
+       (let [ce @(entry (:child r))
+             {:keys [meta base]} (get-in ce [:systems sid])
+             ov (get-in ce [:overlays sid])
+             f (:cleanup (policy-of (:child r) sid))]
+         (cond
+           ov (if f (f {:sid sid :handle ov :meta meta}) (yp/discard! ov))
+           (and (nil? base) f) (f {:sid sid :handle (get-in ce [:handles sid]) :meta meta}))
+         (swap! (entry (:child r)) #(-> % (update :handles dissoc sid) (update :overlays dissoc sid)))))
+
+     (defn- cleanup-plan
+       "The systems a settlement cleans up: overlays in scope; for a discard
+        also the child-only systems not adopted by a merge."
+       [r ce]
+       (vec (filter (fn [sid]
+                      (or (get-in ce [:overlays sid])
+                          (and (= :discard (:operation r)) (nil? (get-in ce [:systems sid :base]))
+                               (not (contains? (:done r) sid)))))
+                    (sort-by str (scope r ce)))))
+
+     (defn- run-cleanup!
+       "Cleans the record's systems not cleaned yet, journaling each. Returns
+        nil, or the first failure."
+       [rec]
+       (let [r @rec
+             e (entry (:child r))]
+         (if-not e
+           (let [t (refusal ::holder-gone "cleanup: the fork's holder is gone" {:fork/id (:fork/id r)})]
+             (swap! rec assoc :cleanup :failed :last-error t)
+             t)
+           (let [todo (remove (:cleaned r) (cleanup-plan r @e))]
+             (try
+               (doseq [sid todo]
+                 (cleanup-system! @rec sid)
+                 (swap! rec update :cleaned conj sid)
+                 (journal! rec :cleaned))
+               (swap! rec assoc :cleanup :done)
+               nil
+               (catch Throwable t
+                 ;; the holder keeps the overlays and policies the retry needs
+                 (swap! rec assoc :cleanup :failed :last-error t)
+                 t))))))
+
+     (defn- host-cleanup!
+       "Leaves share a physical fork and one host acknowledgement. A concurrent
+        leaf can wait for the same attempt outside the layer lock."
+       [e r]
+       (let [physical (:record @e)]
+         (when-let [f (::before-cleanup @physical)]
+           (let [attempt (promise)
+                 current (locking claim-lock
+                           (or (::host-attempt @physical)
+                               (do (swap! physical assoc ::host-attempt attempt) attempt)))]
+             (when (identical? attempt current)
+               (try
+                 (f {:fork/id (:fork/id @physical) :operation (:operation r) :reason (:reason r)})
+                 (deliver attempt nil)
+                 (catch Throwable t
+                   (deliver attempt t)
+                   (locking claim-lock (swap! physical dissoc ::host-attempt)))))
+             (when-let [error @current] (throw error))))))
+
+     (defn- ready-to-clean? [e]
+       (and (empty? (:obligations @e))
+            (or (:complete? @e) (some-> (entry-world e) engine/complete-mark?) (nil? (entry-world e)))))
+
+     (defn- clean-when-ready!
+       "Returns a per-system failure (the existing incomplete-discard
+        contract). A host failure is retryable after the decision."
+       [rec]
+       (let [e (entry (:child @rec))]
+         (if-not (ready-to-clean? e)
+           (do (swap! rec assoc :cleanup :pending) nil)
+           (when (try (host-cleanup! e @rec) true
+                      (catch Throwable t
+                        (swap! rec assoc :cleanup :failed :last-error t)
+                        false))
+             (run-cleanup! rec)))))
+
+     (defn- advance-terminal!
+       "Advance one terminal fork after its journal step. Physical cleanup
+        precedes hooks. A wake from world or child completion never retries
+        a failure without an explicit recovery request."
+       [rec retry?]
+       (when (locking claim-lock
+               (let [r @rec]
+                 (when (and (::committed r) (not (:acknowledged? r))
+                            (not (::advancing r)))
+                   (swap! rec assoc ::advancing true)
+                   true)))
+         (try
+           (when (and (or (= :pending (:cleanup @rec))
+                          (and retry? (= :failed (:cleanup @rec))))
+                      (ready-to-clean? (entry (:child @rec))))
+             (clean-when-ready! rec)
+             (journal-quietly! rec :cleanup))
+           (when (= :done (:cleanup @rec))
+             (when (or (= :pending (:hook-status @rec))
+                       (and retry? (= :failed (:hook-status @rec))))
+               (run-hook! rec))
+             (when (contains? #{nil :completed} (:hook-status @rec))
+               (acknowledge! rec)))
+           (finally
+             (swap! rec dissoc ::advancing)
+             ;; A child/world wake can race the check before we release this
+             ;; single-flight claim.
+             (when (and (= :pending (:cleanup @rec))
+                        (ready-to-clean? (entry (:child @rec))))
+               (advance-terminal! rec false))))))
+
+     (defn- finish-pending-cleanup! [hk]
+       (when-let [rec (some-> (entry hk) deref :record)]
+         (doseq [r (leaf-records rec)]
+           (when (= :pending (:cleanup @r))
+             (run-later! #(advance-terminal! r false))))))
+
+     (defn- merge-plan [r ce]
+       (let [rank (fn [sid] [(or (get-in ce [:systems sid :meta :merge-rank]) Long/MAX_VALUE) (str sid)])
+             sids (scope r ce)]
+         (vec (concat (sort-by rank (filter #(get-in ce [:overlays %]) sids))
+                      (sort-by rank (filter #(nil? (get-in ce [:systems % :base])) sids))))))
+
+     (defn- adopt!
+       "A child-only system joins the parent world with its meta and policy."
+       [r sid]
+       (let [ce @(entry (:child r))
+             phk (:parent r)
+             pe (entry phk)
+             pw (entry-world pe)
+             {:keys [meta]} (get-in ce [:systems sid])
+             h (get-in ce [:handles sid])]
+         (when-not (and pe pw) (throw (refusal ::parent-ended "merge: the parent is gone" {:sid sid})))
+         (when-not (= h (get-in @pe [:handles sid]))   ; idempotent on recover!
+           (when (contains? (:systems @pe) sid)
+             (throw (refusal ::already-registered "merge: the parent already has this system" {:sid sid})))
+           (engine/swap-world! pw assoc-in [::systems sid] {:base nil :meta meta})
+           (swap! pe #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] h)))
+           (when-let [p (policy-of (:child r) sid)] (swap! policies assoc [phk sid] p)))))
+
+     (defn- merge-system! [rec sid opts]
+       (let [r @rec
+             ce @(entry (:child r))
+             meta (get-in ce [:systems sid :meta])]
+         (when-let [guard (:guard opts)]
+           (when (false? (guard sid meta))
+             (throw (refusal ::guard-refused "merge: the guard refused" {:sid sid}))))
+         (if-let [ov (get-in ce [:overlays sid])]
+           (let [ph (resolve-system! (:parent r) sid)
+                 f (:merge (policy-of (:child r) sid))]
+             (if f
+               (f (assoc (policy-ctx r sid) :parent ph))
+               (yp/merge-down! ov (when (:force? opts) {:force? true}))))
+           (adopt! r sid))
+         (swap! rec update :done conj sid)
+         (journal! rec :done)))
+
+     (defn- merge-systems!
+       "Plan order, from the first system not done; throws the first failure."
+       [rec opts]
+       (doseq [sid (:plan @rec)]
+         (when-not (contains? (:done @rec) sid)
+           (merge-system! rec sid opts))))
+
+     (defn- payload [r op]
+       (let [ce (some-> (entry (:child r)) deref)
+             metas (fn [sids] (into {} (map (fn [sid] [sid (get-in ce [:systems sid :meta])])) sids))]
+         (cond-> {:fork/id (:fork/id r) :meta (:meta r)}
+           (:partition-of r) (assoc :partition-of (:partition-of r) :leaf (:leaf r))
+           (= :merge op) (assoc :merged (vec (filter #(get-in ce [:systems % :base]) (:plan r)))
+                                :adopted (metas (remove #(get-in ce [:systems % :base]) (:plan r))))
+           (= :discard op) (assoc :dropped (metas (remove (:done r)
+                                                          (filter #(or (get-in ce [:overlays %])
+                                                                       (nil? (get-in ce [:systems % :base])))
+                                                                  (scope r ce))))
+                                  :reason (:reason r)))))
+
+     (defn- finish!
+       "Close (if the runtime is live), cleanup (now, or when the child world
+        completes), the terminal status, then the hook (once)."
+       [rec child opts live? st hook]
+       (swap! rec assoc :phase :closing)
+       (when live?
+         (let [rep (close! child opts)]
+           (when rep (swap! rec assoc :close-report rep))))
+       (let [hook-payload (payload @rec (:operation @rec))]
+         (let [t (clean-when-ready! rec)]
+           (when (and t (= :discard (:operation @rec)))
+             (throw (incomplete! rec t))))
+         (arm-hooks! rec hook hook-payload st)
+         (terminal! rec st)
+         (swap! rec assoc ::committed true)
+         (advance-terminal! rec false)
+         (status {:record rec})))
+
+     (defn- check-precheck!
+       "The precheck's refusal as `[reason cause data]`, or nil: `:conflicts`,
+        `:precheck-refused` (the callback returned false) or `:precheck` (a
+        throw, its cause kept). Never throws: the caller must reopen."
+       [rec opts]
+       (try
+         (let [r @rec
+               ce @(entry (:child r))
+               cs (when-not (:force? opts) (vec (mapcat #(system-conflicts r %) (branched r ce))))]
+           (cond
+             (seq cs)
+             [:conflicts (refusal ::conflicts "merge: the fork conflicts with its parent" {:conflicts cs}) {:conflicts cs}]
+             (when-let [f (:precheck opts)]
+               (false? (f {:fork/id (:fork/id r) :meta (:meta r) :conflicts cs
+                           :snapshot-ids (into {} (map (fn [sid]
+                                                         [sid (if-let [h (get-in ce [:handles sid])]
+                                                                (some-> (yp/snapshot-id h) str)
+                                                                (get-in ce [:systems sid :base]))]))
+                                               (scope r ce))
+                           :plan (merge-plan r ce)})))
+             [:precheck-refused (refusal ::precheck-refused "merge: the precheck refused" {}) {}]))
+         (catch Throwable t [:precheck t {}])))
+
+     (defn- run-merge! [fork opts]
+       (let [rec (:record fork)
+             child (:world fork)]
+         (try (journal! rec :claimed)
+              (catch Throwable t
+                (let-go! rec {:status (prior-status @rec) :phase nil :last-error t})
+                (throw t)))
+         (let [live? (seal-live! child)]
+           ;; 2. stop without release (F5)
+           (swap! rec assoc :phase :stop)
+           (when (and live? (:stop opts))
+             (let [rep (try ((:stop opts)) (catch Throwable t {:status :stuck :error t}))]
+               (when (stuck? rep)
+                 (let [ex (refused-ex rec :stuck (:error rep) {:report rep})]
+                   (let-go! rec {:status (prior-status @rec) :phase nil :stop-report rep :last-error ex})
+                   (journal-quietly! rec :stuck)
+                   (throw ex)))))
+           ;; 3. precheck on the stopped fork
+           (swap! rec assoc :phase :precheck)
+           (when-let [[reason cause data] (check-precheck! rec opts)]
+             (throw (reopen! rec child opts live? reason cause data)))
+           ;; 4. the plan
+           (try (swap! rec assoc :phase :mutating :plan (merge-plan @rec @(entry (:child @rec))))
+                (journal! rec :plan)
+                (catch Throwable t (throw (reopen! rec child opts live? :journal t {}))))
+           ;; 5. per system, in plan order
+           (try (merge-systems! rec opts)
+                (catch Throwable t
+                  (if (empty? (:done @rec))
+                    (throw (reopen! rec child opts live? :merge t {}))
+                    (throw (incomplete! rec t)))))
+           ;; 6-9. close, cleanup, terminal, hook
+           (finish! rec child opts live? :merged (:on-merge opts)))))
+
+     (defn merge!
+       "Merges `fork` into its immediate parent (F4/F5/F6): claim, seal and the
+        caller's `:stop` (the runtime stops, the world stays), the precheck
+        (per branched system its `:conflicts` policy unless `:force?`, then the
+        caller's `:precheck` with a map of the fork's state), the journaled
+        plan (branched systems, then child-only ones, each by `:merge-rank`
+        meta then sid), per system the caller's `(guard sid meta)` and its
+        merge (`:merge` policy or `yp/merge-down!` into the parent's handle;
+        a child-only system is adopted), then the caller's `:close` (default:
+        release and join within `:deadline-ms`), cleanup and `:merged`, and
+        `(on-merge {:fork/id :meta :merged [sid] :adopted {sid meta}})` once.
+
+        Refused (`::refused`, the record back to its state before) when the
+        fork is not open to this caller (`:owner` for a transferred one), its
+        parent is not live and open, it has unsettled forks, `:stop` reports
+        `:stuck` (the fork stays sealed and stopped), or the precheck, a guard
+        or the first system's merge refuses (the fork is unsealed and
+        `:restart` called). A failure after a system landed leaves it
+        `:incomplete` (`::incomplete`; `recover!` resumes). A hook failure
+        keeps `:merged` with `:hook-status :failed`. Returns `status`."
+       [fork opts]
+       (host-only! "merge!")
+       (let [rec (:record fork)]
+         (if (= :merged (:status @rec))
+           (status fork)
+           (do (claim! rec :merge opts)
+               (swap! rec assoc ::resume (select-keys opts [:guard :close :on-merge :deadline-ms :force?]))
+               (run-merge! fork opts)))))
+
+     (defn- discard-children! [rec]
+       (let [children (locking claim-lock
+                        (doseq [child (some-> (entry (:child @rec)) deref :obligations vals)
+                                :when (= :constructing (:status @child))]
+                          (swap! child assoc ::parent-ended :parent-discarded))
+                        (vec (unsettled-children @rec)))]
+         (doseq [c children]
+           (try (parent-ended! c :parent-discarded)
+                (catch Throwable _ nil)))))
+
+     (defn- run-discard! [fork opts]
+       (let [rec (:record fork)
+             child (:world fork)
+             hook (or (:on-discard opts) (::on-discard @rec))]
+         (try (journal! rec :claimed)
+              (catch Throwable t
+                (let-go! rec {:status (prior-status @rec) :phase nil :last-error t})
+                (throw t)))
+         (swap! rec assoc ::cascade-claimed (boolean (::internal opts))
+                ::resume (assoc (select-keys opts [:close :deadline-ms]) :on-discard hook))
+         (discard-children! rec)
+         (let [live? (and child (not (or (engine/complete-mark? child) (released? child))))]
+           (swap! rec assoc :phase :mutating :reason (or (::reason opts) :discarded))
+           (journal-quietly! rec :plan)
+           (finish! rec child opts live? :discarded hook))))
+
+     (defn- discard-internal!
+       "The layer's own discard (parent ended, cascade): no owner check, the
+        default close, the hook given at fork or transfer time."
+       [rec reason]
+       (let [r @rec
+             child (entry-world (entry (:child r)))
+             opts {::internal true ::reason reason :on-discard (::on-discard r)}]
+         (claim! rec :discard opts)
+         (run-discard! (->Fork (:fork/id r) child rec) opts)))
+
+     (defn discard!
+       "Discards `fork` (F3): its unsettled forks first, then the close (as for
+        merge), the cleanup of its branched systems (`:cleanup` policy or
+        `yp/discard!`) and of its child-only ones (their `:cleanup` policy),
+        `:discarded` and `(on-discard {:fork/id :meta :dropped {sid meta}
+        :reason r})` once. Also from `:incomplete` (what has not merged is
+        dropped). A close that misses its deadline defers the cleanup to the
+        child world's completion (`:cleanup :pending`). A transferred fork is
+        discarded by its `:owner` only. Returns `status`."
+       [fork opts]
+       (host-only! "discard!")
+       (let [rec (:record fork)]
+         (if (= :discarded (:status @rec))
+           (status fork)
+           (do (claim! rec :discard opts)
+               (run-discard! fork opts)))))
+
+     (defn- retry-claim!
+       "Takes the record's retry claim for a failed hook or cleanup of a
+        settled fork, under the record's serialization point (review 4): one
+        retry at a time, by the owner of an owned record. Returns the record."
+       [rec opts]
+       (locking claim-lock
+         (let [r @rec]
+           (when (and (some? (:owner r)) (not= (:owner opts) (:owner r)))
+             (throw (refusal ::not-owner "the fork was transferred: its owner settles it"
+                             {:fork/id (:fork/id r) :owner (:owner r)})))
+           (when (or (::retrying r) (::advancing r) (= :settling (:status r)))
+             (throw (refusal ::settling "another settlement or retry holds the fork" {:fork/id (:fork/id r)})))
+           (swap! rec assoc ::retrying true)
+           r)))
+
+     (declare recover!)
+
+     (defn- drive-obligation! [rec]
+       (let [r @rec
+             fork (->Fork (:fork/id r) (entry-world (entry (:child r))) rec)]
+         (try
+           (case (:status r)
+             :partitioned (doseq [leaf (vals (::leaf-records r)) :when (not (:acknowledged? @leaf))]
+                            (drive-obligation! leaf))
+             (:open :transferred) (parent-ended! rec :parent-ended)
+             :incomplete (if (= :merge (:operation r))
+                           (parent-ended! rec :parent-ended)
+                           (when (or (nil? (:owner r)) (::cascade-claimed r))
+                             (recover! fork {:owner (:owner r)})))
+             (:merged :discarded) (when (or (nil? (:owner r)) (::cascade-claimed r))
+                                    (recover! fork {:owner (:owner r)}))
+             nil)
+           ;; Progress elsewhere or a failed attempt remains visible in the
+           ;; retained record. Continue with independent siblings.
+           (catch Exception _ nil))))
+
+     (defn recover!
+       "Resumes `fork`'s `:incomplete` settlement in this process: a merge from
+        the first system not done (then close, cleanup, hook; refused like
+        `merge!` when the parent's runtime ended or its settlement is not
+        open), a discard's remaining cleanup; or reruns a failed hook or
+        cleanup of a settled fork, one retry at a time. Every per-system step
+        is idempotent (the adapter contract). An owned (transferred) record
+        needs `{:owner owner}`. Returns `status`."
+       ([fork] (recover! fork nil))
+       ([fork opts]
+        (host-only! "recover!")
+        (let [rec (:record fork)
+              child (:world fork)
+              r @rec]
+          (if (= :incomplete (:status r))
+            (let [claimed (claim! rec :recover (select-keys opts [:owner]))
+                  ropts (::resume claimed)]
+              (swap! rec assoc :phase :mutating)
+              (if (= :merge (:operation claimed))
+                (do (try (merge-systems! rec ropts)
+                         (catch Throwable t (throw (incomplete! rec t))))
+                    (finish! rec child ropts (not (engine/complete-mark? child)) :merged (:on-merge ropts)))
+                (finish! rec child ropts false :discarded (:on-discard ropts))))
+            (if (and (#{:merged :discarded} (:status r)) (not (:acknowledged? r)))
+              (do (retry-claim! rec opts)
+                  (try
+                    (doseq [child (some-> (entry (:child r)) deref :obligations vals)]
+                      (drive-obligation! child))
+                    (advance-terminal! rec true)
+                    (finally (swap! rec dissoc ::retrying)))
+                  (status fork))
+              (status fork))))))
+
+     (defn- recovery-required? [rec]
+       (let [r @rec
+             dependencies (if (= :partitioned (:status r))
+                            (remove #(:acknowledged? @%) (vals (::leaf-records r)))
+                            (some-> (entry (:child r)) deref :obligations vals))]
+         (and (not (::advancing r)) (not (::retrying r))
+              (or (= :incomplete (:status r))
+                  (and (::committed r) (or (= :failed (:cleanup r))
+                                           (= :failed (:hook-status r))))
+                  (and (seq dependencies)
+                       (or (= :partitioned (:status r)) (= :pending (:cleanup r)))
+                       (every? recovery-required? dependencies))))))
+
+     (defn- remaining-ms [deadline]
+       (max 0 (quot (- deadline (System/nanoTime)) 1000000)))
+
+     (defn- bounded-drive!
+       "A slow host callback can outlive its caller's deadline. Repeated joins
+        share that worker until its actual return."
+       [owner key deadline f]
+       (let [attempt (promise)
+             current (locking claim-lock
+                       (or (key @owner)
+                           (do (swap! owner assoc key attempt) attempt)))]
+         (when (identical? current attempt)
+           (let [settle! (fn [error]
+                           (locking claim-lock
+                             (swap! owner dissoc key)
+                             (deliver attempt error)))]
+             ;; on the agent pool with the caller's bindings, as `future`;
+             ;; once on a fresh thread if the pool refuses. If no thread
+             ;; starts and no queued copy runs, the attempt is cleared and
+             ;; settled with that error; a queued copy settles it itself
+             (hs/execute-surely-or! clojure.lang.Agent/soloExecutor settle!
+                                    (bound-fn* #(settle! (try (f) nil (catch Throwable t t)))))))
+         (when-let [error (deref current (remaining-ms deadline) nil)]
+           (throw error))))
+
+     (defn- await-progress! [e deadline records]
+       (loop []
+         (let [signal (locking e
+                        (or (::progress @e)
+                            (::progress (swap! e assoc ::progress (promise)))))
+               remaining (remaining-ms deadline)
+               wait? (locking claim-lock
+                       (let [open (seq (remove #(:acknowledged? @%) (records)))]
+                         (and open (not-every? recovery-required? open))))]
+           (when (and (pos? remaining) wait? (deref signal remaining nil))
+             (recur)))))
+
+     (defn await-settlement!
+       "Recover an incomplete or terminal fork and join its in-flight physical
+        settlement up to deadline-ms. Returns status, including :acknowledged?
+        when its stores and final hooks have finished. The owner's recovery
+        rules apply as for recover!. For a partitioned fork this joins the
+        leaves. Recover each failed leaf individually with its owner."
+       ([fork deadline-ms] (await-settlement! fork deadline-ms nil))
+       ([fork deadline-ms opts]
+        (host-only! "await-settlement!")
+        (let [rec (:record fork)
+              r @rec
+              deadline (+ (System/nanoTime) (* 1000000 (long deadline-ms)))]
+          (when (and (not (:acknowledged? r)) (some? (:owner r)) (not= (:owner r) (:owner opts)))
+            (throw (refusal ::not-owner "the fork was transferred: its owner recovers it"
+                            {:fork/id (:fork/id r) :owner (:owner r)})))
+          (when-let [e (entry (:parent r))]
+            (when-not (:acknowledged? r)
+              (bounded-drive! rec ::drain deadline
+                              #(try (recover! fork opts)
+                                    (catch clojure.lang.ExceptionInfo ex
+                                      (when-not (= ::settling (:type (ex-data ex))) (throw ex)))))
+              (await-progress! e deadline (fn [] [rec]))))
+          (status fork))))
+
+     (defn await-child-settlements!
+       "After world completion, drive its direct children's retained settlement
+        obligations and join up to deadline-ms. Nil acknowledges all children.
+        Otherwise returns {fork-id status}; a later call may retry."
+       [world deadline-ms]
+       (host-only! "await-child-settlements!")
+       (when-not (engine/complete-mark? world)
+         (throw (refusal ::runtime-live "await-child-settlements!: the world is still running" {})))
+       (when-let [e (entry (own-holder world))]
+         (let [deadline (+ (System/nanoTime) (* 1000000 (long deadline-ms)))
+               children #(vals (:obligations @e))]
+           (when (seq (children))
+             (bounded-drive! e ::child-drain deadline #(doseq [rec (children)] (drive-obligation! rec)))
+             (await-progress! e deadline children))
+           (locking claim-lock
+             (not-empty (into {} (map (fn [[id rec]] [id (status {:record rec})])) (:obligations @e)))))))
+
+     ;; ------------------------------------------------------------------------
+     ;; Transfer and partition (F3; forks whose runtime ended)
+
+     (defn transfer!
+       "Moves the settlement authority of `fork`, whose runtime has ended, to
+        `owner` (an opaque host value): the record becomes `:transferred`,
+        and only `merge!`/`discard!`/`transfer!`/`partition!` passing
+        `{:owner owner}` settle it from then on (`:owner` in `opts` names the
+        current owner of an already transferred record). `:on-discard`
+        replaces the hook the layer runs when it discards the fork itself, and
+        `(on-settled {:fork/id :status :reason})` runs at its terminal outcome,
+        whoever settles it (the parent-ended discard included). The caller
+        persists the move itself (before the call, compensating in its own
+        catch; the `:journal` hook sees `:transferred`). Repeating the
+        transfer to the record's current owner returns at once. Refused
+        unchanged when the fork is not open to this caller, its runtime is
+        live, its parent's has ended, or it has unsettled forks. Returns
+        `fork`."
+       [fork owner {:keys [on-discard on-settled] :as opts}]
+       (host-only! "transfer!")
+       (when (nil? owner) (throw (refusal ::invalid-owner "transfer!: the owner cannot be nil" {})))
+       (let [rec (:record fork)
+             r @rec]
+         (if (and (= :transferred (:status r)) (= owner (:owner r)))
+           fork
+           (do (claim! rec :transfer opts)
+               (if-not (parent-live? @rec)
+                 (let [ex (refused-ex rec :parent-ended nil {})]
+                   (swap! rec assoc ::parent-ended :parent-ended)
+                   (let-go! rec {:status (prior-status @rec) :phase nil})
+                   (throw ex))
+                 (do (let-go! rec (cond-> {:status :transferred :owner owner :phase nil :operation nil}
+                                    on-discard (assoc ::on-discard on-discard)
+                                    on-settled (assoc ::on-settled on-settled)))
+                     (journal-quietly! rec :transferred)
+                     fork))))))
+
+     (defn leaf-id
+       "The id of leaf `leaf-key` of a partition of the fork `fork-id`: the same
+        for every call, so a caller can name a leaf before partitioning."
+       [fork-id leaf-key]
+       (java.util.UUID/nameUUIDFromBytes
+        (.getBytes (pr-str [::leaf fork-id leaf-key]) java.nio.charset.StandardCharsets/UTF_8)))
+
+     (defn- leaf-forks [fork rec]
+       (into {} (map (fn [[k a]] [k (->Fork (:fork/id @a) (:world fork) a)])) (::leaf-records @rec)))
+
+     (defn partition!
+       "Splits the settlement of `fork`, whose runtime has ended, into leaves:
+        `leaves` is `{leaf-key #{sid ...}}` with caller-chosen keys, disjoint
+        and exhaustive over the fork's systems (its scope, for a leaf). Leaf
+        `k` gets the id `(leaf-id (:id fork) k)`. Each leaf is a `Fork` of the
+        same child world that settles once, merging or discarding its systems
+        only, with the fork's status (`:open`, or `:transferred` and its
+        owner); `:on-discard` and `:on-settled` are as for `transfer!` (each
+        leaf inherits the fork's when not given). The fork becomes
+        `:partitioned`, settled once every leaf is. Repeating the same split
+        returns the same leaves (idempotent); a different one is refused.
+        Refused unchanged as `transfer!`, and for a split that overlaps, omits
+        or names unknown systems. Returns `{leaf-key Fork}`."
+       [fork leaves {:keys [on-discard on-settled] :as opts}]
+       (host-only! "partition!")
+       (let [rec (:record fork)
+             r @rec]
+         (when (or (not (map? leaves)) (empty? leaves) (some #(or (not (set? %)) (empty? %)) (vals leaves)))
+           (throw (refusal ::invalid-partition "partition!: leaves map keys to non-empty system sets" {})))
+         (if (and (= :partitioned (:status r)) (= leaves (:leaf-spec r)))
+           (if (and (some? (:owner r)) (not= (:owner opts) (:owner r)))
+             (throw (refusal ::not-owner "the fork was transferred: its owner settles it" {:fork/id (:fork/id r)}))
+             (leaf-forks fork rec))
+           (let [all (scope r (some-> (entry (:child r)) deref))
+                 named (apply concat (vals leaves))]
+             (when (not= (count named) (count (set named)))
+               (throw (refusal ::overlapping-partition "partition!: the leaves overlap"
+                               {:systems (into #{} (keep (fn [[s n]] (when (> n 1) s))) (frequencies named))})))
+             (when (not= (set named) all)
+               (throw (refusal ::incomplete-partition "partition!: the leaves must cover the fork's systems exactly"
+                               {:unknown (remove all named) :omitted (remove (set named) all)})))
+             ;; the leaves inherit the record this call claimed (its status
+             ;; and owner), not the one read before the claim (review 1)
+             (let [claimed (claim! rec :partition opts)]
+               (when-not (parent-live? @rec)
+                 (let [ex (refused-ex rec :parent-ended nil {})]
+                   (swap! rec assoc ::parent-ended :parent-ended)
+                   (let-go! rec {:status (prior-status @rec) :phase nil})
+                   (throw ex)))
+               (let [made (into {} (map (fn [[k sids]]
+                                          [k (atom {:fork/id (leaf-id (:fork/id claimed) k) :partition-of (:fork/id claimed)
+                                                    :leaf k :systems sids
+                                                    :parent (:parent claimed) :child (:child claimed)
+                                                    :parent-fork (:parent-fork claimed)
+                                                    :parent-world-id (:parent-world-id claimed)
+                                                    :child-world-id (:child-world-id claimed)
+                                                    :status (:status claimed) :owner (:owner claimed) :meta (:meta claimed)
+                                                    :plan nil :done #{} :cleaned #{} :children #{}
+                                                    ::journal (::journal claimed)
+                                                    ::on-discard (or on-discard (::on-discard claimed))
+                                                    ::on-settled (or on-settled (::on-settled claimed))})]))
+                                leaves)
+                     ;; publishing the leaves and resolving a parent end flagged
+                     ;; during the claim are one transition (review 7)
+                     ended (locking claim-lock
+                             (let [ended (::parent-ended @rec)]
+                               (doseq [[_ a] made]
+                                 (when ended (swap! a assoc ::parent-ended ended))
+                                 (swap! settlements assoc (:fork/id @a) (observe-progress! a)))
+                               (swap! rec #(-> % (merge {:status :partitioned :phase nil :operation nil :leaf-spec leaves
+                                                         :leaves (into #{} (map (comp :fork/id deref)) (vals made))
+                                                         ::leaf-records made})
+                                               (dissoc ::prior)))
+                               ended))]
+                 (journal-quietly! rec :partitioned)
+                 (doseq [[_ a] made] (journal-quietly! a :created))
+                 (when ended
+                   (doseq [[_ a] made] (run-later! #(discard-internal! a ended))))
+                 (leaf-forks fork rec)))))))))
 
 #?(:clj
-   (defn gc-system!
-     "Reclaim unreachable storage for a single yggdrasil system. Thin re-export of
-      `yggdrasil.gc/gc-system!`. `opts` are adapter-specific — datahike honours
-      `:remove-before <Date>` (default epoch = keep ALL history), git honours
-      `:grace-period-ms`; `:dry-run?` reports without deleting."
-     ([sys] (ygg-gc/gc-system! sys {}))
-     ([sys opts] (ygg-gc/gc-system! sys opts))))
-
-#?(:clj
-   (defn gc!
-     "Reclaim unreachable storage across EVERY registered system in the current
-      context — each datahike kb/msgs + git repo GC'd in one pass. `opts` flow to
-      each adapter (`:remove-before`, `:grace-period-ms`, `:dry-run?`). Returns
-      {system-id -> report}, or nil if nothing is registered."
-     ([] (gc! {}))
-     ([opts]
-      (let [reports (into {}
-                          (keep (fn [[sid sys]]
-                                  (when (satisfies? ygg/GarbageCollectable sys)
-                                    [sid (ygg-gc/gc-system! sys opts)])))
-                          (registered-systems))]
-        (when (seq reports) reports)))))
+   (defn abandon!
+     "F11/F6a, daemon stop: forgets `fork` without settling it. Its unsettled
+      forks are abandoned first, recursively; then the record leaves the
+      registry and its parent's `:children` as `:abandoned`, is journaled once
+      (`:abandoned`, locators intact), and its holder is dropped with the
+      handles, overlays and policies it holds, without `:cleanup` and without
+      hooks: branches and child-only stores stay for the caller's boot cleanup,
+      and the parent-ended rule no longer finds the record. The child world is
+      not released: call `abandon!` before closing the fork's world, since a
+      fork's world ending is the parent end of its own forks, which discards
+      them (F11). Allowed on an `:open`,
+      `:transferred` or `:incomplete` record (a partitioned record: abandon its
+      leaves); refused while settling (`::settling`) and once settled
+      (`::settled`). Later `merge!`/`discard!`/`recover!` refuse it. Returns
+      `status`."
+     [fork]
+     (host-only! "abandon!")
+     (letfn [(abandon-rec! [rec]
+               (doseq [c (unsettled-children @rec)] (abandon-rec! c))
+               (let [hk (:child @rec)]
+                 (locking claim-lock
+                   (let [r @rec st (:status r) id (:fork/id r)]
+                     (cond
+                       (or (= :settling st)
+                           (some-> (entry hk) deref :obligations seq))
+                       (throw (refusal ::settling "abandon!: another settlement holds the fork"
+                                       {:fork/id id :operation (:operation r)}))
+                       (= :partitioned st)
+                       (throw (refusal ::partitioned "abandon!: the fork is partitioned: abandon its leaves"
+                                       {:fork/id id :leaves (:leaves r)}))
+                       (not (contains? #{:open :transferred :incomplete} st))
+                       (throw (refusal ::settled "abandon!: the fork is settled" {:fork/id id :status st})))
+                     (swap! rec #(-> % (assoc :status :abandoned :phase nil) (dissoc ::prior ::hooks)))
+                     (swap! settlements dissoc id)
+                     (when-let [p (get @settlements (:parent-fork r))]
+                       (swap! p update :children disj id))))
+                 (journal-quietly! rec :abandoned)
+                 (leaf-settled! rec)
+                 (acknowledge! rec)
+                 ;; Abandon may forget a live world, once the last leaf and
+                 ;; any already-terminal child have released its holder.
+                 (when-let [e (entry hk)]
+                   (when (and (:acknowledged? @(:record @e)) (empty? (:obligations @e)))
+                     (drop-holder! hk)))))]
+       (abandon-rec! (:record fork))
+       (status fork))))

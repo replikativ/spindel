@@ -1,32 +1,37 @@
-(ns org.replikativ.spindel.dom.router
-  "Signal-based router with browser History API integration.
+(ns ^:no-doc org.replikativ.spindel.dom.router
+  "Signal-based router, with browser History API integration.
 
-   Three-layer architecture:
-   1. Browser integration (CLJS only) - popstate/pushState
-   2. Route matching (pure .cljc) - path <-> route data
-   3. Router signal (Spindel reactive) - drives reactive DOM updates"
+   Three layers:
+   1. Route matching (pure): path <-> route data.
+   2. The router: compiled routes and a signal of the current route data,
+      in the router's world; navigation writes the signal.
+   3. Browser integration (CLJS): popstate and pushState/replaceState."
   (:require [clojure.string :as str]
-            [org.replikativ.spindel.engine.core :as ec]
-            #?(:clj [org.replikativ.spindel.signal :as sig])
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.dom.elements :as el])
-  #?(:cljs (:require-macros [org.replikativ.spindel.dom.router :refer [router link]])))
+  #?(:cljs (:require-macros [org.replikativ.spindel.dom.router :refer [link]])))
 
 ;; =============================================================================
 ;; Query String Helpers
 ;; =============================================================================
 
 (defn- url-encode [s]
-  #?(:clj  (java.net.URLEncoder/encode (str s) "UTF-8")
-     :cljs (js/encodeURIComponent (str s))))
+  #?(:clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
+               (str/replace "+" "%20")
+               (str/replace "*" "%2A")
+               (str/replace "%7E" "~"))
+     :cljs (str/replace (js/encodeURIComponent (str s)) #"[!'()*]"
+                        (fn [c] (str "%" (.toUpperCase (.toString (.charCodeAt c 0) 16)))))))
 
 (defn- url-decode [s]
-  ;; application/x-www-form-urlencoded: '+' decodes to space.
-  ;; JVM's URLDecoder handles this; JS decodeURIComponent does not, so we
-  ;; preprocess for parity.
-  #?(:clj  (java.net.URLDecoder/decode (str s) "UTF-8")
-     :cljs (js/decodeURIComponent (str/replace (str s) "+" " "))))
+  #?(:clj  (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
+     :cljs (js/decodeURIComponent s)))
 
-(defn parse-query-string
+(defn- decode-query-part [s]
+  ;; Accept form-encoded inbound queries as well as percent encoding.
+  (url-decode (str/replace s "+" " ")))
+
+(defn ^:no-doc parse-query-string
   "Parse query string into a map of keyword keys to string values.
    \"foo=bar&baz=qux\" -> {:foo \"bar\" :baz \"qux\"}
    Empty or nil input -> {}"
@@ -37,11 +42,11 @@
          (keep (fn [pair]
                  (let [parts (str/split pair #"=" 2)]
                    (when (and (first parts) (not (str/blank? (first parts))))
-                     [(keyword (url-decode (first parts)))
-                      (if (second parts) (url-decode (second parts)) "")]))))
+                     [(keyword (decode-query-part (first parts)))
+                      (if (second parts) (decode-query-part (second parts)) "")]))))
          (into {}))))
 
-(defn build-query-string
+(defn ^:no-doc build-query-string
   "Build query string from a map. {:foo \"bar\"} -> \"foo=bar\"
    Empty or nil map -> nil"
   [params]
@@ -65,7 +70,7 @@
     (str/starts-with? s ":") {:type :param :name (keyword (subs s 1))}
     :else                    {:type :literal :value s}))
 
-(defn compile-routes
+(defn ^:no-doc compile-routes
   "Compile route definitions into internal representation.
    Parses pattern strings, classifying segments as literal, param, or wildcard."
   [route-defs]
@@ -117,14 +122,14 @@
       (recur (rest segs) (rest pts)
              (assoc params (:name (first segs)) (first pts))))))
 
-(defn match-route
+(defn ^:no-doc match-route
   "Match a path string against compiled routes. First match wins.
    Returns route data map:
    {:name :user :path \"/users/123\" :path-params {:id \"123\"} :query-params {:tab \"posts\"}}"
   [compiled-routes path-with-query]
   (let [[path query-str] (str/split (or path-with-query "/") #"\?" 2)
         path (if (str/blank? path) "/" path)
-        parts (remove str/blank? (str/split path #"/"))
+        parts (mapv url-decode (remove str/blank? (str/split path #"/")))
         query-params (parse-query-string query-str)]
     (or (some (fn [route]
                 (when-let [path-params (match-segments (:segments route) parts)]
@@ -142,7 +147,7 @@
 ;; Reverse Routing
 ;; =============================================================================
 
-(defn path-for
+(defn ^:no-doc path-for
   "Generate a path from route name and params (reverse routing).
    (path-for compiled :user {:id \"123\"}) -> \"/users/123\""
   [compiled-routes route-name params]
@@ -150,7 +155,7 @@
     (let [path (->> (:segments route)
                     (map (fn [seg]
                            (case (:type seg)
-                             :literal (:value seg)
+                             :literal (url-encode (:value seg))
                              :param   (let [v (get params (:name seg))]
                                         (when (nil? v)
                                           (throw (ex-info (str "Missing param " (:name seg)
@@ -158,46 +163,34 @@
                                                           {:route route-name
                                                            :param (:name seg)
                                                            :params params})))
-                                        (str v))
-                             :wildcard (or (get params (:name seg)) ""))))
+                                        (url-encode v))
+                             :wildcard (str/join "/" (map url-encode
+                                                          (str/split (str (get params (:name seg))) #"/" -1))))))
                     (str/join "/"))]
       (str "/" path))
     (throw (ex-info (str "Route not found: " route-name)
                     {:route-name route-name}))))
 
-;; =============================================================================
-;; Router Record
-;; =============================================================================
+(defrecord ^:no-doc Router [routes signal])
+#?(:clj (doseq [v [#'->Router #'map->Router]] (alter-meta! v assoc :no-doc true)))
 
-(defrecord Router [routes signal])
-
-;; =============================================================================
-;; Router Creation
-;; =============================================================================
-
-#?(:clj
-   (defmacro router
-     "Create a Router with a signal holding current route data.
-      Must be called within an execution context binding."
-     ([route-defs]
-      `(router ~route-defs {}))
-     ([route-defs opts]
-      `(let [compiled# (compile-routes ~route-defs)
-             path# (or (:path ~opts) "/")
-             initial# (match-route compiled# path#)
-             sig# (sig/signal initial#)]
-         (->Router compiled# sig#)))))
+(defn ^:no-doc router
+  "A Router: compiled `route-defs` and a signal of the route data, in the
+   world `(:world opts)` or `(sp/current-world)`, starting at `(:path opts)`
+   (default \"/\")."
+  ([route-defs] (router route-defs {}))
+  ([route-defs {:keys [path world]}]
+   (let [compiled (compile-routes route-defs)
+         w (or world (engine/current-world))]
+     (->Router compiled (engine/signal w (match-route compiled (or path "/")))))))
 
 ;; =============================================================================
 ;; Navigation
 ;; =============================================================================
 
-(defn href
-  "Generate a path string from route name, params, and optional query params.
-   Pure function, no side effects.
-
-   (href router :user {:id \"123\"})          -> \"/users/123\"
-   (href router :user {:id \"1\"} {:q \"hi\"}) -> \"/users/1?q=hi\""
+(defn ^:no-doc href
+  "The path of route `route-name` with `params` and optional `query-params`.
+   (href router :user {:id \"123\"}) -> \"/users/123\""
   ([router route-name params]
    (path-for (:routes router) route-name params))
   ([router route-name params query-params]
@@ -206,109 +199,109 @@
      (if qs (str path "?" qs) path))))
 
 (defn- resolve-path
-  "Resolve navigation arguments to a path string.
-   Accepts either a path string or route-name + params + optional query-params."
-  [router args]
-  (let [[first-arg & rest-args] args]
-    (if (keyword? first-arg)
-      ;; Route name + params
-      (let [[params query-params] rest-args
-            path (path-for (:routes router) first-arg (or params {}))
-            qs (build-query-string query-params)]
-        (if qs (str path "?" qs) path))
-      ;; Direct path string
-      (str first-arg))))
+  "A path string from navigation arguments: a path, or a route name with
+   params and optional query params."
+  [router [first-arg & rest-args]]
+  (if (keyword? first-arg)
+    (let [[params query-params] rest-args]
+      (href router first-arg (or params {}) query-params))
+    (str first-arg)))
 
 (defn- navigate-impl!
-  "Internal navigation implementation. Updates signal and optionally browser history."
   [router path-with-query history-fn]
   (let [route-data (match-route (:routes router) path-with-query)]
-    #?(:cljs (when history-fn
-               (history-fn (clj->js {}) "" path-with-query)))
+    ;; no history outside a browser (Node, SSR): the signal alone moves
+    #?(:cljs (when (and history-fn (exists? js/window) (.-history js/window))
+               (history-fn #js {} "" path-with-query))
+       :clj (do history-fn nil))
     (reset! (:signal router) route-data)))
 
-(defn navigate!
-  "Navigate to a new route (pushState).
-
-   By path:   (navigate! router \"/about\")
-   By name:   (navigate! router :user {:id \"123\"})
+(defn ^:no-doc navigate!
+  "Navigates (pushState in the browser).
+   By path:    (navigate! router \"/about\")
+   By name:    (navigate! router :user {:id \"123\"})
    With query: (navigate! router :user {:id \"1\"} {:tab \"posts\"})"
   [router & args]
-  (let [path (resolve-path router args)]
-    (navigate-impl! router path
-                    #?(:clj  nil
-                       :cljs (fn [state title url]
-                               (.pushState js/window.history state title url))))))
+  (navigate-impl! router (resolve-path router args)
+                  #?(:clj nil
+                     :cljs (fn [state title url] (.pushState js/window.history state title url)))))
 
-(defn replace!
-  "Navigate to a new route (replaceState, no new history entry).
-
-   Same argument forms as navigate!"
+(defn ^:no-doc replace!
+  "Navigates without a new history entry (replaceState). Same arguments as
+   navigate!."
   [router & args]
-  (let [path (resolve-path router args)]
-    (navigate-impl! router path
-                    #?(:clj  nil
-                       :cljs (fn [state title url]
-                               (.replaceState js/window.history state title url))))))
+  (navigate-impl! router (resolve-path router args)
+                  #?(:clj nil
+                     :cljs (fn [state title url] (.replaceState js/window.history state title url)))))
 
 ;; =============================================================================
-;; Browser Integration (CLJS only)
+;; Browser integration (CLJS)
 ;; =============================================================================
 
 #?(:cljs
-   (defn start!
-     "Initialize browser routing. Reads current URL, sets signal, installs popstate listener.
-      Returns a stop function that removes the listener.
-
-      Optionally accepts an execution context that will be bound when handling
-      popstate events (browser back/forward), ensuring reactive propagation works.
-
-      (def stop-router! (router/start! my-router))
-      (def stop-router! (router/start! my-router my-context))"
-     ([router] (start! router nil))
-     ([router ctx]
-      (let [do-reset! (if ctx
-                        (fn [route-data]
-                          (binding [ec/*execution-context* ctx]
-                            (reset! (:signal router) route-data)))
-                        (fn [route-data]
-                          (reset! (:signal router) route-data)))
-            current-path (str js/window.location.pathname js/window.location.search)
-            initial-route (match-route (:routes router) current-path)
-            handler (fn [_event]
-                      (let [path (str js/window.location.pathname js/window.location.search)
-                            route-data (match-route (:routes router) path)]
-                        (do-reset! route-data)))]
-        ;; Set initial route from current URL
-        (do-reset! initial-route)
-        ;; Listen for back/forward navigation
-        (.addEventListener js/window "popstate" handler)
-        ;; Return stop function
-        (fn stop! []
-          (.removeEventListener js/window "popstate" handler))))))
+   (defn ^:no-doc start!
+     "Sets the route from the current URL and follows back/forward
+      navigation (popstate). Returns a fn that stops following."
+     [router]
+     (let [route! (fn []
+                    (reset! (:signal router)
+                            (match-route (:routes router)
+                                         (str js/window.location.pathname js/window.location.search))))
+           handler (fn [_] (route!))
+           sig (:signal router)]
+       ;; §5.0: checks 1-5 at entry (a handle of the family, not let go, its
+       ;; creation not refused, pending: a body :unbound, a gate B7); the
+       ;; initial write is then decided in one synchronous item of the
+       ;; signal's home before the listener is installed; any refusal
+       ;; (released, not synchronous, the write's own) installs nothing
+       (engine/admit-sync-operand! :start! sig)
+       (engine/host-call! (or (engine/anchor-world sig) (throw (engine/released-ex))) route!)
+       (.addEventListener js/window "popstate" handler)
+       (fn stop! [] (.removeEventListener js/window "popstate" handler)))))
 
 ;; =============================================================================
-;; Link Component
+;; Link
 ;; =============================================================================
+
+#?(:cljs
+   (defn- native-link? [e]
+     (or (.-defaultPrevented e)
+         (.-ctrlKey e) (.-metaKey e) (.-shiftKey e) (.-altKey e)
+         (not (zero? (or (.-button e) 0)))
+         (when-let [^js anchor (.-currentTarget e)]
+           (let [doc (.-ownerDocument anchor)
+                 target (if (seq (.-target anchor))
+                          (.-target anchor)
+                          (some-> (.querySelector doc "base[target]") (.getAttribute "target")))]
+             (or (.hasAttribute anchor "download")
+                 (and (seq target) (not= "_self" (str/lower-case target)))
+                 (not= (.-origin (js/URL. (.-href anchor)))
+                       (.. doc -defaultView -location -origin))))))))
+
+(defn ^:no-doc link-click
+  "A click handler that offers the event to the caller before routing."
+  [router path on-click]
+  (fn [e]
+    (when on-click (on-click e))
+    (when #?(:clj true :cljs (not (and e (native-link? e))))
+      #?(:cljs (when (and e (.-preventDefault e)) (.preventDefault e)))
+      (navigate! router path))))
 
 #?(:clj
-   (defmacro link
-     "Render an <a> element with click interception for client-side navigation.
+   (defmacro ^:no-doc link
+     "An <a> to route `route-name` whose click navigates on the client.
+      A literal map as the first child is merged into the attrs.
 
-      (link router :about {} \"About Page\")
-      (link router :user {:id \"123\"} \"View User\")
-      (link router :home {} {:class \"nav-link\"} \"Home\")"
+      (link router :about {} \"About\")
+      (link router :user {:id \"123\"} {:class \"nav\"} \"View User\")"
      [router-expr route-name params & children]
-     (let [;; If first child is a map literal, treat as extra attrs
-           [extra-attrs children] (if (and (seq children)
-                                           (map? (first children)))
-                                    [(first children) (rest children)]
-                                    [{} children])]
-       `(let [r# ~router-expr
-              path# (href r# ~route-name ~params)
-              attrs# (merge ~extra-attrs
-                            {:href path#
-                             :on-click (fn [e#]
-                                         #?(:cljs (.preventDefault e#))
-                                         (navigate! r# path#))})]
-          (el/a attrs# ~@children)))))
+     (let [[extra children] (if (and (seq children) (map? (first children)))
+                              [(first children) (rest children)]
+                              [{} children])
+           r (gensym "router")
+           path (gensym "path")
+           attrs (merge extra {:href path
+                               :on-click `(link-click ~r ~path ~(:on-click extra))})]
+       `(let [~r ~router-expr
+              ~path (href ~r ~route-name ~params)]
+          ~(with-meta `(el/a ~attrs ~@children) (meta &form))))))

@@ -54,31 +54,64 @@
 ;; Construction helpers
 ;; =============================================================================
 
-(defn diff
-  "Build a sequence diff. All fields are optional; defaults are the
-   identity values. The single required field is `:degree`.
+(defn- index-in? [limit i]
+  (and (integer? i) (<= 0 i) (< i limit)))
+
+(defn- valid-diff?
+  "Whether d describes a well-formed grow, permutation, shrink, change and freeze."
+  [d]
+  (when (map? d)
+    (let [{:keys [degree grow shrink permutation change freeze]
+           :or {grow 0 shrink 0 permutation {} change {} freeze #{}}} d]
+      (and (integer? degree) (<= 0 degree)
+           (integer? grow) (<= 0 grow degree)
+           (integer? shrink) (<= 0 shrink degree)
+           (map? permutation) (map? change) (set? freeze)
+           (or (empty? permutation)
+               (and (every? #(index-in? degree %) (keys permutation))
+                    (every? #(contains? permutation %) (vals permutation))
+                    (= (count permutation) (count (set (vals permutation))))))
+           (let [out (- degree shrink)]
+             (and (every? #(index-in? out %) (keys change))
+                  (every? #(index-in? out %) freeze)))))))
+
+(defn- check-diff [d]
+  (when-not (valid-diff? d)
+    (throw (ex-info "Invalid sequence diff" {:diff d})))
+  d)
+
+(defn- identity-operations? [d]
+  (and (zero? (:grow d 0))
+       (zero? (:shrink d 0))
+       (every? (fn [[i j]] (= i j)) (:permutation d))
+       (empty? (:change d))
+       (empty? (:freeze d))))
+
+(defn ^:no-doc diff
+  "Build a sequence diff. Only `:degree` is required. Other fields
+   default to their identity values.
 
    Convention: callers usually want to provide `:degree` (the size after
    grow and before shrink) and one of `:grow`, `:shrink`, `:permutation`,
    `:change`, `:freeze`. The rest defaults safely."
   [{:keys [degree grow shrink permutation change freeze]
     :or   {grow 0 shrink 0 permutation {} change {} freeze #{}}}]
-  {:pre [(some? degree) (<= 0 grow degree) (<= 0 shrink degree)]}
-  {:degree degree :grow grow :shrink shrink
-   :permutation permutation :change change :freeze freeze})
+  (check-diff
+   {:degree degree :grow grow :shrink shrink
+    :permutation permutation :change change :freeze freeze}))
 
-(defn empty-diff
+(defn ^:no-doc empty-diff
   "The identity diff at the given size: degree=size, all other fields
    empty. Composes neutrally on either side."
   [size]
-  {:degree size :grow 0 :shrink 0 :permutation {} :change {} :freeze #{}})
+  (diff {:degree size}))
 
-(defn size-before
+(defn ^:no-doc size-before
   "Size of the vector this diff expects as input. Equals `degree - grow`."
   [d]
   (- (:degree d) (:grow d 0)))
 
-(defn size-after
+(defn ^:no-doc size-after
   "Size of the vector this diff produces as output. Equals
    `degree - shrink`."
   [d]
@@ -89,29 +122,18 @@
 ;; =============================================================================
 
 (defn- apply-pipeline [old d]
-  (let [degree (:degree d)
-        grow   (:grow d 0)
-        shrink (:shrink d 0)
-        sz-after (- degree shrink)
-        v (vec old)]
-    (when (not= (- degree grow) (count v))
+  (check-diff d)
+  (let [v (vec old)
+        before (size-before d)
+        after (size-after d)]
+    (when (not= before (count v))
       (throw (ex-info "Sequence diff size mismatch in apply"
-                      {:expected-size-before (- degree grow)
-                       :actual-size (count v)
-                       :diff d})))
-    (-> v
-        ;; Phase 1: grow — append `grow` nil slots
-        (into (repeat grow nil))
-        ;; Phase 2: permutation
-        (->> (p/arrange (:permutation d {})))
-        ;; Phase 3: shrink — drop trailing `shrink` slots
-        (subvec 0 sz-after)
-        ;; Phase 4: change — assoc each (k, v) where k must be < sz-after
-        (as-> v* (reduce-kv (fn [acc k val]
-                              (assoc acc k val))
-                            v* (:change d {})))
-        ;; Phase 5: freeze — pure metadata, no value transformation
-        )))
+                      {:expected-size-before before :actual-size (count v) :diff d})))
+    (if (identity-operations? d)
+      v
+      (let [grown (into v (repeat (:grow d 0) nil))
+            permuted (p/arrange (:permutation d {}) grown)]
+        (reduce-kv assoc (subvec permuted 0 after) (:change d {}))))))
 
 ;; =============================================================================
 ;; Compose
@@ -287,7 +309,7 @@
 ;; `compose-deltas` / discharge unchanged.
 ;; =============================================================================
 
-(defn keyed-seq-diff
+(defn ^:no-doc keyed-seq-diff
   "Compute a SequenceAlgebra diff between two *keyed* sequences.
 
   Where `linear-state-diff` matches elements by value, `keyed-seq-diff`
@@ -393,28 +415,33 @@
     (apply-pipeline old deltas))
 
   (-compose-deltas [_ d1 d2]
-    (let [b1 (- (:degree d1) (:shrink d1 0))
-          a2 (- (:degree d2) (:grow d2 0))]
+    (check-diff d1)
+    (check-diff d2)
+    (let [b1 (size-after d1)
+          a2 (size-before d2)]
       (when (not= b1 a2)
         (throw (ex-info "Sequence diffs not composable (size mismatch)"
                         {:size-after-d1 b1 :size-before-d2 a2
                          :d1 d1 :d2 d2}))))
-    (compose-pair d1 d2))
+    (cond
+      (identity-operations? d1) d2
+      (identity-operations? d2) d1
+      :else (compose-pair d1 d2)))
 
   (-empty-deltas [_ context]
-    (empty-diff (:size context 0)))
+    (empty-diff (if (contains? context :value)
+                  (count (:value context))
+                  (:size context 0))))
 
   a/DeltaAlgebraEmpty?
   (-empty-deltas? [_ d]
-    (and (zero? (:grow d 0))
-         (zero? (:shrink d 0))
-         (empty? (:permutation d {}))
-         (empty? (:change d {}))
-         (empty? (:freeze d #{}))))
+    (boolean (and (valid-diff? d) (identity-operations? d))))
 
   a/StateDiffable
   (-state-diff [_ a b _relations]
     (linear-state-diff a b)))
+
+#?(:clj (doseq [v [#'->SequenceAlgebra #'map->SequenceAlgebra]] (alter-meta! v assoc :no-doc true)))
 
 (def sequence-algebra
   "Singleton instance of `SequenceAlgebra`. Use as the algebra for any

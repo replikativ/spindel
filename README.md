@@ -4,275 +4,197 @@
 [![CircleCI](https://circleci.com/gh/replikativ/spindel.svg?style=shield)](https://circleci.com/gh/replikativ/spindel)
 [![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
 
-**Reactive computation you can fork.**
+**Reactive computations you can fork**, for Clojure and ClojureScript.
 
-Spindel is a reactive programming system for Clojure / ClojureScript in
-which the *execution context* — every signal, every cached spin
-result, every continuation — is a first-class value. Fork it in O(1),
-let two branches diverge, then commit or discard. The same shape that
-makes Datahike databases branchable, applied to running reactive
-state.
+Clojure gives you values for your data. Spindel gives you values for asynchronous and reactive computation as well:
+- A task's result is a value you can await from anywhere, any number of times.
+- A cached computation's result changes only when its inputs change.
+- A position in a stream reads the same element every time, and any number of readers can share it.
+- The state of the whole system is a snapshot you can keep, inspect or fork.
+
+Because nothing hides in mutable state, a fork is just "take this value and continue differently". Spindel gives you that even if you never fork.
+
+**What you get:**
+- ⏱️ **[Structured async](docs/combinators.md)**: tasks, `await`, `parallel`, `race`, `timeout` and scopes. A task's children are cancelled with it.
+- 🔁 **[Reactive and incremental computations](docs/concepts.md)**: signals hold inputs, and spins derive values from them. A spin re-runs only when what it read has changed, and [incremental collections](docs/incremental.md) pass on just the edits, down to [DOM rendering](examples/README.md) that keeps existing nodes.
+- 🌊 **[Streams as values](docs/pubsub.md)**: push streams and lazy pull sequences share one reader model, with Clojure-named sequence functions, transducers and pub/sub. You don't need channels or `mult`.
+- 🌿 **[Forks and savepoints](docs/forking.md)**: branch a running world, compare branches, merge one back. Savepoints let you resume a run with different values, which [Foerster](https://github.com/replikativ/foerster) uses for probabilistic inference.
+- 🌍 **[One codebase, two hosts](docs/portable-spins.md)**: the same `.cljc` runs on the JVM and in JavaScript.
+- 📐 **[Specified and checked](docs/engine-spec.md)**: a written contract, a kernel-checked [formal model](formal/README.md), and replay tests that compare the runtime with the model.
+
+## A 60-second mental model
+
+Everything is under one namespace, `org.replikativ.spindel.core`. The examples refer its core vocabulary directly and alias the namespace as `sp` for the sequence functions that share names with `clojure.core`.
+
+- A **task** starts at once and runs once. Inside its body, `await` waits for another result without blocking a thread.
+- A **signal** holds an input; change it with `write!`. A **spin** describes how to compute a value from signals: `track` reads a signal and records the dependency. On the JVM, read a result with `value`. On either host, receive it with `value-async`, or follow it with `observe!`.
+- A **position** is a point in a stream. `(await p)` gives `[value next-position]`, or `nil` at the end. Reading consumes nothing.
+- A **world** holds all of this. A program with one world sets it once with `set-default-world!`. `fork!` branches a world, `in-world` selects a branch's copy of a handle, and `release-world!` or `merge!` ends the branch. With several worlds, `with-world` selects one for the code inside it.
+
+## Tasks
+
+Start a REPL with `clojure -M` in a checkout and evaluate the examples in order. They share one world, the default, released at the end:
 
 ```clojure
-(require '[org.replikativ.spindel.core                :as s
-                                                      :refer [spin signal track]]
-         '[org.replikativ.spindel.incremental.interval :as iv]
-         ;; For REPL determinism only — production reactive flows go
-         ;; through render-spin! / spawn! and don't need this.
-         '[org.replikativ.spindel.engine.impl.simple   :as engine])
+(ns example
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core :as sp
+             :refer [world set-default-world! release-world! fork! in-world
+                     task await sleep race timeout value
+                     signal write! spin track
+                     stream position append! close!]]
+            [org.replikativ.spindel.incremental.interval :as iv]))
 
-(def root (s/create-execution-context))
-
-;; A signal and a spin that tracks it.
-(s/with-context root
-  (def counter (signal 0))
-  (def doubled (spin (* 2 (iv/get-new (track counter))))))
-
-(s/with-context root
-  @doubled                          ; => 0  (initial run)
-  (swap! counter inc)
-  ;; Signal changes drain asynchronously on a background thread.
-  ;; `await-drain-complete!` blocks until the engine is idle so
-  ;; the next read is deterministic.
-  (engine/await-drain-complete! root)
-  @doubled)                         ; => 2
-
-;; Fork the whole reactive system. Mutations in the fork don't
-;; reach the parent; reads fall through to parent's unchanged state.
-(def fork (s/fork-context root))
-
-(s/with-context fork
-  (swap! counter inc)
-  (engine/await-drain-complete! fork)
-  @doubled)                         ; => 4   (fork sees its own counter)
-
-(s/with-context root
-  @doubled)                         ; => 2   (parent unchanged)
+(def w (world))
+(set-default-world! w)
 ```
 
-Most of the API surface ships through the convenience namespace
-`org.replikativ.spindel.core` (aliased `s` above) — `spin`, `signal`,
-`track`, `await`, the combinators (`parallel`, `race`, `timeout`, …),
-fork-context, atoms, pub/sub. Two things require their own require:
-`iv/get-new` (typed-interval accessor in `incremental.interval`)
-and `await-drain-complete!` (the REPL barrier in `engine.impl.simple`
-— production code rarely needs it).
+`await` is Spindel's, so the namespace excludes `clojure.core/await` (for agents). Everything created at top level now lands in `w`.
 
-## Why Spindel
+Tasks wait without blocking a thread, and their children are cancelled with them:
 
-1. **Fork the running reactive system, not just the code.**
-   Execution contexts are values. Snapshot one, restore it later,
-   serialize it across a network, or fork it for speculative
-   computation — the engine guarantees O(1) forking via overlay
-   backends with copy-on-write semantics. Forks share unmodified
-   state structurally; mutations isolate. Compare to most FRP /
-   signal libraries where the reactive graph is global mutable
-   state.
+```clojure
+(let [slow (task (sleep 200) :slow)
+      fast (task (sleep 10) :fast)]
+  (value (task [(await (race slow fast))
+                (await (timeout slow 50 :timed-out))])))
+;; => [:fast :timed-out]
+```
 
-2. **CPS + effects as the extension axis.**
-   The `spin` macro is a partial-CPS transform with `track`, `await`,
-   and `yield` registered as plug-in effects. Libraries register
-   their own — `sample` / `observe` for probabilistic programming,
-   custom suspension points for distributed RPC, IO bindings for
-   web frameworks — and the new effects participate in spin
-   expansion as first-class citizens. No core changes required.
+`race` settles with the first result, and `timeout` gives up on `slow` after 50 ms. A task's result is a value: await it from any number of tasks and each sees the same result.
 
-3. **Typed delta algebra end-to-end.**
-   Reactive combinators (`imap`, `ifilter`, `islice`, `ifor-each`,
-   `ireduce`) emit algebra records carrying their composition laws
-   inline (sequence / map / scalar). The DOM discharge consumes the
-   typed shape directly — a 10 000-item virtual list only touches
-   the items entering or exiting the visible window per scroll, the
-   same shape end-to-end from the signal mutation through the DOM
-   patch.
+## Spins
 
-## Use Cases
+A spin is a cached computation, Spindel's core abstraction and the reason for its name. It re-runs only when a signal it tracked has changed.
 
-- **Branching document editor** — [examples/versioned-editor](examples/src/examples/versioned_editor_demo.cljs)
-  forks the entire document state per author, lets them iterate
-  independently, then merges accepted changes back. Time-travel
-  preview by clicking any DAG row. Real-world prototype for
-  AI-coded document inference (see [simmis](https://github.com/simm-is)).
-- **Virtual scroll over 10 000 items** —
-  [examples/infinite-scroll](examples/src/examples/infinite_scroll_demo.cljs)
-  with `islice` keeps a window over a long source; each scroll
-  emits a single typed `:seq-diff` carrying the items entering and
-  exiting, and the DOM discharge applies only that delta.
-- **TODO MVC + block editor** — [examples/todo](examples/src/examples/todo_demo.cljs),
-  [examples/block-editor](examples/src/examples/block_editor_demo.cljs)
-  show the deltaable-collection pipeline end-to-end and the
-  `ifor-each` macro for keyed lists.
-- **Foreign-node integration** — [examples/tiptap](examples/src/examples/tiptap_demo.cljs)
-  embeds a TipTap (ProseMirror) editor as a foreign subtree;
-  Spindel manages the surrounding vnode tree, TipTap owns its
-  subtree, and a signal feeds the live content back through Spindel.
-- **Probabilistic programming** —
-  [foerster](https://github.com/replikativ/foerster) builds inference on
-  savepoints: `sample` / `observe` / `factor` sites are savepoints, so
-  SMC particles and MCMC moves are forks of worlds, and trace addresses are
-  deterministic by site.
-- **Distributed scopes** — [`defn-spin-remote`](src/org/replikativ/spindel/distributed/macros.cljc)
-  lets you define a function that executes on a remote peer with
-  explicit boundary-crossing arguments; pairs with
-  [`distributed-scope`](https://github.com/simm-is/distributed-scope)
-  for kabel-WebSocket transport.
+```clojure
+(let [counter (signal 3)
+      doubled (spin (* 2 (iv/get-new (track counter))))]
+  [(value doubled)
+   (do (write! counter 4) (value doubled))])
+;; => [6 8]
+```
+
+`track` returns an interval: the old value, the new value and, when known, the edits between them. `iv/get-new` reads the new value. [Incremental collections](docs/incremental.md) such as `imap`, `ifilter` and `ireduce` use the edits to update their result instead of recomputing it, and the [browser examples](examples/README.md) render those edits as DOM updates.
+
+## Streams and combinators
+
+A stream position is a value. Read it twice and you get the same elements. No reader takes anything away from another:
+
+```clojure
+(let [events (stream)
+      head   (position events)]
+  (doseq [i (range 10)] (append! events i))
+  (close! events)
+  [(value (sp/into [] (sp/take 3 (sp/filter even? head))))
+   (value (sp/reduce + 0 head))
+   (value (sp/into [] (sp/take 3 head)))])
+;; => [[0 2 4] 45 [0 1 2]]
+```
+
+The sequence functions have their Clojure names and also accept plain collections. Their one-argument forms are transducers, composed with `sp/comp`.
+
+A stream is the producer: `append!` and `close!` change it. What it produces are positions. A position names one point of the stream, and once its element is there, every read of it gives the same element and the next position. Keep it in a map, pass it to other tasks, read it again:
+
+```clojure
+(let [events (stream)
+      start  (position events)]
+  (doseq [x [:a :b :c]] (append! events x))
+  (close! events)
+  (let [[x after-x] (value (task (await start)))
+        saved {:start start :after-first after-x}]
+    [x
+     (value (sp/into [] (:after-first saved)))
+     (value (sp/into [] (:start saved)))]))
+;; => [:a [:b :c] [:a :b :c]]
+```
+
+Two handles of the same position in the same world are `=` and hash alike. A fork sees each stream as it was at the fork; from there each world's stream grows on its own, so a position that was still the tail at the fork can receive different elements in parent and child. Positions belong to their world: after `release-world!` they can no longer be read.
+
+The full toolbox, all in `org.replikativ.spindel.core`:
+
+| Area | Operations |
+|---|---|
+| Tasks | `task`, `await`, `await-all`, `await-any`, `sleep`, `with-scope`, `deferred`/`deliver!`, `mailbox`/`post!`/`take!`, `semaphore`/`acquire!` |
+| Concurrency ([guide](docs/combinators.md)) | `parallel`, `race`, `timeout`, `timer`, `attempt`/`absolve`, `blocking` |
+| State and derivation | `signal`, `write!`, `spin`, `track`, `accumulate`, `atom`, `observe!`, `value`, `value-async` |
+| Sequences | `aseq`, `stream`/`append!`/`close!`/`position`, `from-coll`, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe`, `reductions`, `concat`, `merge`, `latest`, `take-latest`, `reduce`, `into`, `sequence`, `transduce`, `comp`, `cat` |
+| Pub/sub ([guide](docs/pubsub.md)) | `pub`, `sub` |
+| Incremental ([guide](docs/incremental.md), `spindel.incremental`) | `imap`, `ifilter`, `ireduce`, `islice`, deltaable vector, map and set |
+| Worlds ([guide](docs/forking.md)) | `world`, `set-default-world!`, `with-world`, `fork!`, `in-world`, `merge!`, `release-world!`, savepoints ([guide](docs/savepoints.md)) |
+
+## Forks
+
+The input is a counter, and the derived value is twice the counter. Predict the two numbers before you evaluate it:
+
+```clojure
+(let [counter (signal 3)
+      doubled (spin (* 2 (iv/get-new (track counter))))
+      child   (fork! w)]
+  (try
+    (write! counter 4)
+    [(value doubled) (value (in-world child doubled))]
+    (finally (release-world! child))))
+;; => [8 6]
+```
+
+The parent has moved on to four. The child still sees three, even though its first read comes *after* the parent write.
+
+When you are done, `(release-world! w)` ends everything the world still runs. Code that uses several worlds at once selects one with `(with-world w …)`; the default only applies where nothing else selects a world, so a callback of a fork still creates in that fork.
+
+### Forks in practice
+
+Suppose an editor shows a document and its word count. You want to preview a change, keep editing the original, and compare the two. Copying the document is easy. But what happens to the computation that derives the word count? Which edits should invalidate its cached result? And who owns the work if you close the preview?
+
+Spindel puts the inputs, computations and their dependencies in a world. Fork the world, and the preview starts from a committed snapshot. Each branch can then change its inputs, recompute what it needs, and release the work it owns.
+
+[![Recorded JVM benchmark showing completed candidates per second, live children, used heap, and GC activity](bench/multiverse/sample/showcase.gif)](bench/multiverse/README.md#adopt-one-candidate)
+
+In this run, each round forked 256 five-signal worlds, evaluated a gate schedule in each, adopted one schedule, and waited for all children to close. The JVM settled 768,000 candidates in 57.6 seconds. See [Multiverse Bench](bench/multiverse/README.md#adopt-one-candidate) for the workload, the recording and how to reproduce it.
+
+### How do we know the fork saw three?
+
+- **The contract.** The [specification](docs/engine-spec.md#what-a-caller-can-observe) defines the cut a fork may see.
+- **The proof.** The [formal model](formal/README.md#runtime-linearizability) proves the two possible orders of a fork racing a write to one signal.
+- **The runtime.** It implements that contract with shared versioned rows, and its history tests and replay checks compare observations with the model.
+- **What's open.** A proof covering arbitrary concurrent runtime histories is still open.
+
+The [fork guide](docs/forking.md) follows the example down to the test and the theorem.
+
+## Why values?
+
+Clojure's async libraries each pick a different model:
+- **core.async** gives you *places*. A channel is a queue: taking from it consumes, and readers compete for elements. Fan-out takes a `mult` and its buffers.
+- **Missionary** gives you *descriptions*. A task or a flow is an immutable recipe for a process. Running it starts a process, and sharing one run between consumers is something you set up explicitly.
+- **Spindel** gives you *values of the computation itself*:
+  - a task's result can be awaited by anyone;
+  - a spin's result is cached and tracked;
+  - a stream position can be shared and re-read;
+  - the world's state is a snapshot.
+
+This is Rich Hickey's model of identity, state and value, applied to asynchrony. A world is the identity, its committed states are values, and time is the succession of those values. Forking follows from it: take a value and continue differently.
+
+[Performance](docs/performance.md) compares reactive updates and task waits with Missionary on the JVM and Node.
+
+## Use it
+
+Add the latest version from [Clojars](https://clojars.org/org.replikativ/spindel) (see the badge above) to your `deps.edn`. To work against a local checkout, use `org.replikativ/spindel {:local/root "../spindel"}`.
 
 ## Built with Spindel
 
-Demo applications running on Spindel in the wild:
-
-- **[SaltRim](https://saltrim.michelada.uno)** ([source](https://github.com/michelada-uno/saltrim))
-  — a collaborative spreadsheet: formulas recompute reactively through Spindel's
-  dependency graph, with git-style branching/merging of the sheet. ClojureScript +
-  [Datastar](https://data-star.dev) (SSE hypermedia) frontend, Datahike persistence.
-- **[CIID — Cuba–Ireland Immigration Database](https://gisellegonzalezgarcia.github.io/ciid/)**
-  — an interactive immigration-records web application on Spindel's reactive runtime,
-  backed by **client-side Datahike** in the browser.
-
-## Status
-
-Beta. JVM: **772 tests / 2606 assertions** passing; CLJS:
-**363 tests / 1374 assertions** passing. Public API may evolve before
-1.0; we'll call out breaking changes in CHANGELOG.
-
-## Install
-
-```clojure
-;; deps.edn
-{:deps {org.clojure/clojure {:mvn/version "1.12.0"}
-        org.replikativ/spindel {:mvn/version "0.1.0"}}}
-```
-
-ClojureScript builds need `org.clojure/clojurescript` and
-[shadow-cljs](https://github.com/thheller/shadow-cljs) (or
-equivalent) — see [examples/shadow-cljs.edn](examples/shadow-cljs.edn)
-for a working config.
+- The [browser examples](examples/README.md) use keyed reactive lists to keep existing DOM nodes as a document or a visible window changes.
+- [Foerster](https://github.com/replikativ/foerster) branches an inference particle at a choice and resumes each copy with its own value. Try the [savepoint walkthrough](docs/savepoints.md).
+- [Dvergr](https://github.com/replikativ/dvergr) runs agent work in rooms and uses speculative workspaces for evaluation. The [historical workspace guide](docs/historical-workspaces.md) explains how a registered store follows a fork, and how its owner observes settlement.
 
 ## Documentation
 
-See **[docs/README.md](docs/README.md)** for the full documentation
-index. The essentials:
+- **Find a recipe:** the [guide index](docs/README.md). Start with [Getting started](docs/getting-started.md), then [Concepts](docs/concepts.md).
+- **Look up an operation:** the [API reference](docs/api-reference.md).
+- **Trace the implementation:** the [engine overview](docs/engine.md).
+- **Run tests and a REPL:** [Contributing](CLAUDE.md).
 
-| Guide | What it covers |
-|-------|----------------|
-| [Getting Started](docs/getting-started.md) | First-spin tutorial, signals, effects, running tests. |
-| [Concepts](docs/concepts.md) | Mental model: spins, signals, checkpoints, the drain queue, glitch-free FRP. |
-| [API Reference](docs/api-reference.md) | Namespace-by-namespace listing of every public function and macro. |
-| [Effects](docs/effects.md) | `await`, `track`, `yield`, deferred and mailbox synchronization. |
-| [Custom Effects](docs/custom-effects.md) | Register your own effects with `register-effect-by-symbol!`. |
-| [Combinators](docs/combinators.md) | `parallel`, `race`, `sleep`, `timeout`, `debounce`, `throttle`, `accumulate`. |
-| [Incremental](docs/incremental.md) | Deltaable collections, typed delta algebra, `Interval` 3-state contract. |
-| [Atoms](docs/atoms.md) | Fork-safe runtime-backed atoms. |
-| [Forking](docs/forking.md) | `snapshot-context`, `restore-snapshot`, `fork-context`, serialization. |
-| [Engine](docs/engine.md) | State shape, addressing, CPS / trampoline, executors, drain loop, overlay backend, GC. The implementation deep-dive. |
-| [Engine Formalism](docs/engine-formalism.md) | Algebraic properties, flow diagrams, correctness laws. |
-| [Pub/Sub](docs/pubsub.md) | `mult`, `pub`, buffers, async-sequence-based fan-out. |
-| [Distributed](docs/distributed.md) | `defn-spin-remote`, `spin-remote`, spin↔channel bridge; convergent signal sync; workspace reflection + cross-system forking. |
-| [SCI Integration](docs/sci-integration.md) | Sandboxed spin execution via the Small Clojure Interpreter. |
-| [World Scopes and Search](docs/world-scopes.md) | Finite families of canonical forked worlds, Monte Carlo tree search, recursive SCI interpreters. Inference over worlds is [foerster](https://github.com/replikativ/foerster). |
-
-For contributor patterns and AI-assistant guidance (do's/don'ts when
-modifying the engine, project-specific conventions), see
-[CLAUDE.md](CLAUDE.md).
-
-## Ecosystem
-
-Spindel is part of [replikativ](https://github.com/replikativ), a set
-of composable building blocks for branchable, immutable systems:
-
-- **[datahike](https://github.com/replikativ/datahike)** — durable
-  Datalog database with git-like branching. Pair with Spindel for
-  reactive queries over branchable data.
-- **[kabel](https://github.com/replikativ/kabel)** — WebSocket
-  middleware for real-time transport.
-- **[distributed-scope](https://github.com/simm-is/distributed-scope)**
-  — peer-to-peer RPC over kabel; what `defn-spin-remote` builds on.
-- **[hasch](https://github.com/replikativ/hasch)** — content-
-  addressed hashing for stable structural identity, used internally
-  by Spindel's deterministic addressing.
-- **[yggdrasil](https://github.com/replikativ/yggdrasil)** —
-  branchable memory model protocols spanning Git, ZFS, Datahike, and
-  more. Spindel's `fork-context` shares the spirit; yggdrasil
-  generalizes it to a cross-system protocol.
-- **[partial-cps](https://github.com/simm-is/partial-cps)** — the
-  CPS transformation engine that powers the `spin` macro.
-
-## A 60-Second Mental Model
-
-Three primitives that compose:
-
-- A **signal** is a mutable, reactive source of values.
-- A **spin** is a cached computation that runs `track` (to subscribe
-  to a signal) or `await` (to subscribe to another spin's result).
-  When a tracked dependency changes, the spin re-runs.
-- An **execution context** holds every signal, every spin result,
-  every continuation. It's a regular value: you can `fork-context`
-  it (overlay-backed, O(1) copy-on-write), `snapshot-context` it
-  (an immutable copy for checkpointing), or `serialize-context` /
-  `deserialize-context` round-trip it over the wire.
-
-A spin is *not* an asynchronous task — it's a *cached function* whose
-re-execution is triggered by signal changes. Forking the context
-gives you a private copy of all the cached results; the parent never
-sees your fork's mutations.
-
-For the full mental model, see [docs/concepts.md](docs/concepts.md).
-
-## Running Tests
-
-```bash
-# JVM
-clj -M:test
-
-# ClojureScript (Node) — uses root shadow-cljs.edn :test target
-npx shadow-cljs compile test     # or `watch test` for re-run on save
-```
-
-CLJS tests run via shadow-cljs's `:node-test` target (jsdom-backed
-DOM tests included). See [docs/engine.md](docs/engine.md) for the
-JVM / CLJS executor differences and the platform-specific testing
-patterns.
-
-## Critical Rules (or: the two things every new user trips over)
-
-1. **Inside a spin body, use `(await x)` / `(track x)` — never
-   `@x`.** The `spin` macro CPS-transforms `await` and `track` into
-   continuation breakpoints; raw `@` deref blocks the thread,
-   breaks the continuation chain, and silently produces wrong
-   results. Outside spin bodies (REPL, tests), `@` is fine.
-
-2. **Effects work within their execution scope.** Core `doseq` and `loop`
-   support suspension through native macro expansion, including nested `doseq`
-   bindings and modifiers. Higher-order callbacks keep their function boundaries:
-   put effects in a callback's own `spin` and consume the returned spins through
-   an explicit combinator such as `parallel`. Bare effects inside callbacks are
-   rejected at compilation when visible. Lazy core `map` and `for` keep their
-   native semantics; `org.replikativ.spindel.seq.core/for` provides explicit
-   asynchronous sequence processing.
-   See [CLAUDE.md, Rule 2](CLAUDE.md) for examples.
-
-## JVM class-file name limit
-
-Large resumable functions can hit `java.io.IOException: File name too long`
-when exporting class files (including AOT compilation). Clojure includes the
-names of enclosing closures in nested closure class names; CPS transformation
-can expose this limit. The threshold depends on nesting, namespace and function
-names, and the filesystem. Successful REPL evaluation does not guarantee that
-class-file export will succeed.
-
-If this occurs, split the function into smaller, separately transformed async
-or spin helpers, composing them through the usual await/effect API. Moving an
-unchanged nested function into another local closure may retain the same naming
-problem; shortening names only postpones it.
-
-This is tracked upstream as [CLJ-1852](https://ask.clojure.org/index.php/3824/clojure-generated-class-names-length-exceed-file-system-limit).
-Clojure maintainers discussed using a fallback naming strategy when the current
-strategy fails, and in April 2024 listed it for consideration in 1.13. This is
-not a released fix or a guaranteed release commitment. We currently use stock
-Clojure and recommend splitting affected functions.
+Using the earlier context-based API? The [previous runtime guides](https://github.com/replikativ/spindel/blob/2339ef307eb0a7ebd833fa52870c9cd105369644/docs/README.md#previous-runtime-guides) are available at a fixed revision.
 
 ## License
 
-Copyright © 2026 Christian Weilbach.
-
-Licensed under the Apache License 2.0 (see [LICENSE](LICENSE)).
+Copyright © 2026 Christian Weilbach. Licensed under the [Apache License 2.0](LICENSE).

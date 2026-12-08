@@ -1,0 +1,8 @@
+;; Recorded fixtures without a projection format, kept as recorded (spindel.oracle/legacy-format-fixtures):
+;; `read-log` reads only these without one, with the legacy link encodings normalized (`legacy-links`).
+;; spindel.oracle-fields-test checks that this is exactly the set of format-less fixtures.
+{;; no generator in the repository
+ :no-generator
+ #{"log-sample-10.edn" "log-sample-11.edn" "log-sample-12.edn" "log-sample-2.edn" "log-sample-3.edn"
+   "log-sample-6.edn" "log-sample-8.edn" "log-sample-9.edn" "log-sample-z77-unrelated-cleanup-child.edn"
+   "log-sample-z77-unrelated-cleanup-root.edn"}}
