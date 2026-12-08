@@ -876,12 +876,15 @@ t]`, `:pending` until the creation item moves it once, to `:published`
   which reads `nil` as the end); `T` realized with tag 0 or 2; in phase
   `:live`, a fresh alias of `T` to each pending reply, in FIFO order, and
   nothing in phase `:release` (T21's wind-down); the unregistration
-  (`oblig`, the worker); then `R` keeps only its state and `T`. While
-  `R`'s obligation is registered, its worker has a run that is not done
-  (unless the world is unborn and the obligation is owed, below). Each
-  router's worker is the task its creation allocates, so two routers with
-  registered obligations have distinct workers (`formal/docs/readings.md`
-  R-RT-9).
+  (`oblig`, the worker); then `R` keeps only its state and `T`. In every
+  committed state (at item boundaries; inside a transition the worker's
+  run may end before its obligation runs), while `R`'s obligation is
+  registered its worker has a run that is not done, unless the world is
+  unborn and the obligation is owed (below). An instance discarded by E4
+  is excluded: its owed obligations are dropped unexecuted and its routers
+  keep no worker run. Each router's worker is the task its creation
+  allocates, so two routers with registered obligations have distinct
+  workers (`formal/docs/readings.md` R-RT-9).
   **An unborn world executes no router obligation:** one raised while it is
   unborn by any trigger (T28 retiring a fork-local worker, T14 of a host
   `cancel-task!` on an owner rebound into the instance, T12, T16) is

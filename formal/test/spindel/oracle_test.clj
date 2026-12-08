@@ -1975,6 +1975,22 @@
       (is (= [true 1] ((juxt :unborn (comp count :owed)) (:proj (first l)))) "cancel-refused: unborn, one owed")
       (is (empty? (supplied :cancel-refused :inst)) "cancel-refused: no supply"))))
 
+;; The `:routers-live` flag reads the predicate on ordinary item results: a mutated replay whose running router's
+;; worker run is done (no live worker, outside E4) is flagged. Every checked step starts from the world with the
+;; running routers' worker runs marked done.
+(defn- kill-workers [w]
+  (let [ks (set (keep #(when (= s/rs-running (:state %)) (:worker %)) (:routers w)))]
+    (update w :runs (fn [rs] (mapv #(if (ks (:of %)) (assoc % :act s/act-done) %) rs)))))
+
+(deftest routers-live-flag-catches-a-dead-worker
+  (let [spec (get-in router-samples [:eof :spec])
+        cs (fn [w it] (o/step-checked (kill-workers w) it))
+        divs (:divergences (:res (:root (o/replay-family spec :logged-only? true :checked-step cs))))]
+    (is (some #(some #{:routers-live} (:failed-flags %)) divs) "a running router with no live worker is flagged")
+    (is (not-any? #(some #{:routers-live} (:failed-flags %))
+                  (:divergences (:res (:root (o/replay-family spec :logged-only? true)))))
+        "the recorded replay is not")))
+
 ;; A realized link's payload compares in both replay classes: no deviation tolerates it. A recorded log states its
 ;; projection format in its data (`{:proj-format :log}`, a family world's spec); one without it is refused at
 ;; reading, as is a family world without it, rather than read as an older format.

@@ -649,11 +649,15 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 - Layer 2: an E4-released instance is exempt through `cq` (its owed obligations are dropped unexecuted
   and its routers stay running with no worker run). `quiet-world-inv-set-unborn` is one way: marking a
   world unborn (`inst-world`) keeps `routers-live`; the activation clears the mark inside the step.
-- Post-release cleanup candidates, kept for 0.2: T21's sweep (R-RT-7) and the `alias-count` guard
-  (R-RT-6). Both rest on the fact that a running router's obligation runs before T21 or inside its
-  wind-down. `routers-live` states that fact of the world (every running router's worker has a live run,
-  and the wind-down cancels every run), which is what would make the sweep provably a no-op and the
-  guard removable without threading "not released" through `oblig-run`.
+- Future work after the release, not established here: removing T21's sweep (R-RT-7) and the
+  `alias-count` guard (R-RT-6), both kept for 0.2. `routers-live` is a fact of committed states; it
+  does not say the sweep finds nothing. Removing the sweep needs a result about the world just before
+  it, for every admitted T21 call: after the wind-down's cancels, no router is running. `routers-live`
+  is one input to that argument, not the argument. It is also not enough as it stands: an unborn world
+  with an owed router satisfies it with no worker run, and the layer-1 T21 transition, called directly,
+  still sweeps that router (layer 2 sends a release of an unborn cell to E4 instead). Removing the
+  released-world guard in `alias-count` needs a separate argument that no obligation delivers an alias
+  once released, at the `oblig-run` call sites.
 - Assessment: **proved** for Item steps (`step-routers-live`, `routers-live-workers-distinct`).
 
 ## §6 Invariants and temporal laws
