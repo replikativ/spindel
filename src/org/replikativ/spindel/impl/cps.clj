@@ -42,7 +42,7 @@
   "Every name of the facade, by the implementation namespace defining it."
   '[[org.replikativ.spindel.impl.engine
      [;; worlds
-      world world? world-id with-world current-world processing-world in-run?
+      world world? world-id with-world current-world set-default-world! processing-world in-run?
       fork! merge! seal! unseal! sealed? diff descendant? in-world
       world-ref ref? resolve-ref transfer! release-world! close-world!
       observe-close! world-close-failures idle? complete? released? on-complete

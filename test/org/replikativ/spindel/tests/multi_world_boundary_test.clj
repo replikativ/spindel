@@ -1,6 +1,6 @@
 (ns org.replikativ.spindel.tests.multi-world-boundary-test
   "Witnesses for three multi-world defects found by the independent review
-   of engine-v2 df238a2f (2026-12-03). Each test states the intended
+   of revision df238a2f (2026-12-03). Each test states the intended
    behaviour and fails on that head; they are ^:gap (excluded from the
    suite) until their fixes landed; all of them now run in the suite.
 

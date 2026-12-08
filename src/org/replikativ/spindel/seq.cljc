@@ -572,7 +572,7 @@
    ;; its home, then taken by its actual kind; a position, also a queued
    ;; one, is itself
    (when (engine/handle? src)
-     (engine/admit-sequence-operand! (or (engine/current-world) (engine/anchor-world src)
+     (engine/admit-sequence-operand! (or (engine/selected-world) (engine/anchor-world src)
                                          (throw (engine/released-ex)))
                                      src))
    (seq-source src))
