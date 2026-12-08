@@ -175,7 +175,7 @@ the 0.2 API promise.
 ### Changes during the 0.2 pre-release
 
 For projects that tracked the pre-release branch: the API cut and the
-concurrency fixes merged in #444–#466.
+concurrency fixes merged in #444–#469.
 
 #### Breaking
 
@@ -333,6 +333,18 @@ concurrency fixes merged in #444–#466.
   - Outside a body, `pub` under a bound `*world*` other than the world whose
     gate the thread holds (in a host item or callback) now creates in the
     bound world instead of being refused with `:host-call`.
+- **Garbage collection and executors** (#469).
+  - Garbage-collection callbacks no longer run a world's queued work: not on
+    the JVM's shared cleanup thread, and not synchronously inside a JS
+    finalization callback. The work that collecting a dropped handle or
+    router, an abandoned savepoint or a child world causes is handed off:
+    on the JVM to spindel's own executor, which queues it on the world; on
+    JS as a later task. The world then runs it as ordinary queued work
+    ([engine spec §5.0](docs/engine-spec.md#50-host-ingress-d0)).
+  - An executor must eventually run what it accepted: a manual executor
+    must keep running its queued tasks, or the world's queued work waits. A
+    completed world takes back a drainer that its executor has not started,
+    so such an executor does not keep the completed world alive.
 
 #### Fixed
 
@@ -386,6 +398,9 @@ concurrency fixes merged in #444–#466.
 - A pub source error ended the subscribers' streams cleanly instead of
   failing them, and a `sub` accepted before the router started or after it
   died was never settled (#466).
+- A world could run unrelated queued work, including user code, on the
+  JVM-wide cleanup thread, which stalled garbage collection callbacks for
+  every world (#469).
 
 #### Internal and CI
 
@@ -402,3 +417,5 @@ concurrency fixes merged in #444–#466.
 - Test fixes for idle-cache retention (#461) and gate holds (#463).
 - The formal model and the model checks cover routers. Recorded engine logs
   now name their format version (#466).
+- The router invariant is proved (#468).
+<!-- #467: "The model-check fixtures are re-recorded, and the generators check their scenarios (#467)." Add when merged. -->
