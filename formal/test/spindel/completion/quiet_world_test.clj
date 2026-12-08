@@ -13,10 +13,13 @@
             [spindel.proof.completion.open-scopes]
             [spindel.completion.savepoint-owner :as svo]
             [spindel.proof.completion.savepoint-owner]
+            [spindel.inv.routers-live :as rl]
+            [spindel.proof.inv.routers-live]
             [spindel.engine-test :as et]))
 
 (def theorems '[step-cleanup-runs-exist step-cleanup-runs-exist-rest cleanup-runs-exist-empty step-quiet-world-inv quiet-world-inv-empty quiet-rows transition-quiet quiet-refused quiet-step quiet-stays
-                quiet-no-open live-root quiet-root-only quiet-task-complete quiet-scope-complete qh-forks quiet-no-router-root])
+                quiet-no-open live-root quiet-root-only quiet-task-complete quiet-scope-complete qh-forks quiet-no-router-root
+                step-routers-live routers-live-empty routers-live-workers-distinct routers-live-rest-set-unborn])
 
 (deftest theorems-kernel-checked
   (doseq [t theorems]
@@ -38,6 +41,7 @@
     (is (true? (q/host-roots-revoked-rest w)) "K")
     (is (true? (q/savepoints-revoked-rest w)) "K's savepoint clause")
     (is (true? (q/routers-revoked-rest w)) "K's router clause")
+    (is (true? (rl/routers-live-rest w)) "routers-live")
     (is (true? (svo/savepoint-owner-alive-rest w)) "savepoint owners")
     (is (true? (qw/cleanup-runs-exist-rest w)) "every cleanup entry has its run")
     (is (true? (qw/i3 w)) "I3")

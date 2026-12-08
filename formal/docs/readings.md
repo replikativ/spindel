@@ -568,8 +568,8 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
   sweep's postcondition, "no router is running", provable without that fact.
 - With the sweep, GK gets its router clause (`routers-revoked`, `formal/src/spindel/completion/quiet.clj`
   Part D): once released, no router is running and none holds a `Router` allowance, so
-  `router-roots` is empty in a quiet world. The stronger invariant "a running router has a live worker
-  run" stays with the follow-up PR (pr10b §8).
+  `router-roots` is empty in a quiet world. The stronger invariant, a running router has a live worker
+  run, is `routers-live` (R-RT-9).
 - `router-ev` is refused once released (`t-router-ev`), and the oracle reports a refused one as a
   supply divergence: after T21 no obligation is live, so there is no alias evidence to deliver.
 - Assessment: **sound**. The model and the engine take the same steps. The strict replays agree.
@@ -621,6 +621,36 @@ unchanged. Sample 87 replays a rerun queued before a release and refused in its 
 - Assessment: **sound** on the oracle's replays (the B3 trace, seed 20261129 program 12, and the router
   samples `:cancel-unborn`, `:cancel-activate` and `:cancel-refused`: T14 before the discard, before the
   activation, and before a refused activation).
+
+**R-RT-9. The running routers' workers are distinct: an obligation raised for a worker reaches its one router.**
+- The property (s2, `workers-distinct`): two running routers of distinct IDs have distinct workers
+  (`routers-live-workers-distinct`). With `routers-ok` (no two routers share an ID) a worker names one
+  router, so the obligation that a worker's end raises (T12's `oblig-done`, T14's `oblig-worker`, T28's
+  `oblig-locals`) runs for that router alone. The model has no `S-OBLIG` table: a router's obligation is
+  registered exactly while its row is `:running`.
+- The invariant (`routers-live`, `formal/src/spindel/inv/routers_live.clj`, a conjunct of `quiet-world-inv`):
+  a running router's worker is its ID + 4 (s3), and either the worker task exists and has a run that is
+  not done (s1), or the world is unborn and the router's ID is owed (R-RT-8). A router that is not running
+  names worker 0 (its transition and a sealed creation write 0).
+- s3 is the proof device. A router's creation allocates its worker as ID + 4 (`router-rows`). From s3,
+  the repair after a worker's run ends finds its router by the worker (ID = worker - 4), and s2 follows
+  at once. s3 is not a property the spec states.
+- The proof (`step-routers-live`) goes through the generic tree with an exempt form: inside a step a
+  running router may lack its witness while its worker's ended run waits for the obligation (T14's local
+  part raises it at once, T12 after its cascade), while T28 retires the fork-local runs before
+  `oblig-locals` visits the routers, and while the activation runs the owed obligations or a new router
+  waits for its worker task. `oblig-run`'s tails and replies only wake runs (`run-wake` keeps the run
+  key), so no other worker's run ends inside an obligation. Rule R keeps every run that is not done and
+  the task it runs: normalized, both are live.
+- Layer 2: an E4-released instance is exempt through `cq` (its owed obligations are dropped unexecuted
+  and its routers stay running with no worker run). `quiet-world-inv-set-unborn` is one way: marking a
+  world unborn (`inst-world`) keeps `routers-live`; the activation clears the mark inside the step.
+- Post-release cleanup candidates, kept for 0.2: T21's sweep (R-RT-7) and the `alias-count` guard
+  (R-RT-6). Both rest on the fact that a running router's obligation runs before T21 or inside its
+  wind-down. `routers-live` states that fact of the world (every running router's worker has a live run,
+  and the wind-down cancels every run), which is what would make the sweep provably a no-op and the
+  guard removable without threading "not released" through `oblig-run`.
+- Assessment: **proved** for Item steps (`step-routers-live`, `routers-live-workers-distinct`).
 
 ## §6 Invariants and temporal laws
 

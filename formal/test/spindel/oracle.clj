@@ -43,6 +43,7 @@
             [spindel.inv.i14 :as i14]
             [spindel.completion.savepoint-owner :as svo]
             [spindel.completion.quiet :as quiet]
+            [spindel.inv.routers-live :as rl]
             [spindel.ledger :as lg]
             [spindel.layer2.sys :as sys]
             [spindel.owned :as ow]))
@@ -1004,7 +1005,11 @@
      :savepoint-owner-alive (svo/savepoint-owner-alive-rest w')
      :savepoints-revoked (quiet/savepoints-revoked-rest w')
      ;; GK's router clause: once released, no router is running and none holds an allowance (T21's sweep)
-     :routers-revoked (quiet/routers-revoked-rest w')}))
+     :routers-revoked (quiet/routers-revoked-rest w')
+     ;; routers-live (a conjunct of quiet-world-inv): a running router's worker task has a run that is not done, or
+     ;; the world is unborn and the obligation is owed; its worker is its ID + 4, and a router not running names none.
+     ;; An E4-released instance is exempt, as in layer 2's `cq` (its owed obligations are dropped unexecuted)
+     :routers-live (or (and (:unborn w') (:released w')) (rl/routers-live-rest w'))}))
 
 (defn- failed-flags [raw final]
   (when (:accepted raw)
