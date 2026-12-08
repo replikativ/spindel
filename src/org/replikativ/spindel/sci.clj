@@ -792,12 +792,13 @@
                                     e (token-end s j false)]
                                 (when (< j e) (f (subs s j e)))
                                 (recur e unclosed))
-                    ;; a reader conditional: the reader skips whitespace after
-                    ;; `#?` / `#?@` and takes the next character as its opening
-                    ;; delimiter, whatever it is (`#?;)x` reads `x`: the `;`
+                    ;; a reader conditional: after `#?` the reader skips
+                    ;; whitespace, an optional `@` and whitespace again, and takes
+                    ;; the next character as its opening delimiter, whatever it is (`#?;)x` reads `x`: the `;`
                     ;; opens, it is no comment)
-                    (== d 63) (let [j (if (and (< (+ i 2) n) (== 64 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
-                                    j (loop [j j] (if (and (< j n) (whitespace? (char-at s j))) (recur (inc j)) j))]
+                    (== d 63) (let [ws (fn [^long j] (loop [j j] (if (and (< j n) (whitespace? (char-at s j))) (recur (inc j)) j)))
+                                    j (long (ws (+ i 2)))
+                                    j (long (if (and (< j n) (== 64 (char-at s j))) (ws (inc j)) j))]
                                 (recur (min n (inc j)) unclosed))
                     (or (== d 95) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
                     :else (recur (inc i) unclosed)))

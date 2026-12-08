@@ -370,7 +370,7 @@
   ;; and after `#?` / `#?@` it takes the next character as the opening
   ;; delimiter, so in `#?;)x` the `;` is no comment and `x` is read
   (doseq [src [(str "#:#!{\\\t" R "}") (str "#:#!x{:a " R "}") (str "#:x{:a " R "}") (str "#::{:a " R "}")
-               (str "#?;)" R) (str "#?@;)" R) (str "#? ;)" R)]]
+               (str "#?;)" R) (str "#?@;)" R) (str "#? ;)" R) (str "'#? @;)" R) (str "#? @ ;)" R)]]
     (is (some names-retired? (first (read-forms src))) src)
     (is (rejects? src) src))
   (is (not (rejects? "#:a#b{:c 1}"))))
