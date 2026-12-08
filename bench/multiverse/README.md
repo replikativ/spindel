@@ -163,7 +163,7 @@ which worker the JVM schedules first.
 
 ## Regression checks
 
-The weekly engine-v2 CircleCI job records the paired SCI workload, runs the
+The weekly CircleCI engine job records the paired SCI workload, runs the
 concurrent settlement workload, checks a short winner-adoption run (32
 candidates, five rounds), runs the all-candidate publication workload with 256
 candidates, five measured batches and seed 42, then runs retained history in

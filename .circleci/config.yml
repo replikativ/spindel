@@ -7,7 +7,7 @@ commands:
   skip-unchanged-formal:
     steps:
       - run:
-          name: Skip on a branch whose formal/ and .circleci/ match its engine-v2 merge base
+          name: Skip on a branch whose formal/ and .circleci/ match its main merge base
           command: .circleci/skip-unchanged-formal.sh apply
   restore-proof-cache:
     steps:
@@ -259,7 +259,7 @@ workflows:
           cron: "17 8 * * 1"
           filters:
             branches:
-              only: engine-v2
+              only: main
     jobs:
       - weekly-engine-baseline
   build-test-and-deploy:
