@@ -451,14 +451,19 @@
                     ;; the same predecessor: its stripping is the predecessor's
                     ;; bindings over TOP, cached by the predecessor
                     (when-let [p (prev-plus-world f)]
-                      (let [^objects pc @host-prev-cache]
-                        (or (when (and pc (identical? p (.get ^java.lang.ref.WeakReference (aget pc 0))))
-                              (.get ^java.lang.ref.WeakReference (aget pc 1)))
-                            (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
-                                  stripped (.newInstance ctor (object-array [(.get bf p) top]))]
-                              (vreset! host-prev-cache (object-array [(java.lang.ref.WeakReference. p)
-                                                                      (java.lang.ref.WeakReference. stripped)]))
-                              stripped))))
+                      (let [^objects pc @host-prev-cache
+                            stripped (or (when (and pc (identical? p (.get ^java.lang.ref.WeakReference (aget pc 0))))
+                                           (.get ^java.lang.ref.WeakReference (aget pc 1)))
+                                         (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
+                                               stripped (.newInstance ctor (object-array [(.get bf p) top]))]
+                                           (vreset! host-prev-cache (object-array [(java.lang.ref.WeakReference. p)
+                                                                                   (java.lang.ref.WeakReference. stripped)]))
+                                           stripped))]
+                        ;; f's stripping is p's: the next creation under this
+                        ;; binding hits the frame cache without walking p
+                        (vreset! host-frame-cache (object-array [(java.lang.ref.WeakReference. f)
+                                                                 (java.lang.ref.WeakReference. stripped)]))
+                        stripped))
                     (let [[^java.lang.reflect.Constructor ctor ^java.lang.reflect.Field bf top] @frame-access
                           stripped (.newInstance ctor (object-array [(dissoc (.get bf f) #'*world*) top]))]
                       (vreset! host-frame-cache (object-array [(java.lang.ref.WeakReference. f)
