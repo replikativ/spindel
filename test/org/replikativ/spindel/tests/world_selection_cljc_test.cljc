@@ -175,3 +175,27 @@
                 (is (= 1 @runs))
                 (is (= 1 (sp/with-world b @x)))
                 (finally (sp/release-world! b)))))))
+
+(deftest the-default-world-is-the-last-choice
+  ;; `set-default-world!` is consulted only when no body, binding or
+  ;; processed world selects one: a single-world program creates at top
+  ;; level, and a callback of another world still creates in that world.
+  (let [d (sp/world {:slice-ms 0}) a (sp/world {:slice-ms 0}) b (sp/world {:slice-ms 0})]
+    (try
+      (is (identical? d (sp/set-default-world! d)))
+      (testing "top level: the default"
+        (is (identical? d (sp/current-world)))
+        (is (identical? d (home (sp/signal 1))))
+        (is (identical? d (home (spin 1)))))
+      (testing "with-world wins over the default"
+        (is (identical? b (sp/with-world b (home (sp/signal 1))))))
+      (testing "a callback of A creates in A"
+        (is (identical? a (first (in-callback a #(home (sp/signal 1)))))))
+      (testing "nil clears it; anything else is refused"
+        (is (nil? (sp/set-default-world! nil)))
+        (is (nil? (sp/current-world)))
+        (is (= {:reason :set-default-world!} (select-keys (refusal-data #(sp/set-default-world! 42)) [:reason])))
+        (is (nil? (sp/current-world)) "a refused argument leaves the default unset"))
+      (finally
+        (sp/set-default-world! nil)
+        (run! sp/release-world! [d a b])))))

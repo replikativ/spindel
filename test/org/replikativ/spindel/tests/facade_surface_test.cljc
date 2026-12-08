@@ -18,7 +18,7 @@
 
 (def ^:private functions
   '#{;; worlds and lifecycle
-     world world? world-id current-world processing-world in-run? fork! merge! seal!
+     world world? world-id current-world set-default-world! processing-world in-run? fork! merge! seal!
      unseal! sealed? diff descendant? in-world world-ref ref? resolve-ref transfer!
      release-world! close-world! observe-close! world-close-failures idle? complete?
      released? on-complete await-complete host-call! send-world! without-inline-turns
@@ -76,7 +76,7 @@
     close! [org.replikativ.spindel.savepoint close-op]})
 
 (deftest the-table-counts
-  (is (= 126 (count functions)))
+  (is (= 127 (count functions)))
   (is (= 10 (count macros)))
   (is (= 18 (count hidden)))
   (is (every? functions jvm-only)))
@@ -84,7 +84,7 @@
 #?(:clj
    (deftest the-jvm-facade-is-exactly-the-table
      (let [publics (ns-publics 'org.replikativ.spindel.core)]
-       (is (= 136 (count publics)))
+       (is (= 137 (count publics)))
        (is (= (into macros functions) (set (keys publics))))
        (is (= macros (set (keep (fn [[n v]] (when (:macro (meta v)) n)) publics)))))))
 
@@ -122,7 +122,7 @@
 #?(:cljs
    (deftest the-cljs-facade-is-exactly-the-table
      (let [publics (set (keys (ns-publics 'org.replikativ.spindel.core)))]
-       (is (= 122 (count publics)))
+       (is (= 123 (count publics)))
        (is (= (reduce disj functions jvm-only) publics))
        (is (not (contains? publics 'value)))
        (is (not-any? publics (keys hidden)))

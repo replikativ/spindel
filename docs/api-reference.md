@@ -15,6 +15,7 @@ Values returned by `sp` and library functions are opaque unless this reference l
 | API in `sp` | Use |
 |---|---|
 | `world`, `with-world`, `current-world` | Create a world, select it for host-side creation (`(sp/with-world w body…)`), or get the effective current world. The world var itself is not part of the API. |
+| `set-default-world!` | For programs with one world: `(sp/set-default-world! (sp/world))` once at startup, then create at top level without `with-world`. It is the last choice of `current-world`, after a running body's world, `with-world` and the world whose callback is running. `nil` clears it; releasing it is yours. |
 | `fork!`, `in-world` | Fork a world at a committed cut and obtain aliases for inherited handles. |
 | `world-ref`, `resolve-ref` | Store a world-neutral reference and resolve it in a world that can see the referenced object. A ref taken while its object exists compares `=` to every such ref of it, also through a fork's alias; one taken before the object's creation committed equals only itself and resolves only in the creating world. A failed resolution (`resolve-ref`, `in-world`) reports, in this order, another family or lineage (`:lineage`), then a released world or a refused creation (`::released`). |
 | `seal!`, `unseal!`, `diff`, `merge!` | Seal a branch, inspect changes and adopt inherited signal writes from a mergeable child. |

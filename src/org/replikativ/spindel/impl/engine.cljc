@@ -386,6 +386,10 @@
    and read it with `current-world`."
   nil)
 
+;; The process-wide fallback of `current-world` (`set-default-world!`): held
+;; strongly until replaced or cleared, consulted after every other selection.
+(defonce ^:private default-world* (clojure.core/atom nil))
+
 #?(:clj
    (defmacro ^:no-doc with-world
      "Runs `body` with `w` as the world that host operations, and the spins
@@ -3849,8 +3853,9 @@
    of the target world `w` (else of the bound `*world*`), and `:processing`,
    the id of the world whose gate this thread holds, when that differs."
   [w]
-  (let [w (cond (world? w) w (world? *world*) *world*)
-        pw (processing-world*)]
+  (let [pw (processing-world*)
+        dw @default-world*
+        w (cond (world? w) w (world? *world*) *world* (and (nil? pw) (world? dw)) dw)]
     (cond-> {}
       w (assoc :world (g w rw/ID))
       (and pw (not (identical? pw w))) (assoc :processing (g pw rw/ID)))))
@@ -8742,9 +8747,24 @@
 (defn ^:no-doc current-world
   "The world an operation acts on: the slice's world inside a body, else the
    bound *world*, else the world this thread is processing (a host item or a
-   callback on a drainer thread)."
+   callback on a drainer thread), else the default world (`set-default-world!`)."
   []
-  (if (and (processing-run*) (processing-world*)) (processing-world*) (or *world* (processing-world*))))
+  (if (and (processing-run*) (processing-world*))
+    (processing-world*)
+    (or *world* (processing-world*) @default-world*)))
+
+(defn ^:no-doc set-default-world!
+  "Makes `w` the world operations act on when nothing else selects one: no
+   running body, no `with-world`, no world this thread is processing (see
+   `current-world`). For programs with one world: set it once at startup,
+   `(set-default-world! (world))`, and create at top level without
+   `with-world`. `nil` clears it. The default is held until it is replaced
+   or cleared; releasing it is the caller's (`release-world!`). Returns `w`."
+  [w]
+  (when-not (or (nil? w) (world? w))
+    (throw (wrong-kind :set-default-world! :world (input-kind w))))
+  (reset! default-world* w)
+  w)
 
 (defn- require-creator!
   "S5 lineage of a pending creation: only `creator`, the creating world,
