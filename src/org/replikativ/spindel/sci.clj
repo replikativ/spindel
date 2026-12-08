@@ -668,11 +668,6 @@
 
 (declare expose-effect!)
 
-(def ^:private retired-core-ns
-  "The interim namespace of the body surface; each of its names is retired
-   in favour of the same name in `core-ns`."
-  'org.replikativ.spindel.v2.core)
-
 (def ^:no-doc retired-spellings
   "Interpreter spellings retired with the legacy runtime, per namespace:
    `{retired-name current-spelling}` (`:ns` for the namespace itself). The
@@ -681,9 +676,7 @@
    (let [spin (str core-ns "/task for a one-shot body or " core-ns "/spin for a reactive computation")]
      {:ns spin 'spin spin})
    'org.replikativ.spindel.effects.await
-   {:ns (str core-ns "/await") 'await (str core-ns "/await")}
-   retired-core-ns
-   {:ns (str core-ns)}})
+   {:ns (str core-ns "/await") 'await (str core-ns "/await")}})
 
 (defn- retired-use
   "The current spelling for the retired symbol `sym` (a namespace or a
@@ -691,8 +684,7 @@
   [sym]
   (if-let [ns-sym (some-> (namespace sym) symbol)]
     (when-let [names (retired-spellings ns-sym)]
-      (or (names (symbol (name sym)))
-          (str (if (= ns-sym retired-core-ns) (str core-ns "/" (name sym)) (:ns names)))))
+      (or (names (symbol (name sym))) (:ns names)))
     (:ns (retired-spellings sym))))
 
 (defn- retired-ex [sym use]
@@ -765,8 +757,11 @@
    characters, so `x\\\"` is the symbol `x` and the character `\\\"`.
    Skipped: string and regex literals (with escapes), `;` and `#!`
    comments, character literals (the backslash and the character after
-   it), keywords, numbers, the prefixes `#_`, `#?`, `#=`, `##` and
-   `#:`/`#::` (a namespaced map, whose namespace follows as a symbol token),
+   it), keywords, numbers, the prefixes `#_`, `#=`, `##` and
+   `#:`/`#::` (a namespaced map, whose namespace is the token up to
+   whitespace or `{`, seen as a symbol token even when it holds `#`), and
+   a reader conditional's opening delimiter (the first character after
+   `#?` or `#?@` and any whitespace, whatever it is),
    quote, syntax quote, `~`, `@`, `^` and the delimiters. A plain character
    scanner: no regex, no recursion. An unclosed string skips only its
    quote. Once one is unclosed so is every later one (its scan saw each
@@ -790,9 +785,22 @@
             (== c 35)                       ; dispatch
             (let [d (if (< (inc i) n) (char-at s (inc i)) -1)]
               (cond (== d 33) (recur (line-end s (+ i 2)) unclosed)
-                    (== d 58) (recur (if (and (< (+ i 2) n) (== 58 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
-                                     unclosed)
-                    (or (== d 95) (== d 63) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
+                    ;; a namespaced map: the reader takes its namespace as
+                    ;; one token up to whitespace or `{` (a `#` in it, as in
+                    ;; `#:#!{...}`, is part of it, not a dispatch)
+                    (== d 58) (let [j (if (and (< (+ i 2) n) (== 58 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
+                                    e (token-end s j false)]
+                                (when (< j e) (f (subs s j e)))
+                                (recur e unclosed))
+                    ;; a reader conditional: after `#?` the reader skips
+                    ;; whitespace, an optional `@` and whitespace again, and takes
+                    ;; the next character as its opening delimiter, whatever it is (`#?;)x` reads `x`: the `;`
+                    ;; opens, it is no comment)
+                    (== d 63) (let [ws (fn [^long j] (loop [j j] (if (and (< j n) (whitespace? (char-at s j))) (recur (inc j)) j)))
+                                    j (long (ws (+ i 2)))
+                                    j (long (if (and (< j n) (== 64 (char-at s j))) (ws (inc j)) j))]
+                                (recur (min n (inc j)) unclosed))
+                    (or (== d 95) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
                     :else (recur (inc i) unclosed)))
 
             (== c 58) (recur (token-end s (inc i) false) unclosed) ; a keyword
@@ -836,12 +844,9 @@
    definitions, no reload) with macros that refuse its retired names at
    compile time, and a `:sci.impl/required-fn` that makes every `require`,
    `:refer` or `:as` of it throw. The current spelling is in the error."
-  [ctx surface]
+  [ctx]
   (doseq [[ns-sym names] retired-spellings
-          :let [names (if (= ns-sym retired-core-ns)
-                        (into names (map (fn [n] [n (str core-ns "/" n)])) surface)
-                        names)
-                n* (sci/create-ns ns-sym {:sci/built-in true
+          :let [n* (sci/create-ns ns-sym {:sci/built-in true
                                           :sci.impl/required-fn
                                           (fn [_] (throw (retired-ex ns-sym (:ns names))))})]]
     (sci/add-namespace! ctx ns-sym
@@ -914,7 +919,7 @@
                                   (into {} (map (fn [[n f]] [n (sci/new-macro-var n f (read-only n*))])) ms)
                                   (into {} (map (fn [n] [n (sci/new-var n (outside n) (read-only n*))]))
                                         (keys builtin-effects)))))
-     (install-retired! ctx (concat (keys ms) (keys builtin-effects)))
+     (install-retired! ctx)
      (doseq [[s h] effects] (expose-effect! ctx s h))
      ctx)))
 
