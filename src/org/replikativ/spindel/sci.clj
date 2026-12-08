@@ -766,7 +766,8 @@
    Skipped: string and regex literals (with escapes), `;` and `#!`
    comments, character literals (the backslash and the character after
    it), keywords, numbers, the prefixes `#_`, `#?`, `#=`, `##` and
-   `#:`/`#::` (a namespaced map, whose namespace follows as a symbol token),
+   `#:`/`#::` (a namespaced map, whose namespace is the token up to
+   whitespace or `{`, seen as a symbol token even when it holds `#`),
    quote, syntax quote, `~`, `@`, `^` and the delimiters. A plain character
    scanner: no regex, no recursion. An unclosed string skips only its
    quote. Once one is unclosed so is every later one (its scan saw each
@@ -790,8 +791,13 @@
             (== c 35)                       ; dispatch
             (let [d (if (< (inc i) n) (char-at s (inc i)) -1)]
               (cond (== d 33) (recur (line-end s (+ i 2)) unclosed)
-                    (== d 58) (recur (if (and (< (+ i 2) n) (== 58 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
-                                     unclosed)
+                    ;; a namespaced map: the reader takes its namespace as
+                    ;; one token up to whitespace or `{` (a `#` in it, as in
+                    ;; `#:#!{...}`, is part of it, not a dispatch)
+                    (== d 58) (let [j (if (and (< (+ i 2) n) (== 58 (char-at s (+ i 2)))) (+ i 3) (+ i 2))
+                                    e (token-end s j false)]
+                                (when (< j e) (f (subs s j e)))
+                                (recur e unclosed))
                     (or (== d 95) (== d 63) (== d 61) (== d 35)) (recur (+ i 2) unclosed)
                     :else (recur (inc i) unclosed)))
 

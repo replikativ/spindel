@@ -369,6 +369,15 @@
                                              R "org.replikativ.spindel.v2.core" "org.replikativ.spindel.spin.cps/spin"]))
                         0 40)))
 
+(deftest a-namespaced-maps-prefix-is-one-token
+  ;; the reader takes a namespaced map's namespace up to whitespace or `{`,
+  ;; a `#!` in it included; the scanner once read it as a comment and missed
+  ;; the map's contents (found by the property below, CI 2026-12-07)
+  (doseq [src [(str "#:#!{\\\t" R "}") (str "#:#!x{:a " R "}") (str "#:x{:a " R "}") (str "#::{:a " R "}")]]
+    (is (some names-retired? (first (read-forms src))) src)
+    (is (rejects? src) src))
+  (is (not (rejects? "#:a#b{:c 1}"))))
+
 (defspec the-scanner-sees-every-symbol-the-reader-reads 3000
   ;; soundness: a retired symbol anywhere in the forms read before the first
   ;; read error (quoted, as metadata, in a namespaced map) is rejected
