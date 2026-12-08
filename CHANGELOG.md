@@ -36,26 +36,27 @@ behind it are in [docs/engine-spec.md](docs/engine-spec.md).
 | `create-execution-context` | `(sp/world)` or `(sp/world {:budget … :slice-ms … :inline? … :executor …})` |
 | `with-context`, `current-execution-context`, `execution-context-bound?` | `sp/with-world`, `sp/current-world` |
 | `fork-context` | `sp/fork!` (`{:mergeable? :owner :init-state}`), then `sp/in-world` for handles |
-| `stop-context!`, `close-context!`, `release-context!` | `sp/release-world!` (returns nil); observe completion with `sp/on-complete`, `sp/complete?` or, on the JVM, `sp/await-complete`; `sp/seal!` stops host changes |
+| `stop-context!`, `release-context!` | `sp/release-world!` requests release and returns nil; observe completion with `sp/on-complete`, `sp/complete?` or, on the JVM, `sp/await-complete`; `sp/seal!` stops host changes |
+| `close-context!` | `sp/release-world!` for the world. `close-context!` also closed the context's executor; `release-world!` never closes an executor you passed as `:executor`, so shut it down yourself once the world is complete. |
 | `snapshot-context`, `restore-snapshot`, `serialize-context`, `deserialize-context`, rebuild mode, `create-simulation-context` and virtual time | No public equivalent in 0.2 |
 | `@spin` on the JVM | `sp/value` (or `@h`), JVM only; `sp/value-async` and `sp/observe!` on both hosts |
 | `(signal v)` / `(signal ctx v)` (macro) | `(sp/signal v)` / `(sp/signal w v)` (a function) |
-| `swap!` / `reset!` on a signal | `sp/write!`, which returns a status; `swap!` and `reset!` still work on signal handles |
+| `swap!` / `reset!` on a signal | Unchanged: `swap!` and `reset!` work on signal handles. Where you want the command's status instead of the value, `(reset! h v)` becomes `(sp/write! h v)`. `write!` stores its argument, so `(sp/write! h inc)` stores the function `inc`: keep `swap!` for updates. |
 | `swap-signal-changed?` | `sp/swap-changed!` |
 | `spin-mark-dirty!` | `sp/rerun!` |
-| `batch` (signal batching) | `dom.render/batch` runs its body as one host item of the current world |
+| `batch` (signal batching) | `dom.render/batch` runs its body as one host item of the current world, so its writes propagate together. 0.1.x `batch` ran at once and returned the body's value; on a world that is not inline, `dom.render/batch` returns nil at once and runs the body later. Do not use its result, and do event-object work (`preventDefault`, reading `.-value`) before it. |
 | `await`, `track` | `sp/await`, `sp/track`. `track` still returns an interval (read it with `incremental.interval/get-new`); in a task it is a snapshot read. |
 | `sleep` (a spin) | `sp/sleep` is a body effect; `sp/timer` is a handle that completes after a delay |
 | `parallel`, `race`, `timeout`, `never`, `accumulate` | Same names in `sp`. `race` and `timeout` are one-shot tasks: create them inside the task or scope whose cancellation should cancel them. |
 | `debounce`, `throttle`, `sample`, `relieve` | Not in 0.2 |
-| `spawn!` | `sp/task`; `sp/demand!` with `{:on-success :on-error}` holds demand with callbacks |
+| `spawn!` | For eager one-shot work, `(spawn! (spin (work)))` becomes `(sp/with-world w (sp/task (work)))`, a task owned by the world's root scope. A task created inside a task body is a child of its current scope and is cancelled with it unless detached. For callbacks on a handle you already have, `(sp/demand! h {:on-success f :on-error g})` holds demand on it until it settles and returns a function that withdraws the demand; a task stays owned by its owner. |
 | `deferred`, `deliver!`, `mailbox`, `post!` | Same names in `sp`; commands return a status. `sp/take!` is the mailbox's body effect. |
 | `semaphore`, `acquire`, `release`, `holding` | `sp/semaphore`, the body effect `sp/acquire!`, and `sp/release-permit!`; there is no `holding` |
 | `atom`, `create-atom` | `sp/atom` (option `:meta`), an atom over per-world state |
 | `supervisor`, `work-admission`, `submit-work!` and the other work functions | Not in 0.2 |
 | `spindel.blocking` | The body effect `sp/offload`, or `sp/blocking` for a computation |
-| `in-callers-world` | `sp/send-world!` enqueues into another world from a body or callback |
-| `engine.addressing/with-scope`, `with-key`, `spin/keyed` | `sp/with-path`, `sp/with-key` |
+| `engine.addressing/with-scope`, `with-key` | `sp/with-path`, `sp/with-key`. `with-key` only labels the creations in its body; it creates nothing. |
+| `spin.keyed/keyed` | No single call. In a body, create one child per key under `(sp/with-key k …)` and collect the results in key order with `(sp/await (apply sp/parallel children))`. |
 | `register-effect-by-symbol!` | `sp/register-effect!`, `sp/defeffect` |
 
 **Sequences.** 0.1.x had generator sequences (`gen-aseq`, `yield`, `anext`,
@@ -65,8 +66,13 @@ the same elements. Make a pull sequence with `sp/aseq`, a push stream with
 `sp/stream`, `sp/append!` and `sp/close!` (`sp/position` gives a reader its
 start), or a position over a collection with `sp/from-coll`. The sequence
 functions have their Clojure names in `sp` (`map`, `filter`, `take`, `reduce`,
-`into`, `sequence`, `transduce`, `concat`, `merge`, `latest`, …); their
-one-argument forms are transducers, composed with `sp/comp`.
+`into`, `sequence`, `transduce`, `concat`, `merge`, `latest`, …). `map`,
+`filter`, `keep`, `mapcat`, `take`, `drop`, `take-while` and `partition-all`
+called with one argument fewer, and `(sp/dedupe)`, return transducers (Stages)
+that you compose with `sp/comp` and run with `sequence`, `transduce` or
+`into`. The other functions have no such form: `reduce`, `into` and
+`transduce` always take a source, and `(sp/sequence src)` and
+`(sp/latest src)` return positions.
 
 **Pub/sub.** Positions are shared values, so fan-out needs no `mult`: any
 number of readers can read one position. `mult`, `tap`, `untap`,
@@ -74,14 +80,20 @@ number of readers can read one position. `mult`, `tap`, `untap`,
 `tap-all` and the buffers (`fixed-buffer`, `dropping-buffer`,
 `sliding-buffer`) are gone. `(sp/pub src topic-fn)` (option `:multi?`)
 routes a source position, or `nil` for an empty source, into one stream per
-topic and returns an opaque router. `(sp/sub router topic)` returns a reply,
-a deferred that only the router settles: await it in a body to get a
-position at the topic's tail. A subscription is that position plus the task
-reading it, so cancelling the task replaces `unsub`. When the source ends,
-the topic streams end; when the source fails, `topic-fn` throws, or the
-router is cancelled (its owner closes, the world is released), they fail with
-that error, and every pending `sub` is settled with the outcome. A fork
-serves `sub` from its own copy of an inherited router.
+topic and returns an opaque router. `topic-fn` is anything callable
+(`ifn?`), so a keyword such as `:topic` works. `(sp/sub router topic)`
+returns a reply, a deferred that only the router settles: await it in a body
+to get a position at the topic's tail. A subscription is that position plus
+the task reading it, so cancelling the task replaces `unsub`.
+
+When the source ends, the topic streams end; when the source fails,
+`topic-fn` throws, or the router is cancelled (for example its owner
+closes), they fail with that error. A `sub` still pending when the router
+ends in a live world gets a position at the end: awaiting the reply gives
+that position, and awaiting the position gives nil after a clean end or
+throws the router's error. When the world is released, a pending reply is
+not delivered: awaiting it fails with `::sp/released`. A fork serves `sub`
+from its own copy of an inherited router.
 
 **Incremental.** `deltaable-vector`, `deltaable-map` and `deltaable-set` move
 from `sp` to `incremental.deltaable`. `imap`, `ifilter`, `ireduce` and
@@ -118,10 +130,15 @@ the 0.2 API promise.
 - **Lazy invalidation.** Unobserved computations are invalidated lazily and
   recompute when next demanded. A host subscription belongs to the world
   where it was registered.
-- **Forks** see a committed cut and are independent afterwards. A fork with
-  no runs, pins, observations, open scopes or handles is released
-  implicitly (engine spec §8.1); its owner is responsible for its shutdown
-  ([docs/forking.md](docs/forking.md)).
+- **Forks** see a committed cut and are independent afterwards. Release and
+  reachability are separate. `release-world!` on the fork, or the release
+  of its owner, releases it. A fork from `sp/fork!` is held weakly by its
+  owner: while anything can still act in it (your reference to the world
+  `fork!` returned, a timer, an offload) it stays reachable and usable,
+  even with nothing running in it. Once nothing can, it is collected, and
+  its owner stops waiting for it. A fork made by the `fork` effect lives as
+  long as the forking run's scope (engine spec §8.1,
+  [docs/forking.md](docs/forking.md)).
 - **Commands report what they observed**: `true` committed, `false` refused
   with no state change, `nil` submitted and decided later. Never resubmit on
   `nil`. Admission errors throw at the call (api-reference; engine spec
@@ -140,7 +157,11 @@ the 0.2 API promise.
   is announced only after the world's terminal close report is published, and
   an owner's completion only after its owned worlds'. `complete?`,
   `on-complete` and `await-complete` agree, and `observe-close!` then finds
-  the report (engine spec §5.0 H2, §5.1).
+  the report. One exception: releasing a savepoint instance before
+  `activate!` announces its completion at once, before its close report is
+  published and before its owned children acknowledge, so an
+  `observe-close!` on an existing close operation can still be waiting
+  (engine spec §5.0, §5.1).
 - **Callback threads.** `observe!` and `value-async` callbacks run under the
   world's gate and must not block. After-gate callbacks (`on-complete`,
   `on-joined`, `observe-close!`) must not wait for a host thread, but may wait
@@ -194,9 +215,11 @@ concurrency fixes merged in #444–#466.
   `nil`. `(d v)` returns the delivery's status. Every operation on another
   family's handle throws `:lineage`, live or released. `reset!`/`swap!`
   throw a refusal decided during the call, and JVM `swap!` waits for its
-  decision. On CLJS, `swap!`, `fork!` and `host-call!` on a world that is not
-  inline throw `:not-synchronous` and never apply. Over-release is a refused
-  command.
+  decision. On CLJS, a `swap!`, `fork!` or `host-call!` that needs a new item
+  of the world throws `:not-synchronous` and never applies when the world is
+  not inline, or when an inline world's turn misses the queued call (a
+  backlog). Called from the world's own item, where its gate is held, it
+  runs at once, inline or not. Over-release is a refused command.
 - **Opaque values** (#453). `release-world!` returns nil (use
   `diagnostics/census`). A publication answers only `:site`, `:payload`,
   `:address` and `:world`. `Session` has no lookup (use
@@ -209,22 +232,44 @@ concurrency fixes merged in #444–#466.
   contract. Recompile code compiled against earlier snapshots.
 - **Rendering** (#457). `render!` returns an opaque mount instead of
   `{:state :stop! :unmount!}`, and `on-revision` returns a withdrawal.
-  Another family's handle and stream roots are refused.
+  `phase`, `error` and `revision` now take the mount instead of its state,
+  and a mount prints as `#mount[phase]`. Another family's handle and stream
+  roots are refused.
 - **Sequences and deltas.** `partition-all`, `take-latest` (no clamp) and
   `semaphore` take positive integers, and automatic stream ids are refused as
   `:id` (#450). `apply-delta` throws `:delta` for any op it cannot apply
   instead of ignoring it. `compose-deltas` needs two or more deltas.
-  `merge-intervals` and `as-interval-with-old` keep known deltas only across
-  an identical or authoritative junction (#452).
-- **Unbound handles** (#464). In a body, operations on a handle whose
-  creation is still queued throw `:unbound`. Composites check their operands'
-  kinds at the call: `swap-await!` on a semaphore throws instead of returning
-  a failing task. `owned-task?` of another family's task throws `:lineage`.
+  `merge-intervals` keeps known deltas only when both intervals have the
+  same provenance (both tracked from the same source in the same world, or
+  both built by hand) and they meet at the identical value, or, for tracked
+  intervals, at matching source versions. Otherwise the merged deltas are
+  unknown: a hand-built interval meeting a tracked one drops them even at an
+  identical midpoint, and equal but not identical values are not enough
+  (#452).
+- **Unbound handles** (#464). A handle is unbound while the item that
+  creates it is still queued. In a body, most operations on it throw
+  `:unbound`; the blocking reads `value`, `deref` and `await-joined` keep
+  their `:host-call` refusal, and `world-ref`, `in-world`, `resolve-ref`,
+  `release!` and unary `sequence` of a position take it without waiting
+  (`(sp/sequence p)` of a queued position returns it unchanged). Outside a
+  body, a command or callback registration on it is queued behind the
+  creation. A synchronous read or a composite that needs the created value
+  now (the sequence functions, `parallel`, `race`, `timeout`, `swap-await!`,
+  `pub`, `sub`, …) waits for the creation on a free JVM thread, is refused
+  with `:host-call` on a thread holding a world's gate (a host item or a
+  callback), and on a free CLJS caller throws `:not-synchronous` when the
+  world is not inline or its turn misses the creation. For example, with
+  `w` built as `(sp/world {:inline? false})`, the host call
+  `(sp/with-world w (sp/sub (sp/pub nil :t) :a))` throws `:not-synchronous`
+  on CLJS, because the new router is still pending; on the JVM it waits. Composites check their operands' kinds at the call:
+  `swap-await!` on a semaphore throws instead of returning a failing task.
+  `owned-task?` of another family's task throws `:lineage`.
 
 - **Pub/sub** (#466). `pub` returns an opaque `Router` instead of the map
   `{:ctl … :router …}`; pass it to `sub` as before. `pub` accepts only `nil`
-  (an empty source) or a position, and a function as `topic-fn`
-  (`::sp/invalid :pub` otherwise): wrap a collection with `sp/from-coll`. A
+  (an empty source) or a position, and anything callable (`ifn?`, so also a
+  keyword) as `topic-fn` (`::sp/invalid :pub` otherwise): wrap a collection
+  with `sp/from-coll`. A
   `sub` reply is read-only: `deliver!` on it is refused with
   `::sp/invalid :reply`. `sub` in a lexical finally clause is refused
   (`:finalizer`).
@@ -234,11 +279,13 @@ concurrency fixes merged in #444–#466.
 - `(sp/detach! h)` (#445).
 - `savepoint/next-seed!` (#453).
 - Value equality for world refs (#453).
-- The mount's `phase`, `error` and `revision`; a mount prints as
-  `#mount[phase]` (#457).
 - CLJS worlds print as `#world[id]` (#453).
 - `(sp/sequence nil)` is a position already at its end (#450).
-- Refusals carry `:world` and `:processing` (#456).
+- Two diagnostic keys on some refusals (#456): `:world`, the id of the
+  target world (else of the bound `*world*`), and `:processing`, the id of
+  the world whose gate the thread holds, only when that is another world.
+  They appear when a world argument is not a world, and when `host-call!`
+  or `census` is refused with `:host-call` from another world's gate.
 
 #### Changed behaviour
 
@@ -259,47 +306,58 @@ concurrency fixes merged in #444–#466.
   - Implicit creation uses `current-world`, including in callbacks under a
     gate; `atom` creation is an item, not a synchronous call (#456).
   - Commands and registrations from a gate holder on a pending handle are
-    queued behind its creation (#464).
+    queued behind its creation; synchronous reads and composites follow the
+    host-side rule under Breaking, Unbound handles (#464).
 - **Completion and callbacks.**
   - Completion is announced only after the terminal close report (#444), and
-    an owner's only after its owned worlds' (#455).
+    an owner's only after its owned worlds' (#455). Releasing a savepoint
+    instance before `activate!` is the exception: its completion is
+    announced at once, before its close report is published.
   - `await-complete` on a completed world returns at once (#444).
   - Engine work after a gate runs before user callbacks (#444).
   - The callback-threads contract is stated (#455).
 - **Retries and swaps.**
-  - A step failing with its fork's injected `::forked` is retried once per
-    link and world (#450).
+  - In a fork, a sequence read that fails with the `::sp/forked` the fork
+    itself gave an inherited wait is retried, once per element and world. A
+    `::sp/forked` thrown by user code is not retried (#450).
   - `swap-await!` compares versions in its own world and reruns only on
     staleness (#459).
 - **Mounts.** `stop!` and `unmount!` run outside any gate, and a caller
-  outside engine dispatch returns once the request has run (#457).
+  outside engine dispatch returns once the request has run (#457). The
+  exception is a free CLJS caller on a world that cannot run the request at
+  once: it gets `::sp/invalid :not-synchronous`, and the mount is unchanged.
 - **Routers** (#466).
-  - A router's close obligation runs exactly once per world copy, in the step
-    that ends its worker: the source's end, a source error or `topic-fn`
-    throw, cancellation, its scope's close, a fork-local owner retired in a
-    fork, or the world's release. It closes the topic streams with the
-    outcome and gives each pending `sub` reply the outcome; at the world's
-    release the pending replies are not given aliases (they read
-    `::sp/released`).
-  - `pub` in a computation body makes a fresh router on every run, and the
-    run's invalidation cancels the old router's worker.
+  - When a router ends, its topic streams and pending `sub` replies are
+    settled exactly once in each world that has a copy of it. A router ends
+    when its source ends or fails, `topic-fn` throws, it is cancelled, the
+    scope that owns it closes, its fork-local owner is retired in a fork, or
+    the world is released. The topic streams end, or fail with the error.
+    In a live world each pending reply gets a position at the end, so
+    awaiting that position gives nil or throws the error. At the world's
+    release a pending reply is not delivered and reads `::sp/released`.
+  - `pub` in a computation body makes a fresh router on every run. When the
+    computation is invalidated, the old router is cancelled, and its readers
+    see a cancelled end.
   - A fork copies its routers: a `sub` on an inherited router is served by
     the fork's own copy, and a live fork keeps serving after its parent is
     released.
-  - In a savepoint instance that has not been activated, a router's
-    obligation waits: activation runs it (`:cancelled`) before the savepoint
-    fires, and a discard runs none and reclaims the instance's routers.
-  - On a sealed or released world, `pub` and `sub` are refused at the call
-    (`::sp/sealed`, `::sp/released`). One already queued when a seal lands
-    makes a router that has failed with `::sp/sealed` (`pub`) or a reply
-    settled with `::sp/sealed` (`sub`); one queued behind a release is
-    refused.
+  - In a savepoint instance that has not been activated, a router that ends
+    is settled only at activation (as cancelled), before the savepoint
+    fires. Releasing the instance before activation settles nothing: its
+    pending replies read `::sp/released`, and its routers are freed.
+  - A host `pub` or `sub` on a sealed or released world is refused at the
+    call (`::sp/sealed`, `::sp/released`). One already queued when a seal
+    lands makes a router that has failed with `::sp/sealed` (`pub`) or a
+    reply settled with `::sp/sealed` (`sub`); one queued behind a release is
+    refused. A body running in a sealed world can still create routers and
+    subscribe.
   - A `sub` made by a topic's key method (`hash`/`equals`) on the router
     serving it is admitted; the serve fails with
     `::sp/invalid :reentrant-sub`, which fails the router and settles that
     `sub` with the same error.
-  - `pub` under a bound `*world*` other than the processed world now creates
-    in the bound world instead of being refused (B7).
+  - Outside a body, `pub` under a bound `*world*` other than the world whose
+    gate the thread holds (in a host item or callback) now creates in the
+    bound world instead of being refused with `:host-call`.
 
 #### Fixed
 
@@ -310,7 +368,9 @@ concurrency fixes merged in #444–#466.
 - A parking callback after a gate could deadlock a two-world reply, an
   owner's acknowledgement or a finalizer's close join (#444).
 - `complete?`, `on-complete` and `await-complete` could report completion
-  before the close report was published (#444).
+  before the close report was published (#444). The release of a savepoint
+  instance before `activate!` still announces completion first, by design
+  (see Completion and callbacks).
 - `sequence` of a pending alias racing completion threw the wrong error
   (#444).
 - CLJS host calls in unoptimized builds could return nil instead of their
@@ -354,11 +414,18 @@ concurrency fixes merged in #444–#466.
 
 #### Internal and CI
 
-- Multi-family oracle and multi-world stress tests (#444).
-- A controlled-scheduling explorer for the host boundary (#454).
-- Verify-mode handle evidence (#451) and the `[:cas-stale …]` diagnostic
-  (#459).
-- CI splits the formal job and uses a proof cache (#460).
+- Generated programs over two root worlds with colliding ids are checked
+  against the formal model of the engine, and stress tests run many worlds
+  concurrently (#444).
+- A test harness explores thread schedules at the JVM host boundary: it
+  looks for deadlocks and checks that each callback runs once, on the
+  expected thread (#454).
+- In a test mode, the engine records handle bindings and releases, and the
+  tests check every `:unbound` and `:lineage` refusal against that record
+  (#451). A compare-and-set that finds a stale value is recorded too (#459).
+- CI splits the formal job and caches proofs (#460).
 - Test fixes for idle-cache retention (#461) and gate holds (#463).
-- Router items in the formal model, the oracle and its recorded samples; a
-  recorded log states its projection format (#466).
+- The formal model and the model checks cover routers: when their topic
+  streams end and their pending replies are settled. Recorded engine logs
+  now name their format version, and the checker refuses a log without one
+  (#466).

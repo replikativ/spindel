@@ -807,7 +807,7 @@ They are never dependencies. All operations are atomic commits (D0).
 §5.0). `src` is `nil` (an empty source, which ends at once) or a position:
 a handle operand checked, waited for and kind-checked after binding
 (§5.0), anything else `::invalid :pub` at the call, as a `topic-fn` that
-is not a function. In a body it runs inline in the slice's item; on the
+is not callable (`ifn?`: a keyword is accepted). In a body it runs inline in the slice's item; on the
 host it is one item of the effective world `H` (its home), its seal
 checked at the call (`::sealed`). Its value is an opaque `Router`: the
 family, `H`'s clearable anchor, `H`'s ID and a cell `[state id carrier
@@ -1406,8 +1406,10 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     are derivations with a fixed order of their own: the family
     (`:lineage`); for `in-world`, the handle object not let go
     (`::released`); the lineage (`:lineage`: a bound row must be one the
-    destination inherited, and a pending creation resolves only in its
-    creating world); the destination's liveness (`::released`); then the
+    destination created or inherited, and a pending creation resolves only
+    in its creating world); the destination's liveness (`::released`, except
+    in a run's own slice of the destination: a finalizer in its own released
+    world still derives while the world's metadata is open, Z#40); then the
     creation not refused (`::released`). So `in-world` of a refused
     handle, or `resolve-ref` of its ref, from a world other than the
     creating one is `:lineage`, and in the released creating world it is
