@@ -973,7 +973,11 @@
    spindel's executor would run it, so its effect (or its throw) is there
    when this returns. JS actions run their work in the callback already."
   [action]
-  #?(:clj (with-redefs [hs/off-collector! (fn [f] (f))] (action))
+  #?(:clj (let [caller (Thread/currentThread) hop hs/off-collector!]
+            ;; only this thread runs it inline: a real collection action
+            ;; meanwhile keeps the hop
+            (with-redefs [hs/off-collector! (fn [f] (if (identical? caller (Thread/currentThread)) (f) (hop f)))]
+              (action)))
      :cljs (action)))
 
 (defn rows-left

@@ -313,9 +313,9 @@
 ;; owner's token (accepted), then :done (completed) or :collected.
 ;; Whichever of acceptance and completion comes second acknowledges.
 (defn ^:no-doc aref
-  "An atomic reference, initially nil."
-  []
-  #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
+  "An atomic reference, initially nil or `x`."
+  ([] #?(:clj (java.util.concurrent.atomic.AtomicReference.) :cljs (array nil)))
+  ([x] #?(:clj (java.util.concurrent.atomic.AtomicReference. x) :cljs (array x))))
 (defn ^:no-doc aref-get [r]
   #?(:clj (.get ^java.util.concurrent.atomic.AtomicReference r) :cljs (aget r 0)))
 (defn ^:no-doc aref-cas!

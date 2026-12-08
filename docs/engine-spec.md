@@ -1457,21 +1457,6 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       waiting for the item. The item may commit before the call returns (an
       asynchronous drainer, or an inline caller of the same world, processes
       it) or after.
-  - **Collection actions never drain a world.** A host collection callback
-    (a JVM Cleaner action, a JS FinalizationRegistry callback) runs no turn
-    and holds no gate: it requests an ingress action, and the item keeps its
-    own admission rules (T19 is a host item, refused after release; S7's
-    item is reserved and dropped silently once T21 was published; an owner's
-    acknowledgement of a collected child is internal, admitted after
-    release). JVM: the callback only submits its work to the engine's own
-    executor (never an application's), before any generation claim,
-    acknowledgement or admission, so the collector takes no monitor, retries
-    no CAS and calls no application executor; that worker enqueues by the
-    ordinary reservation and queue protocol. JS: the callback enqueues and
-    hands the world off as a macrotask. Work a callback does on user values
-    (the savepoint layer's fork-count eviction, keyed by a user's address)
-    also runs off the collector. Pure metadata (internal maps, jobs of the
-    metadata executor) stays on it.
     - **What an opted-in caller observes:**
       - a bare `gated`/`host!` item returns no value and throws nothing to
         its caller; its throw is reported by the processing thread;
@@ -1521,6 +1506,28 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       caller's items in their budget. No transition changes: an opted-in
       operation can only choose another legal commit order (the drainer's
       instead of the caller's).
+  - **Collection actions never drain a world.** A host collection callback
+    (a JVM Cleaner action, a JS FinalizationRegistry callback) never runs a
+    world turn, user code or an application executor. It may perform
+    bounded internal metadata mutation (the exception below); any other work
+    it requests as an ingress action, and the item keeps its own admission
+    rules: T19 is a host item, refused after release; S7's item is reserved
+    and submits and journals nothing once T21 was published; an owner's
+    acknowledgement of a collected child is internal, admitted after
+    release. JVM: the callback only submits that work to the engine's own
+    executor (never an application's), before any generation claim,
+    acknowledgement or admission; that worker enqueues by the ordinary
+    reservation and queue protocol. JS: the callback enqueues and hands the
+    world off as a macrotask. Work on user values (the savepoint layer's
+    fork-count eviction, keyed by a user's address, whose equality a
+    dissociation may call) also runs off the collector.
+    - **Metadata exception.** These stay on the collector: the world
+      collection action's lifetime cleanup, which may wait for the family
+      ownership monitor that a close holds briefly; the savepoint layer's
+      seed-count eviction (keyed by world id) and the DOM hoisted-constant
+      cache eviction, `swap!`s on internal maps; and submissions to the
+      metadata executor (source T19, token pruning, atom sweeps). None of
+      them runs a turn, user code or an application executor.
   - **Two-world items (2026-12-03).** `merge!` and `transfer!` decide under
     the gates of two worlds of one family. Gates are totally ordered by
     (family creation sequence, world id). The item is issued on the world
@@ -1662,10 +1669,16 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       `execute`, and an executor that runs a submission on another thread
       and waits for it, are not detected. An executor must eventually run
       what it accepted: a manual (test) executor keeps pumping, or the
-      world's queued work, collection items included, waits. A world that
-      completes with an empty queue takes back a drainer that has not
-      started (its claim, and the runnable's reference to the world), so an
-      executor that no longer runs it does not keep the completed world.
+      world's queued work, collection items included, waits. A completed
+      world with nothing due (no queued work, no deferred finish whose
+      reservations all left) takes back a drainer that has not started (its
+      claim, and with it the runnable's only reference to the world), so an
+      executor that no longer runs it does not keep the completed world. Both
+      orders of a racing producer are covered: a producer that installs its
+      drainer after the completion reads it there and takes the drainer back
+      before submitting it; a retraction that races a reservation leaving
+      reads the due finish after taking the drainer back and hands it off
+      again, so lineage finish (SF2) is never stranded.
     - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
@@ -2869,7 +2882,10 @@ cases.
     hold their handle weakly in every world and track it through a source
     token in the lifetime metadata (`impl.lifetime`); their T19 is a
     metadata job. A pending publication's collection requests S7 the same
-    way.
+    way. The callbacks that stay on the collector under H2's metadata
+    exception: the world collection action's lifetime cleanup (it may wait
+    for the family ownership monitor), the savepoint seed-count eviction,
+    and the DOM hoisted-constant cache eviction (`placed-constants`).
 13. **Logging and direct compilation:** trace and debug logging is elided at
     compile time; bodies that cannot park are compiled direct.
 14. **Task captures:** a task runs its body once, so its row drops the body

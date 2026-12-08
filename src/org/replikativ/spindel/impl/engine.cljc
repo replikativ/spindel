@@ -6322,22 +6322,57 @@
            (or (g w rw/W-INHERITED-WAITS) (pos? (acount (g w rw/W-READY))) (pos? (acount (g w rw/W-RESUME)))
                (pos? (acount (g w rw/W-START))) (pos? (acount (g w rw/W-CLEANUP)))))))
 
+(defn- drain-due?
+  "Work for a drainer: queued work, or a deferred T21 finish whose
+   reservations all left."
+  [w]
+  (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING))))
+
+(defn- take-drainer!
+  "Claims drainer `d`, an atomic reference holding world `w` until it is
+   claimed, once: by its start or by a retraction. Either clears the
+   reference, so a runnable an executor never runs no longer reaches `w`."
+  [d w]
+  (hs/aref-cas! d w nil))
+
 (declare handoff!)
 
 (defn- retract-drainer!
-  "H2: takes back the drainer scheduled for `w` while it has not started
-   (its claim is still open) and empties its box, so the queued runnable no
-   longer reaches the world; the slot is free for a new drainer. Work
-   enqueued meanwhile, whose own handoff found the slot taken, is handed off
-   again: this write of the slot and that enqueue are both sequentially
-   consistent, so one of the two sides sees the other."
+  "H2: a completed world with nothing due takes back a drainer scheduled for
+   it that has not started, so an executor that no longer runs it (manual,
+   stopped) does not keep the world, and frees the slot. With the slot empty
+   it is written all the same (nil to nil): a producer that installs a
+   drainer after this reads the completion after its own write of the slot
+   (`handoff!`). After a retraction, whatever became due meanwhile (queued
+   work, a deferred finish whose last reservation left) is handed off again."
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
-    (when-let [^objects rec (hs/aref-get sched)]
-      (when (hs/flag-cas! (aget rec 0) true false)
-        (aset ^objects (aget rec 1) 0 nil)
-        (hs/aref-cas! sched rec nil)
-        (when (work-pending? w) (handoff! w))))))
+    (when-not (hs/aref-cas! sched nil nil)
+      (when-let [d (hs/aref-get sched)]
+        (when (take-drainer! d w)
+          (hs/aref-cas! sched d nil)
+          (when (drain-due? w) (handoff! w)))))))
+
+(defn- drainer
+  "The drain of drainer `d` in slot `sched`, built in its own function: it
+   reaches the world only through `d` (a JS closure shares its enclosing
+   function's context)."
+  [sched d]
+  (fn [] (when-let [w (hs/aref-get d)]
+           (when (take-drainer! d w)
+             (hs/aref-cas! sched d nil)
+             (process! w)))))
+
+#?(:clj
+   (defn- off-submitter
+     "`drain`, unless started on the submitting thread inside `execute`:
+      `on` is that thread until `execute` returns, then nil, or ::inline once
+      the drainer started on its stack."
+     [^java.util.concurrent.atomic.AtomicReference on drain]
+     (fn []
+       (let [t (Thread/currentThread)]
+         (when-not (and (identical? t (.get on)) (.compareAndSet on t :org.replikativ.spindel.core/inline))
+           (drain))))))
 
 (defn- handoff!
   "H2: after releasing the gate, queued work is never stranded: schedule the
@@ -6345,7 +6380,11 @@
    claim belongs to this submission until its runnable starts, once: an
    executor that refuses the runnable (or runs it and then throws) makes it
    run on a fresh thread (hs/execute-surely!), and a second start finds the
-   claim taken, so it never clears a later submission's claim.
+   claim taken, so it never clears a later submission's claim. A completed
+   world with nothing due takes back a drainer that has not started
+   (`retract-drainer!`), also one installed by a producer that saw work the
+   world's completing turn then drained: that producer reads the completion
+   after installing and takes its own drainer back before submitting it.
 
    The world's executor runs every submission asynchronously, never on the
    submitting thread's stack (H2). JVM: a drainer started on the submitting
@@ -6354,38 +6393,24 @@
    and this submission throws `:org.replikativ.spindel.core/invalid :executor`."
   [w]
   (let [sched (g w rw/W-SCHEDULED)]
-    ;; T21: a deferred finish whose reservations all left is work too
-    (if (or (work-pending? w) (hs/submit-retry-due? (g w rw/W-SUBMITTING)))
+    (if (drain-due? w)
       (when (nil? (hs/aref-get sched))
-        (let [claim (hs/flag true)
-            ;; the drainer reaches the world through `box`, which a
-            ;; retraction empties (`retract-drainer!`)
-              box (object-array [w])
-              rec (object-array [claim box])]
-          (when (hs/aref-cas! sched nil rec)
-            (let [;; JVM: the submitting thread while it is inside `execute`, then
-                ;; nil, or :org.replikativ.spindel.core/inline once the drainer started on its stack
-                  #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
-                  drain (fn [] (when (hs/flag-cas! claim true false)
-                                 (hs/aref-cas! sched rec nil)
-                                 (process! (aget box 0))))
-                  run #?(:clj (fn []
-                                (let [t (Thread/currentThread)]
-                                  (when-not (and (identical? t (.get on)) (.compareAndSet on t :org.replikativ.spindel.core/inline))
-                                    (drain))))
-                         :cljs drain)]
-              (try
-                (hs/execute-surely! (g w rw/W-EXEC) run)
-                (catch #?(:clj Throwable :cljs :default) t
-                ;; no thread could be started: give back a claim still ours
-                  (when (hs/flag-cas! claim true false) (hs/aref-cas! sched rec nil))
-                  (throw t)))
-              #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
-                        (hs/fresh-thread! drain)
-                        (throw (invalid-ex :executor "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)"))))))))
-      ;; nothing to drain: a completed world takes back a drainer still
-      ;; queued on its executor, so an executor that no longer runs it
-      ;; (manual, stopped) does not keep the world
+        (let [d (hs/aref w)]
+          (when (hs/aref-cas! sched nil d)
+            (if (and (g w rw/W-COMPLETE) (not (drain-due? w)))
+              (retract-drainer! w)
+              (let [drain (drainer sched d)
+                    #?@(:clj [on (java.util.concurrent.atomic.AtomicReference. (Thread/currentThread))])
+                    run #?(:clj (off-submitter on drain) :cljs drain)]
+                (try
+                  (hs/execute-surely! (g w rw/W-EXEC) run)
+                  (catch #?(:clj Throwable :cljs :default) t
+                    ;; no thread could be started: give back a claim still ours
+                    (when (take-drainer! d w) (hs/aref-cas! sched d nil))
+                    (throw t)))
+                #?(:clj (when-not (.compareAndSet on (Thread/currentThread) nil)
+                          (hs/fresh-thread! drain)
+                          (throw (invalid-ex :executor "the world's executor ran a drainer on the submitting thread: a world executor must run its submissions asynchronously (H2)")))))))))
       (when (g w rw/W-COMPLETE) (retract-drainer! w)))))
 
 (defn- shut-ex

@@ -537,7 +537,7 @@
 
 (def ^:private yielding-hs
   "Host primitives with a yield point before them."
-  ['try-lock! 'flag-cas! 'flag-set! 'flag? 'kids-add! 'kids-count
+  ['try-lock! 'flag-cas! 'flag-set! 'flag? 'aref-get 'aref-cas! 'kids-add! 'kids-count
    'submit-leave! 'submit-retry-due? 'submit-consume!
    'submit-release! 'submit-close! 'submit-reopen!
    'kid-accept! 'kid-move! 'kid-token 'kid-finish! 'unschedule!
