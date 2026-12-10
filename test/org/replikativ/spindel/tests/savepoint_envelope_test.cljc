@@ -13,7 +13,9 @@
             [org.replikativ.spindel.core :as core :refer [task spin track await]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.savepoint :as savepoint]
-            #?(:clj [org.replikativ.spindel.testing.verify :as verify])))
+            #?(:clj [org.replikativ.spindel.compiler :as compiler])
+            #?(:clj [org.replikativ.spindel.testing.verify :as verify]))
+  #?(:cljs (:require-macros [org.replikativ.spindel.tests.savepoint-envelope-test :refer [prepared-via-macro]])))
 
 (def ^:private lookalike
   "A payload shaped like the envelope the address used to travel in."
@@ -25,6 +27,22 @@
   (savepoint/publish-op site payload (savepoint/address id ctx)))
 
 (core/defeffect returns [[op] _] op)
+
+(core/defeffect prepared-site [[mode x y] ctx]
+  (if (= mode :error)
+    [:error (ex-info "prepared error" (:prepared ctx))]
+    [:value [x y (select-keys ctx [:effect :site :path :prepared])]]))
+
+#?(:clj
+   (compiler/register-effect-preparer!
+    `prepared-site
+    (fn [{:keys [effect site form]}]
+      (when (#{:compile :error} (second form))
+        {:effect effect :site site :literal 'unbound-in-the-caller}))))
+
+#?(:clj
+   (defmacro prepared-via-macro [x y]
+     (with-meta `(prepared-site :compile ~x ~y) (meta &form))))
 
 (defn- settle-all
   "Calls `(k results)` with the settled values of `hs`, in order
@@ -86,6 +104,35 @@
                    (fn [vs]
                      (is (= [42 42 lookalike lookalike 42 lookalike] vs))
                      (done)))))))
+
+(deftest preparation-follows-resolved-effect-sites
+  (in-world
+   (fn [w done]
+     (core/with-world w
+       (let [calls (atom [])
+             t (task
+                (core/with-path [:probe]
+                  [(prepared-via-macro (do (swap! calls conj :left) 1)
+                                       (do (swap! calls conj :right) 2))
+                   (let [prepared-site vector] (prepared-site :compile 3 4))
+                   (prepared-site :ordinary 5 6)
+                   (try (prepared-site :error 7 8)
+                        (catch #?(:clj Exception :cljs :default) e (ex-data e)))]))
+             s (spin (prepared-site :compile :spin nil))]
+         (settle-all
+          [t s]
+          (fn [[[[left right compiled] shadow [x y ordinary] error] [spin-value _ spin-ctx]]]
+            (is (= [1 2 [:compile 3 4] 5 6 :spin] [left right shadow x y spin-value]))
+            (is (= [:left :right] @calls))
+            (is (= [:probe] (:path compiled) (:path ordinary)))
+            (is (nil? (:prepared ordinary)))
+            (doseq [ctx [compiled spin-ctx]]
+              (is (= (select-keys ctx [:effect :site])
+                     (select-keys (:prepared ctx) [:effect :site])))
+              (is (= 'unbound-in-the-caller (get-in ctx [:prepared :literal]))))
+            (is (= (:effect compiled) (:effect error)))
+            (is (= 'unbound-in-the-caller (:literal error)))
+            (done))))))))
 
 (deftest a-raw-handler-sees-the-address-beside-the-payload
   (in-world

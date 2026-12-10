@@ -21,6 +21,7 @@
             [org.replikativ.spindel.impl.host :as hs]
             [replikativ.logging :as log]
             [org.replikativ.spindel.impl.lifetime :as lt]
+            #?(:clj [org.replikativ.spindel.compiler :as compiler])
             [is.simm.partial-cps.runtime :as pr]
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
             #?(:clj [org.replikativ.spindel.impl.cps :as ms]))
@@ -12359,7 +12360,8 @@
    and `:path` (§8.2 addresses), and `:run`: an opaque equality token,
    non-nil, equal throughout one run and distinct across successive runs
    of the same frame in a world (its representation is unspecified).
-   `:effect-index` is diagnostic. `op` is one of [:value v], [:error e],
+   `:effect-index` is diagnostic. A compiler preparation, when present, is
+   passed as `:prepared`. `op` is one of [:value v], [:error e],
    [:external f] (R2), [:await h], [:savepoint site payload] or
    [:savepoint site payload {:address a}] (S1, multi-shot; the
    three-element op publishes with address nil). Any other op settles
@@ -12391,31 +12393,34 @@
         nil))))
 
 (defn ^:no-doc custom-effect!
-  [sym args site k ek]
-  (if-let [refusal (finalizer-refusal)]
-    (ek refusal)
-    (if-let [r (valid-run)]
-      (let [h (or (get @effect-handlers sym)
-                  (throw (invalid-ex :effect "unregistered effect" {:op sym})))
-            ;; [thrown] or nil: CLJS may throw nil or false
-            refusal (when-let [check (get @effect-checks sym)]
-                      (try (check args) nil (catch #?(:clj Throwable :cljs :default) t [t])))]
-        (if refusal
-          (ek (nth refusal 0))
-          ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
-          (let [key (effect-key! r site)
-                op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
-                                 :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
-                        (catch #?(:clj Throwable :cljs :default) t [:error t]))]
-            (if-let [[tag x y address] (effect-op op)]
-              (case tag
-                :value (k x)
-                :error (ek x)
-                :external (external-effect! x k ek)
-                :savepoint (savepoint-effect! x y address k ek)
-                :await (await-effect! x k ek))
-              (ek (invalid-ex :effect "an effect handler returned no op" {:op sym :value op}))))))
-      (unwind! ek))))
+  ([sym args site k ek]
+   (custom-effect! sym args site k ek nil))
+  ([sym args site k ek prepared]
+   (if-let [refusal (finalizer-refusal)]
+     (ek refusal)
+     (if-let [r (valid-run)]
+       (let [h (or (get @effect-handlers sym)
+                   (throw (invalid-ex :effect "unregistered effect" {:op sym})))
+             ;; [thrown] or nil: CLJS may throw nil or false
+             refusal (when-let [check (get @effect-checks sym)]
+                       (try (check args) nil (catch #?(:clj Throwable :cljs :default) t [t])))]
+         (if refusal
+           (ek (nth refusal 0))
+           ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
+           (let [key (effect-key! r site)
+                 op (try (h args (cond-> {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
+                                          :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)}
+                                   (some? prepared) (assoc :prepared prepared)))
+                         (catch #?(:clj Throwable :cljs :default) t [:error t]))]
+             (if-let [[tag x y address] (effect-op op)]
+               (case tag
+                 :value (k x)
+                 :error (ek x)
+                 :external (external-effect! x k ek)
+                 :savepoint (savepoint-effect! x y address k ek)
+                 :await (await-effect! x k ek))
+               (ek (invalid-ex :effect "an effect handler returned no op" {:op sym :value op}))))))
+       (unwind! ek)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Body macros (partial-cps)
@@ -12471,10 +12476,14 @@
        (fn [args] (let [[f] (arity! ctx 'external args)] `(external-effect! ~f ~r ~e))))
      (declare site-of)
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
-       (let [form (:form ctx)
-             sym (ms/canonical (ioc/var-name (:env ctx) (first form)))
-             site (site-of form)]
-         (fn [args] `(custom-effect! '~sym [~@args] ~site ~r ~e))))
+       (let [{:keys [env form]} ctx
+             sym (ms/canonical (ioc/var-name env (first form)))
+             site (site-of form)
+             prepared (compiler/prepare-effect {:effect sym :site site :form form :env env})]
+         (fn [args]
+           (if (some? prepared)
+             `(custom-effect! '~sym [~@args] ~site ~r ~e '~prepared)
+             `(custom-effect! '~sym [~@args] ~site ~r ~e)))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [ctx r e]
        (fn [args] (let [[ms] (arity! ctx 'sleep args)] `(sleep-effect! ~ms ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [ctx r e]
