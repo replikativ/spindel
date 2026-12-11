@@ -3,6 +3,12 @@
 
 (defonce ^:private effect-preparers (atom {}))
 
+(defn site-id
+  "The source site shared by all lowerings of one occurrence."
+  [ns-name form]
+  (let [{:keys [line column] salt ::site-salt} (meta form)]
+    (bit-and 0x3fffffff (hash (cond-> [(str ns-name) line column] salt (conj salt))))))
+
 (defn register-effect-preparer!
   "Register a compile-time function for a qualified effect symbol. It receives
   the resolved :effect, :site, source :form and lexical :env for one occurrence.

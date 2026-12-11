@@ -2901,6 +2901,17 @@
     (when-not r (throw (invalid-ex :outside-body "effect outside a body")))
     (when (and (g r rw/R-SLICE) (not (== rw/ACT-DONE (gl r rw/R-ACT)))) r)))
 
+(defn ^:no-doc isolated-task-turn?
+  "A running task with no other live runs or pending lexical finalizers in
+  its world. For a compiler which can replace an unobservable child call."
+  []
+  (when-let [r (processing-run*)]
+    (let [w (processing-world*)]
+      (and (g r rw/R-SLICE)
+           (== 1 (gl w rw/W-RUNS))
+           (zero? (fins r))
+           (not (comp? (rv w (g r rw/R-OF))))))))
+
 (defn- unwind!
   "An effect of a cancelled run: with open finally regions the body unwinds
    through `ek` (the cleanup continues in this slice, B8); otherwise the
@@ -12375,9 +12386,15 @@
   do not see the effect."
   ([sym handler] (register-effect! sym handler nil))
   ([sym handler offer]
-   (swap! effect-handlers assoc sym (if offer (vary-meta handler assoc ::offer offer) handler))
+   (swap! effect-handlers assoc sym (if offer (vary-meta handler assoc ::offer offer ::registered-handler handler) handler))
    #?(:clj (swap! ms/extra-breakpoints assoc sym `bp-custom))
    sym))
+
+(defn ^:no-doc registered-effect-handler
+  "The handler declared for a resolved effect, before compiler adapters."
+  [sym]
+  (let [handler (get @effect-handlers sym)]
+    (or (::registered-handler (meta handler)) handler)))
 
 (defn- effect-op
   "R3: `op`, a registered effect handler's result, as `[tag x y address]`
@@ -12559,7 +12576,7 @@
               ~@(map-indexed (fn [i x] `(aset ~a ~i ~x)) frees)
               ~a))))
      (defn- site-of [form]
-       (bit-and 0x3fffffff (hash [(str *ns*) (:line (meta form)) (:column (meta form))])))
+       (compiler/site-id *ns* form))
      (defmacro ^:no-doc spin
        "A cached reactive computation (T3). Inside a body it is created in the
         running computation's basis and adopted by later runs."
