@@ -9,7 +9,9 @@
   Return literal data for the handler's :prepared context entry, or nil to
   use the ordinary context. Load this alongside the effect registration before
   compiling bodies. Spindel still evaluates the arguments in source order and
-  handles the resulting operation through the regular dispatcher."
+  handles the resulting operation through the regular dispatcher.
+  Include `::statement-offer true` to try the registered synchronous offer
+  where the surrounding body discards this effect's result."
   [sym prepare]
   (swap! effect-preparers assoc sym prepare)
   sym)
