@@ -30,7 +30,7 @@ Because nothing hides in mutable state, a fork is just "take this value and cont
 Everything is under one namespace, `org.replikativ.spindel.core`. The examples refer its core vocabulary directly and alias the namespace as `sp` for the sequence functions that share names with `clojure.core`.
 
 - A **task** starts at once and runs once. Inside its body, `await` waits for another result without blocking a thread.
-- A **signal** holds an input; change it with `write!`. A **spin** describes how to compute a value from signals: `track` reads a signal and records the dependency. On the JVM, read a result with `value`. On either host, receive it with `value-async`, or follow it with `observe!`.
+- A **signal** holds an input. Change it with Clojure's `reset!` or `swap!`. A **spin** computes a value from signals. `track` reads a signal and records the dependency. On the JVM, read a result with `value`. On either host, receive it with `value-async` or follow it with `observe!`.
 - A **position** is a point in a stream. `(await p)` gives `[value next-position]`, or `nil` at the end. Reading consumes nothing.
 - A **world** holds all of this. A program with one world sets it once with `set-default-world!`. `fork!` branches a world, `in-world` selects a branch's copy of a handle, and `release-world!` or `merge!` ends the branch. With several worlds, `with-world` selects one for the code inside it.
 
@@ -44,7 +44,7 @@ Start a REPL with `clojure -M` in a checkout and evaluate the examples in order.
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork! in-world
                      task await sleep race timeout value
-                     signal write! spin track observe!
+                     signal spin track observe!
                      stream position append! close!]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -76,8 +76,8 @@ A spin is a cached computation, Spindel's core abstraction and the reason for it
 
 (def seen (atom []))
 (def stop (observe! doubled (fn [v _] (swap! seen conj v))))
-(write! counter 4)
-(write! counter 5)
+(reset! counter 4)
+(reset! counter 5)
 @seen
 ;; => [6 8 10]
 ```
@@ -86,7 +86,7 @@ A spin nobody observes is lazy: a write only marks it stale, and it computes aga
 
 ```clojure
 (stop)
-(write! counter 6)
+(reset! counter 6)
 (value doubled)
 ;; => 12
 ```
@@ -129,13 +129,13 @@ A stream is the producer: `append!` and `close!` change it. What it produces are
 
 Two handles of the same position in the same world are `=` and hash alike. A fork sees each stream as it was at the fork; from there each world's stream grows on its own, so a position that was still the tail at the fork can receive different elements in parent and child. Positions belong to their world: after `release-world!` they can no longer be read.
 
-The full toolbox, all in `org.replikativ.spindel.core`:
+These operations are available in `org.replikativ.spindel.core`.
 
 | Area | Operations |
 |---|---|
 | Tasks | `task`, `await`, `await-all`, `await-any`, `sleep`, `with-scope`, `deferred`/`deliver!`, `mailbox`/`post!`/`take!`, `semaphore`/`acquire!` |
 | Concurrency ([guide](docs/combinators.md)) | `parallel`, `race`, `timeout`, `timer`, `attempt`/`absolve`, `blocking` |
-| State and derivation | `signal`, `write!`, `spin`, `track`, `accumulate`, `atom`, `observe!`, `value`, `value-async` |
+| State and derivation | `signal`, `spin`, `track`, `accumulate`, `atom`, `observe!`, `value`, `value-async` |
 | Sequences | `aseq`, `stream`/`append!`/`close!`/`position`, `from-coll`, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe`, `reductions`, `concat`, `merge`, `latest`, `take-latest`, `reduce`, `into`, `sequence`, `transduce`, `comp`, `cat` |
 | Pub/sub ([guide](docs/pubsub.md)) | `pub`, `sub` |
 | Incremental ([guide](docs/incremental.md), `spindel.incremental`) | `imap`, `ifilter`, `ireduce`, `islice`, deltaable vector, map and set |
@@ -150,7 +150,7 @@ The input is a counter, and the derived value is twice the counter. Predict the 
       doubled (spin (* 2 (iv/get-new (track counter))))
       child   (fork! w)]
   (try
-    (write! counter 4)
+    (reset! counter 4)
     [(value doubled) (value (in-world child doubled))]
     (finally (release-world! child))))
 ;; => [8 6]

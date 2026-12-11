@@ -15,7 +15,7 @@ the examples in order.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork! in-world
-                     signal write! spin track value observe!]]
+                     signal spin track value observe!]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
 (def parent (world))
@@ -59,7 +59,7 @@ callback receives each new result.
                           (let [rs (swap! results conj (if error? [:error v] v))]
                             (when (= 2 (count rs)) (deliver both rs)))))]
   (try
-    (write! counter 4)
+    (reset! counter 4)
     (deref both 5000 :timeout)
     (finally (stop!))))
 ;; => [6 8]
@@ -70,8 +70,9 @@ result; because the observation keeps the spin in demand, it recomputes and
 the callback receives `8`. When writes come faster than delivery, an
 observer gets the newest result rather than every intermediate one.
 
-Signals also work with the atom operations: `(reset! counter 4)` is
-`write!`, and `(swap! counter inc)` reads and writes in one step.
+Use `reset!` on a signal to set its value, or `swap!` to update it from its
+current value. `reset!` returns the supplied value, even when the write is
+queued. Use `sp/write!` when you need the [command status](api-reference.md#computation-and-synchronization).
 
 `stop!` ends the observation. The `doubled` handle stays valid, and the next
 `value` asks again.
@@ -86,9 +87,9 @@ the child's copy of a handle:
   (try
     (let [child-counter (in-world child counter)
           child-doubled (in-world child doubled)]
-      (write! counter 5)
+      (reset! counter 5)
       (let [at-fork (value child-doubled)]
-        (write! child-counter 7)
+        (reset! child-counter 7)
         [(value doubled) at-fork (value child-doubled)]))
     (finally (release-world! child))))
 ;; => [10 8 14]

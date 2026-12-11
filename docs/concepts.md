@@ -4,7 +4,7 @@ The [getting-started tutorial](getting-started.md) builds one signal, `counter`,
 
 ## Worlds contain reactive state
 
-A world holds the current contents of signals, cached spin results and running tasks. The tutorial makes `parent` the default world, so its top-level creations land there. With several worlds, `with-world` selects one for the code inside it. Either way, the resulting handles identify both the objects and their world, so a later `(write! counter 4)` updates the counter in `parent` wherever it is called.
+A world holds the current contents of signals, cached spin results and running tasks. The tutorial makes `parent` the default world, so its top-level creations land there. With several worlds, `with-world` selects one for the code inside it. Either way, the resulting handles identify both the objects and their world, so a later `(reset! counter 4)` updates the counter in `parent` wherever it is called.
 
 A world serializes its commits. A running body executes in slices between suspensions, and host work can enter the world between slices. Different worlds can progress independently. The [engine overview](engine.md) describes scheduling and commits.
 
@@ -38,7 +38,7 @@ So a spin body must give the same final state however often it runs:
 
 - **Reading and computing** is always safe.
 - **Creating** spins, tasks, signals or streams is safe. The engine identifies each creation by its place in the body and adopts it when a later run creates it again. It releases the ones a later run no longer creates, and cancels their tasks.
-- **Overwriting** a value, with `write!` on a signal or `assoc-in-world!`, gives the same final state. Observers of that signal may see intermediate values. A spin that writes a signal it tracks runs again until the value stops changing.
+- **Overwriting** a value, with `reset!` on a signal or `assoc-in-world!`, gives the same final state. Observers of that signal may see intermediate values. A spin that writes a signal it tracks runs again until the value stops changing.
 - **Accumulating or one-time commands** depend on the number of runs: `append!` adds one element per run, `deliver!` keeps the first run's value, and `update-in-world!` or `swap!` on a counter counts runs. The same holds for host side effects such as logging, I/O or a Clojure atom, which the engine cannot see.
 
 Put work that must happen once in a task, and reactions to each new result in an `observe!` callback.

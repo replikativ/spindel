@@ -13,7 +13,7 @@ should re-run the computations that read it.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! with-world release-world! fork! in-world
-                     signal write! spin track value
+                     signal spin track value
                      assoc-in-world! get-in-world world-state]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -80,7 +80,7 @@ the live quote:
       memo    (sp/atom [])
       live    (quote-for root n memo)
       initial (value live)]
-  (write! n 3)
+  (reset! n 3)
   (let [updated (value live)
         child   (fork! root)]
     (try
