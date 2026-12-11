@@ -2,6 +2,7 @@
   "The embedder host surface: executor, execute!, weak/deref-weak and
    schedule!/unschedule!."
   (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.host :as host]))
 
 (deftest execute-runs-later-on-the-executor
@@ -27,3 +28,15 @@
         r (host/weak x)]
     (is (identical? x (host/deref-weak r)))
     (is (nil? (host/deref-weak nil)))))
+
+(deftest an-empty-fork-can-publish-completion
+  (let [parent (sp/world)]
+    (try
+      (let [child (sp/fork! parent)]
+        (try
+          (is (sp/descendant? child parent))
+          (finally (sp/release-world! child)))
+        (is (true? (sp/await-complete child 5000 false)))
+        (is (not (sp/released? parent))))
+      (finally (sp/release-world! parent)))
+    (is (true? (sp/await-complete parent 5000 false)))))
