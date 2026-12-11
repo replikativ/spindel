@@ -4,8 +4,15 @@
    ^:no-doc; this namespace's direct references to them are checked exactly
    against `:direct` in abi_consumer/expansion_targets.edn, so the macro
    consumer itself references documented API and expansion targets only."
-  (:require [org.replikativ.spindel.dom.router :as router]
+  (:require #?(:clj [org.replikativ.spindel.compiler :as compiler])
+            [org.replikativ.spindel.dom.router :as router]
             [org.replikativ.spindel.testing.dom :as tdom]))
+
+#?(:clj
+   (defmacro prepare-echo []
+     (compiler/register-effect-preparer!
+      'abi-consumer.fixture/echo (constantly {:org.replikativ.spindel.compiler/statement-offer true}))
+     nil))
 
 (defn router
   "A router of two routes in world `w`."
