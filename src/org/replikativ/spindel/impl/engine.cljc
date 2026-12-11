@@ -6401,6 +6401,11 @@
            (or (g w rw/W-INHERITED-WAITS) (pos? (acount (g w rw/W-READY))) (pos? (acount (g w rw/W-RESUME)))
                (pos? (acount (g w rw/W-START))) (pos? (acount (g w rw/W-CLEANUP)))))))
 
+(defn- offer-in-turn? [w]
+  ;; Give queued host commands and pending close requests a publication boundary.
+  (and (hs/mpsc-empty? (ingress w))
+       (not (with-close-lock w #(g w rw/W-CLOSE)))))
+
 (defn- drain-due?
   "Work for a drainer: queued work, or a deferred T21 finish whose
    reservations all left. Read after the gate's state: the gate-owned work
@@ -11992,7 +11997,7 @@
   (when-not (finalizer-refusal)
     (when-let [r (valid-run)]
       (let [w (processing-world*)]
-        (when-not (savepoint-refusal w r) w)))))
+        (when (and (offer-in-turn? w) (nil? (savepoint-refusal w r))) w)))))
 
 (defn ^:no-doc savepoint-effect!
   "S1 `(savepoint site payload)`: with a handler for `site`, the run arms a
@@ -12394,7 +12399,9 @@
    `:org.replikativ.spindel.core/invalid :effect` through the body's
   error path. An optional `offer` accepts the same arguments and context.
   It returns truthy after performing an effect whose result is discarded or
-  nil to decline without changes. Bodies compiled before the registration
+  nil to decline without changes. An offer must finish in the current slice
+  and preserve the effect's required ordering. An effect whose ordering
+  requires a separate turn should decline. Bodies compiled before the registration
   do not see the effect."
   ([sym handler] (register-effect! sym handler nil))
   ([sym handler offer]
@@ -12440,16 +12447,17 @@
   (when-let [offer (:org.replikativ.spindel.compiler/offer (meta (get @effect-handlers sym)))]
     (when-not (or (finalizer-refusal) (get @effect-checks sym))
       (when-let [r (valid-run)]
-        (let [ord (long (or (some-> (gm r rw/R-ORD) (hs/mget site)) 0))
-              key (packed-effect-key site ord)
-              accepted? (try
-                          (offer args (effect-context sym r site key prepared))
-                          (catch #?(:clj Throwable :cljs :default) error
-                            (effect-key! r site)
-                            (throw error)))]
-          (when accepted?
-            (effect-key! r site)
-            true))))))
+        (when (offer-in-turn? (processing-world*))
+          (let [ord (long (or (some-> (gm r rw/R-ORD) (hs/mget site)) 0))
+                key (packed-effect-key site ord)
+                accepted? (try
+                            (offer args (effect-context sym r site key prepared))
+                            (catch #?(:clj Throwable :cljs :default) error
+                              (effect-key! r site)
+                              (throw error)))]
+            (when accepted?
+              (effect-key! r site)
+              true)))))))
 
 (defn ^:no-doc custom-effect!
   ([sym args site k ek]

@@ -16,7 +16,7 @@
            :extra-deps {org.replikativ/spindel {:local/root ".."}}
            ;; Use the review pin through the oracle's transitive Maven dependencies.
            :override-deps {org.replikativ/partial-cps {:git/url "https://github.com/replikativ/partial-cps.git"
-                                                      :git/sha "ca0083f7b3a2b19689bca257ecc624e3db721b79"}}
+                                                      :git/sha "d38a7ec6fa96b2ab41aae46dff98c1ce7fcf6187"}}
            :jvm-opts ["-Xmx1g" "-Xss16m" "-Dspindel.check-writes=true"]
            :main-opts ["-m" "spindel.oracle.generated"]}
   :repl {:extra-paths ["test" "proof"]

@@ -1,6 +1,6 @@
 (ns org.replikativ.spindel.tests.trace-test
   "Traces and replay (org.replikativ.spindel.trace)."
-  (:require [clojure.test :refer [deftest is use-fixtures]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.compiler :as compiler]
             [org.replikativ.spindel.testing.modes :as modes]
             [is.simm.partial-cps.async :as pcps]
@@ -63,10 +63,15 @@
       (is (false? (deref pending 3000 ::timeout))))
     ((sp/close-op s) identity identity)))
 
-(core/defeffect offer-inline [[payload] ctx]
-  (let [address (sp/address :offered ctx)]
-    (or (trace/inline-op :offer payload address)
-        (sp/publish-op :offer payload address))))
+(defn- try-inline [[payload] ctx]
+  (trace/inline-op :offer payload (sp/address :offered ctx)))
+
+(core/defeffect offer-inline [[payload :as args] ctx]
+  (or (try-inline args ctx)
+      (sp/publish-op :offer payload (sp/address :offered ctx))))
+
+(core/register-effect! `offer-inline (engine/registered-effect-handler `offer-inline) try-inline)
+(compiler/register-effect-preparer! `offer-inline (constantly {::compiler/statement-offer true}))
 
 (deftest inline-replay-shares-recording-and-falls-back-at-frontier
   (let [w (core/world)
@@ -135,6 +140,48 @@
         (is (= :ok (first (run-op (sp/close-op session)))))
         (core/release-world! w)
         (is (core/await-complete w 5000 false))))))
+
+(deftest an-inline-decision-preserves-the-cancellation-boundary
+  (doseq [stop [:task :world]]
+    (testing (str stop)
+      (let [w (core/world)
+            session (sp/open! w)
+            scoring (promise)
+            proceed (promise)
+            events (atom [])
+            root-task (atom nil)
+            model (fn [] (reset! root-task
+                                 (task (when (sp/savepoint :choose false {:id :start})
+                                         (try (offer-inline 42)
+                                              (swap! events conj :after-observation)
+                                              (finally (swap! events conj :finalized)))))))
+            [_ initial] (run-op (trace/run session model trace/payload-policy))
+            policy (fn [sp entry]
+                     (if (= :start (:savepoint/address sp)) {:value true} (trace/payload-policy sp entry)))
+            inline (fn [_ _ payload _]
+                     (let [candidate (core/current-world)]
+                       (deliver scoring [candidate (core/in-world candidate @root-task)]))
+                     (when (= true (deref proceed 5000 ::timeout)) {:value payload}))
+            replay (future (run-op (trace/replay initial :start policy {:inline inline})))]
+        (try
+          (let [[candidate handle] (deref scoring 5000 nil)]
+            (is (some? candidate))
+            (when candidate
+              (case stop :task (core/cancel-task! handle) :world (core/release-world! candidate))
+              (deliver proceed true)
+              (let [[status outcome] (deref replay 5000 [::timeout])]
+                (case stop
+                  :task (do (is (= :err status))
+                            (is (core/cancelled? outcome))
+                            (is (core/await-joined handle 5000 false)))
+                  :world (do (is (= :err status))
+                             (is (core/await-complete candidate 5000 false)))))
+              (is (= [:finalized] @events))))
+          (finally
+            (deliver proceed true)
+            (run-op (sp/close-op session))
+            (core/release-world! w)
+            (is (core/await-complete w 5000 false))))))))
 
 (defn prepared-probe [& _] (throw (IllegalStateException. "Effect outside a body")))
 

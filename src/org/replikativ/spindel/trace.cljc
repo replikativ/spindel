@@ -101,12 +101,14 @@
       ;; Let the normal driver report duplicate addresses on its error path.
       (when-not (contains? (get-in state [:savepoint/trace :trace/entries]) address)
         (when-let [decision (inline state site payload address)]
-          (let [sequence (inc (get state :savepoint/seq 0))]
-            (engine/reset-world!
-             w (-> (get decision :state state)
-                   (assoc :savepoint/seq sequence)
-                   (update :savepoint/trace add-entry site address payload sequence decision nil)))
-            [:value (:value decision)]))))))
+          ;; A close or another command can arrive while the policy scores.
+          (when (engine/inline-savepoint-world)
+            (let [sequence (inc (get state :savepoint/seq 0))]
+              (engine/reset-world!
+               w (-> (get decision :state state)
+                     (assoc :savepoint/seq sequence)
+                     (update :savepoint/trace add-entry site address payload sequence decision nil)))
+              [:value (:value decision)])))))))
 
 (defn- decide-site!
   "Decides `sp` with the run's policy, records it (with itself as anchor
@@ -194,9 +196,10 @@
   The experimental `:inline` callback `(fn [state site payload address])`
   may decide a site offered by an effect in the current turn.
   Return nil to publish or a decision with an optional updated `:state`.
-  An inline decision waives the anchor for that occurrence. The callback
-  must be synchronous and free of effects. A replay with `:until` always
-  publishes.
+  An inline decision is recorded in the current slice and waives the anchor
+  for that occurrence. The callback must be synchronous and free of effects.
+  Use ordinary publication when the effect depends on after-gate ordering.
+  A replay with `:until` always publishes.
   Returns a CPS operation resolving the new trace."
   ([trace address policy] (replay trace address policy nil))
   ([trace address policy opts]
