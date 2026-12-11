@@ -62,6 +62,52 @@
       (is (false? (deref pending 3000 ::timeout))))
     ((sp/close-op s) identity identity)))
 
+(core/defeffect offer-inline [[payload] ctx]
+  (let [address (sp/address :offered ctx)]
+    (or (trace/inline-op :offer payload address)
+        (sp/publish-op :offer payload address))))
+
+(deftest inline-replay-shares-recording-and-falls-back-at-frontier
+  (let [w (core/world)
+        session (sp/open! w)
+        model (fn []
+                (task
+                 (sp/savepoint :choose 0 {:id :start})
+                 [(offer-inline 1) (sp/savepoint :choose 2 {:id :end})]))
+        [_ initial] (run-op (trace/run session model trace/payload-policy))
+        published (atom [])
+        policy (fn [sp old]
+                 (swap! published conj (:savepoint/address sp))
+                 (trace/payload-policy sp old))
+        inline (fn [state _ payload _]
+                 {:value payload :state (assoc state ::recorded payload)})]
+    (try
+      (let [[status candidate]
+            (run-op (trace/replay initial :start policy {:inline inline}))]
+        (is (= :ok status))
+        (is (= [1 2] (:trace/result candidate)))
+        (is (= [:start :end] @published))
+        (is (= [:start :offered :end] (:trace/order candidate)))
+        (let [[_ ordinary] (run-op (trace/replay initial :start trace/payload-policy))]
+          (is (= (mapv #(update % :savepoint boolean) (map (:trace/entries ordinary) [:start :end]))
+                 (mapv #(update % :savepoint boolean) (map (:trace/entries candidate) [:start :end]))))
+          (is (= (dissoc (get-in ordinary [:trace/entries :offered]) :savepoint)
+                 (dissoc (get-in candidate [:trace/entries :offered]) :savepoint))))
+        (is (nil? (get-in candidate [:trace/entries :offered :savepoint])))
+        (is (= 1 (core/get-in-world (:trace/world candidate) [::recorded]))))
+      (reset! published [])
+      (let [[status parked] (run-op (trace/replay initial :start policy
+                                                  {:inline inline
+                                                   :until #(= :offered (:savepoint/address %))}))]
+        (is (= :ok status))
+        (is (= [:start :offered] @published))
+        (is (sp/pending? (:trace/pending parked)))
+        (is (nil? (core/get-in-world (:trace/world parked) [::recorded]))))
+      (finally
+        (is (= :ok (first (run-op (sp/close-op session)))))
+        (core/release-world! w)
+        (is (core/await-complete w 5000 false))))))
+
 (deftest constrained-policy-fixes-addresses
   (let [w (core/world) s (sp/open! w)
         [_ t] (run-op (trace/run s program (trace/constrained-policy {:c 30} trace/payload-policy)))]

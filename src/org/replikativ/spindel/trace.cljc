@@ -67,28 +67,46 @@
     (catch #?(:clj Throwable :cljs :default) error
       (reject error))))
 
+(defn- add-entry [trace site address payload sequence decision anchor]
+  (let [trace (or trace empty-trace)]
+    (when (contains? (:trace/entries trace) address)
+      (throw (ex-info "Duplicate site address in one computation"
+                      {:type ::duplicate-address :address address :site site})))
+    (-> trace
+        (update :trace/order conj address)
+        (assoc-in [:trace/entries address]
+                  {:site site :seq sequence :payload payload
+                   :value (:value decision) :note (:note decision) :savepoint anchor}))))
+
 (defn record!
   "Adds a decided site to the trace under construction in `w`. An address
   reached twice in one computation is an error: two sites named alike would
   share one entry."
   [w sp decision anchor]
-  (engine/update-in-world!
-   w [:savepoint/trace]
-   (fn [trace]
-     (let [trace (or trace empty-trace)
-           address (:savepoint/address sp)]
-       (when (get-in trace [:trace/entries address])
-         (throw (ex-info "Duplicate site address in one computation"
-                         {:type ::duplicate-address :address address :site (:savepoint/site sp)})))
-       (-> trace
-           (update :trace/order conj address)
-           (assoc-in [:trace/entries address]
-                     {:site (:savepoint/site sp)
-                      :seq (:savepoint/seq sp)
-                      :payload (:savepoint/payload sp)
-                      :value (:value decision)
-                      :note (:note decision)
-                      :savepoint anchor}))))))
+  (engine/update-in-world! w [:savepoint/trace] add-entry
+                           (:savepoint/site sp) (:savepoint/address sp)
+                           (:savepoint/payload sp) (:savepoint/seq sp) decision anchor))
+
+(defn ^:no-doc inline-op
+  "Offer an unanchored effect occurrence to the active trace handler in the
+  current world turn. Returns a value op if recorded, or nil to publish."
+  [site payload address]
+  (when-let [w (engine/processing-world)]
+    (when-let [decide (::inline (meta (sp/handler-for w site)))]
+      (decide w site payload address))))
+
+(defn- inline-site! [inline live w site payload address]
+  (when @live
+    (let [state (engine/world-state w)]
+      ;; Let the normal driver report duplicate addresses on its error path.
+      (when-not (contains? (get-in state [:savepoint/trace :trace/entries]) address)
+        (when-let [decision (inline state site payload address)]
+          (let [sequence (inc (get state :savepoint/seq 0))]
+            (engine/reset-world!
+             w (-> (get decision :state state)
+                   (assoc :savepoint/seq sequence)
+                   (update :savepoint/trace add-entry site address payload sequence decision nil)))
+            [:value (:value decision)]))))))
 
 (defn- decide-site!
   "Decides `sp` with the run's policy, records it (with itself as anchor
@@ -116,7 +134,7 @@
   "The handlers of one run: decide every site, deliver the end once. The
   run's callbacks, policy and replayed trace sit in `live`, cleared at
   delivery, so anchors (forks of world state) do not keep them alive."
-  [{:keys [policy old anchor? until] :or {anchor? (constantly true)}} session resolve reject]
+  [{:keys [policy old anchor? until inline] :or {anchor? (constantly true)}} session resolve reject]
   (let [live (volatile! {:resolve resolve :reject reject :policy policy :old old})
         delivered? (atom false)
         once! (fn [k value]
@@ -138,9 +156,12 @@
         park! (fn [sp value]
                 (once! :resolve (assoc (trace-of (:savepoint/world sp))
                                        :trace/pending sp :trace/pending-value value)))
-        site-opts {:live live :until until :park! park! :fail! fail! :anchor? anchor?}]
+        site-opts {:live live :until until :park! park! :fail! fail! :anchor? anchor?}
+        handler (fn [sp] (decide-site! sp site-opts))]
     {:site-opts site-opts
-     :table {:default (fn [sp] (decide-site! sp site-opts))
+     :table {:default (if (and inline (nil? until))
+                        (with-meta handler {::inline (partial inline-site! inline live)})
+                        handler)
              sp/result-site (finish :trace/result)
              sp/error-site (finish :trace/error)
              sp/abandoned-site (fn [event] (once! :reject (:savepoint/payload event)))}}))
@@ -170,10 +191,16 @@
   instance of the anchor at `address` (everything upstream reused as it
   was), whose downstream sites reach `policy` with their entry in `trace`.
   `trace` is not changed. Options as for `run`, and `:seed`.
+  The experimental `:inline` callback `(fn [state site payload address])`
+  may decide a site offered by an effect in the current turn.
+  Return nil to publish or a decision with an optional updated `:state`.
+  An inline decision waives the anchor for that occurrence. The callback
+  must be synchronous and free of effects. A replay with `:until` always
+  publishes.
   Returns a CPS operation resolving the new trace."
   ([trace address policy] (replay trace address policy nil))
   ([trace address policy opts]
-   (let [opts (engine/options :replay #{:anchor? :until :seed} opts)]
+   (let [opts (engine/options :replay #{:anchor? :until :seed :inline} opts)]
      (fn [resolve reject]
        (let [resolve (sp/off-world resolve) reject (sp/off-world reject)
              anchor (get-in trace [:trace/entries address :savepoint])]
