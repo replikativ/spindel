@@ -60,7 +60,7 @@ The engine answers two separate questions about everything in a world
   in the same commit. There is no background sweep.
 
 The host gets a **handle** for each thing it creates. A handle names the
-thing and its world, so `(sp/write! counter 4)` needs no world binding. A
+thing and its world, so `(reset! counter 4)` needs no world binding. A
 handle by itself is not a reason for the engine to keep a computation
 running. It only lets the host ask again.
 

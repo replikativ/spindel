@@ -27,9 +27,9 @@ There are three places the write can fall relative to the fork and the read.
 | Fork takes its cut, child reads, parent write commits | 10 | The child reads the original value before either world changes it. |
 
 From the child's value alone a reader can distinguish the first history from
-the other two. A host caller also sees `write!` return the supplied value.
-Under contention that return can acknowledge a queued write. The event in
-the table is the write's **commit**. [Host ingress](#what-a-caller-can-observe)
+the other two. `reset!` returns the supplied value even if the write is
+queued. `write!` reports the command status. The event in the table is the
+write's **commit**. [Host ingress](#what-a-caller-can-observe)
 specifies what each operation acknowledges, including observation and close.
 
 The same signal handle can address an inherited row because the signal
@@ -1485,8 +1485,8 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       - a bare `gated`/`host!` item returns no value and throws nothing to
         its caller; its throw is reported by the processing thread;
       - commands (`write!`, `reset!`, `deliver!`, `post!`, `cancel-task!`,
-        `release!`) return what they return on a non-inline world (`reset!`
-        and `write!` their value) without waiting for the item;
+        `release!`) return as on a non-inline world without waiting for the
+        item. `reset!` returns the supplied value and `write!` returns `nil`;
       - `value-async` and `observe!` return their withdrawal fn without
         waiting for the registration; a withdrawal queues after it (FIFO);
       - a creation (`task`, `task-with`, a source) returns a handle that stays

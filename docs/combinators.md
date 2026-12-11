@@ -12,7 +12,7 @@ give up after a deadline, turn an error into a value. They are in
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
-                     spin task await sleep value signal write!
+                     spin task await sleep value signal
                      parallel race timer timeout never attempt absolve
                      swap-await! semaphore acquire! release-permit!]]))
 

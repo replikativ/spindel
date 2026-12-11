@@ -22,7 +22,7 @@ For a worked example that runs on both hosts, see
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
                      spin task aseq await await-all await-any track sleep
-                     signal write! value value-async
+                     signal value value-async
                      deferred deliver! mailbox post! take! semaphore acquire! release-permit!
                      stream position append! close! from-coll]]
             [org.replikativ.spindel.incremental.interval :as iv]))
@@ -64,7 +64,7 @@ value:
 (let [celsius    (signal 21)
       fahrenheit (spin (+ 32 (/ (* 9 (iv/get-new (track celsius))) 5)))
       before     (value fahrenheit)]
-  (write! celsius 25)
+  (reset! celsius 25)
   [before (value fahrenheit)])
 ;; => [349/5 77]
 ```

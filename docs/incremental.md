@@ -13,7 +13,7 @@ A computation can then update its own result from those edits.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
-                     signal write! spin track value]]
+                     signal spin track value]]
             [org.replikativ.spindel.incremental :as i]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -60,7 +60,7 @@ A consumer applying deltas against cached state needs a matching old endpoint, m
 
 ## Record collection updates
 
-`write!` replaces a signal's value without saying what changed, so the next interval has unknown deltas. Use `swap-recording-deltas!` instead to run a mutation against a clean, shallow delta-tracking view. Operations on that view record top-level edits. A nested edit, such as updating a vector within a map, is recorded as a change to the enclosing map entry. The resulting signal value is plain data.
+`reset!` replaces a signal's value without recording edits, so the next interval has unknown deltas. Use `swap-recording-deltas!` to run an update against a shallow delta-tracking view. Operations on that view record top-level edits. A nested edit, such as updating a vector within a map, is recorded as a change to the enclosing map entry. The resulting signal value is plain data.
 
 ```clojure
 (let [items   (signal [1 2])
@@ -120,7 +120,7 @@ Use `for-keyed` inside a computation to run one child computation per item. The 
       sums  (spin (i/for-keyed [item (track items) :key :id]
                     (* 10 (:n item))))
       before (value sums)]
-  (write! items [{:id :b :n 3} {:id :a :n 4}])
+  (reset! items [{:id :b :n 3} {:id :a :n 4}])
   [before (value sums)])
 ;; => [[20 30] [30 40]]
 ```

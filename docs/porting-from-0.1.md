@@ -18,7 +18,7 @@ runs on 0.2; evaluate the blocks in order.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! with-world
-                     signal write! spin task track await value release!]]
+                     signal spin task track await value release!]]
             [org.replikativ.spindel.incremental.interval :as iv]))
 ```
 
@@ -49,7 +49,7 @@ nothing needs a binding:
 
 With several worlds, `(with-world w2 ...)` selects one for the code inside it,
 as `with-context` did. A handle remembers its world, so you call
-`(write! counter 4)` without a binding wherever the handle goes. When a world
+`(reset! counter 4)` without a binding wherever the handle goes. When a world
 is no longer needed, `(release-world! w)` replaces `close-context!` and
 `stop-context!`.
 
@@ -69,7 +69,7 @@ In 0.2 `value` demands the result and waits for it. There is no background
 drain to wait for: a read after a write sees the write.
 
 ```clojure
-(write! counter 5)
+(reset! counter 5)
 (value doubled)
 ;; => 10
 ```
@@ -135,7 +135,7 @@ handles in your own map, keyed by whatever name you used as the id:
 
 (defn set-cell! [addr v]
   (if-let [h (get @cells addr)]
-    (write! h v)
+    (reset! h v)
     (swap! cells assoc addr (signal v))))
 
 (set-cell! "A1" 1)
@@ -192,7 +192,7 @@ handle's copy in it with `in-world`, and release the fork when you are done.
 
 ```clojure
 (def child (sp/fork! w))
-(write! (sp/in-world child counter) 7)
+(reset! (sp/in-world child counter) 7)
 [(value doubled) (value (sp/in-world child doubled))]
 ;; => [10 14]
 ```
