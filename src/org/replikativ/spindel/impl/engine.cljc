@@ -12386,7 +12386,11 @@
   do not see the effect."
   ([sym handler] (register-effect! sym handler nil))
   ([sym handler offer]
-   (swap! effect-handlers assoc sym (if offer (vary-meta handler assoc ::offer offer ::registered-handler handler) handler))
+   (swap! effect-handlers assoc sym
+          (if offer
+            (vary-meta handler assoc :org.replikativ.spindel.compiler/offer offer
+                       :org.replikativ.spindel.compiler/registered-handler handler)
+            handler))
    #?(:clj (swap! ms/extra-breakpoints assoc sym `bp-custom))
    sym))
 
@@ -12394,7 +12398,7 @@
   "The handler declared for a resolved effect, before compiler adapters."
   [sym]
   (let [handler (get @effect-handlers sym)]
-    (or (::registered-handler (meta handler)) handler)))
+    (or (:org.replikativ.spindel.compiler/registered-handler (meta handler)) handler)))
 
 (defn- effect-op
   "R3: `op`, a registered effect handler's result, as `[tag x y address]`
@@ -12421,7 +12425,7 @@
     (some? prepared) (assoc :prepared prepared)))
 
 (defn ^:no-doc offer-custom-effect! [sym args site prepared]
-  (when-let [offer (::offer (meta (get @effect-handlers sym)))]
+  (when-let [offer (:org.replikativ.spindel.compiler/offer (meta (get @effect-handlers sym)))]
     (when-not (or (finalizer-refusal) (get @effect-checks sym))
       (when-let [r (valid-run)]
         (let [ord (long (or (some-> (gm r rw/R-ORD) (hs/mget site)) 0))
