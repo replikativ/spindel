@@ -9,7 +9,7 @@
 #?(:clj (alter-meta! #'->Processor assoc :no-doc true))
 
 (def ^:private empty-queue #?(:clj clojure.lang.PersistentQueue/EMPTY
-                             :cljs cljs.core/PersistentQueue.EMPTY))
+                              :cljs cljs.core/PersistentQueue.EMPTY))
 (def ^:private max-exact 9007199254740991)
 
 (defn- natural? [n]
@@ -51,7 +51,7 @@
    same CAS. Notify outside the CAS, once per claimed registration."
   [state f]
   (let [[old new] (swap-vals! state (fn [s] (let [next (f s)]
-                                            (if (identical? next s) s (disarm-ready next)))))]
+                                              (if (identical? next s) s (disarm-ready next)))))]
     (when-let [wake (:wake old)]
       (when-not (:wake new) (wake nil)))
     (when-not (identical? (:writers old) (:writers new))
@@ -101,15 +101,15 @@
   (let [outcome (volatile! :cancelled)
         job (try
               (task
-                (try
-                  (let [result (f value)]
-                    (when (engine/handle? result)
-                      (when-not (engine/owned-task? result)
-                        (throw (engine/invalid-ex :work "work function must return a value or its own task")))
-                      (await result))
-                    (vreset! outcome :completed))
-                  (catch #?(:clj Throwable :cljs :default) e
-                    (vreset! outcome (if (engine/cancelled? e) :cancelled :failed)))))
+               (try
+                 (let [result (f value)]
+                   (when (engine/handle? result)
+                     (when-not (engine/owned-task? result)
+                       (throw (engine/invalid-ex :work "work function must return a value or its own task")))
+                     (await result))
+                   (vreset! outcome :completed))
+                 (catch #?(:clj Throwable :cljs :default) e
+                   (vreset! outcome (if (engine/cancelled? e) :cancelled :failed)))))
               (catch #?(:clj Throwable :cljs :default) e
                 (finished! state id :failed)
                 (throw e)))]
@@ -139,15 +139,15 @@
                        :concurrency concurrency :max-outstanding max-outstanding :max-bytes max-bytes
                        :bytes 0 :accepted 0 :full 0 :completed 0 :failed 0 :cancelled 0 :discarded 0})
           dispatcher (task-with {:fork-local? true}
-                       (try
-                         (loop []
-                           (let [job (claim! state)]
-                             (when-not (= :done job)
-                               (if job
-                                 (start-job! state f job)
-                                 (external #(wait-dispatch! state %)))
-                               (recur))))
-                         (finally (change! state stop-admission))))]
+                                (try
+                                  (loop []
+                                    (let [job (claim! state)]
+                                      (when-not (= :done job)
+                                        (if job
+                                          (start-job! state f job)
+                                          (external #(wait-dispatch! state %)))
+                                        (recur))))
+                                  (finally (change! state stop-admission))))]
       (engine/on-joined dispatcher #(change! state (fn [s] (assoc (discard-waiting s) :phase :closed))))
       (->Processor w state dispatcher size-of))))
 
