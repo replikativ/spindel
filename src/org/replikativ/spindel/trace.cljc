@@ -91,12 +91,12 @@
   "Offer an unanchored effect occurrence to the active trace handler in the
   current world turn. Returns a value op if recorded, or nil to publish."
   [site payload address]
-  (when-let [w (engine/processing-world)]
+  (when-let [w (engine/inline-savepoint-world)]
     (when-let [decide (::inline (meta (sp/handler-for w site)))]
       (decide w site payload address))))
 
-(defn- inline-site! [inline live w site payload address]
-  (when @live
+(defn- inline-site! [live w site payload address]
+  (when-let [inline (:inline @live)]
     (let [state (engine/world-state w)]
       ;; Let the normal driver report duplicate addresses on its error path.
       (when-not (contains? (get-in state [:savepoint/trace :trace/entries]) address)
@@ -135,7 +135,7 @@
   run's callbacks, policy and replayed trace sit in `live`, cleared at
   delivery, so anchors (forks of world state) do not keep them alive."
   [{:keys [policy old anchor? until inline] :or {anchor? (constantly true)}} session resolve reject]
-  (let [live (volatile! {:resolve resolve :reject reject :policy policy :old old})
+  (let [live (volatile! {:resolve resolve :reject reject :policy policy :old old :inline inline})
         delivered? (atom false)
         once! (fn [k value]
                 (when (compare-and-set! delivered? false true)
@@ -160,7 +160,7 @@
         handler (fn [sp] (decide-site! sp site-opts))]
     {:site-opts site-opts
      :table {:default (if (and inline (nil? until))
-                        (with-meta handler {::inline (partial inline-site! inline live)})
+                        (with-meta handler {::inline (partial inline-site! live)})
                         handler)
              sp/result-site (finish :trace/result)
              sp/error-site (finish :trace/error)

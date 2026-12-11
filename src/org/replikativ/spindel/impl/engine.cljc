@@ -11980,6 +11980,20 @@
   (install! (fn []) (constantly w) #(g % rw/W-SP-HANDLERS) #(s! %1 rw/W-SP-HANDLERS %2) #(merge % table))
   w)
 
+(defn- savepoint-refusal [w r]
+  (cond
+    (comp? (rv w (g r rw/R-OF))) (invalid-ex :effect "savepoint in a computation body is not supported")
+    (> (long (or (aget (ctx) 2) 0)) 1) (invalid-ex :effect "savepoint in a nested slice is not supported yet")
+    (g w rw/W-RELEASED) (released-ex)))
+
+(defn ^:no-doc inline-savepoint-world
+  "The active world when its running body can publish a handled savepoint."
+  []
+  (when-not (finalizer-refusal)
+    (when-let [r (valid-run)]
+      (let [w (processing-world*)]
+        (when-not (savepoint-refusal w r) w)))))
+
 (defn ^:no-doc savepoint-effect!
   "S1 `(savepoint site payload)`: with a handler for `site`, the run arms a
    savepoint resource and parks on it (T17), and a publication is offered to
@@ -12001,27 +12015,25 @@
             (let [w (processing-world*)
                   handlers (g w rw/W-SP-HANDLERS)
                   h (or (get handlers site) (get handlers :default))]
-              (cond
-                (nil? h) (k payload)
-                (comp? (rv w (g r rw/R-OF))) (ek (invalid-ex :effect "savepoint in a computation body is not supported"))
-                (> (long (or (aget (ctx) 2) 0)) 1) (ek (invalid-ex :effect "savepoint in a nested slice is not supported yet"))
-                (g w rw/W-RELEASED) (ek (released-ex))
-                :else
-                (arm-and-park! r :savepoint k ek
-                               (fn [w z]
+              (if (nil? h)
+                (k payload)
+                (if-let [refusal (savepoint-refusal w r)]
+                  (ek refusal)
+                  (arm-and-park! r :savepoint k ek
+                                 (fn [w z]
                          ;; the basis is a fork of this commit that is never run, only forked;
                          ;; its run continues with the frame live at the effect
-                                 (s! (rv w r) rw/R-BIND (thread-frame))
-                                 (let [basis (fork-world* w)
+                                   (s! (rv w r) rw/R-BIND (thread-frame))
+                                   (let [basis (fork-world* w)
                                        ;; S1: never run, never changed. Unborn (E4) before it is
                                        ;; published, so neither maintenance nor any handoff runs its
                                        ;; copied work; frozen, so no host operation reaches it
                                        ;; (activate!, swap-world!, send-world!, ...)
-                                       _ (s! basis rw/W-UNBORN true)
-                                       _ (s! basis rw/W-SHUT :frozen)
-                                       _ (publish-world! basis)
-                                       pub (publication w (id-of z) site payload address basis
-                                                        (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
+                                         _ (s! basis rw/W-UNBORN true)
+                                         _ (s! basis rw/W-SHUT :frozen)
+                                         _ (publish-world! basis)
+                                         pub (publication w (id-of z) site payload address basis
+                                                          (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
                                    ;; the publication ends with its run (its state, its
                                    ;; strong world reference); only this world's copy
                                    ;; holds it (F1), set after the basis was cut. The cell
@@ -12030,11 +12042,11 @@
                                    ;; a strong one keeps the basis, and through its token
                                    ;; this row, reachable while `w` lives (P pins only its
                                    ;; basis pages, §8.2)
-                                   (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub)
-                                                                       (hs/weak (.-cell ^Publication pub))]})
+                                     (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub)
+                                                                         (hs/weak (.-cell ^Publication pub))]})
                            ;; the parent's own copy of the run keeps no slice (it is parked)
-                                   (set-active! (rv w r))
-                                   (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]]))))))
+                                     (set-active! (rv w r))
+                                     (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]])))))))
             (unwind! ek))))
 
 (defn ^:no-doc savepoint [_ _] (throw (invalid-ex :outside-body "savepoint outside a body")))
@@ -12429,8 +12441,13 @@
     (when-not (or (finalizer-refusal) (get @effect-checks sym))
       (when-let [r (valid-run)]
         (let [ord (long (or (some-> (gm r rw/R-ORD) (hs/mget site)) 0))
-              key (packed-effect-key site ord)]
-          (when (offer args (effect-context sym r site key prepared))
+              key (packed-effect-key site ord)
+              accepted? (try
+                          (offer args (effect-context sym r site key prepared))
+                          (catch #?(:clj Throwable :cljs :default) error
+                            (effect-key! r site)
+                            (throw error)))]
+          (when accepted?
             (effect-key! r site)
             true))))))
 
@@ -12515,20 +12532,30 @@
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-external [ctx r e]
        (fn [args] (let [[f] (arity! ctx 'external args)] `(external-effect! ~f ~r ~e))))
      (declare site-of)
+     (defn- prepare-custom-effect [{:keys [env effect-preparations]} sym site form]
+       (let [key [sym site env]
+             prepared (when effect-preparations
+                        (.get ^java.util.IdentityHashMap effect-preparations form))]
+         (if-let [entry (find prepared key)]
+           (val entry)
+           (let [data (compiler/prepare-effect {:effect sym :site site :form form :env env})]
+             (when effect-preparations
+               (.put ^java.util.IdentityHashMap effect-preparations form (assoc prepared key data)))
+             data))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
        (let [{:keys [env form]} ctx
              sym (ms/canonical (ioc/var-name env (first form)))
              site (site-of form)
-             prepared (compiler/prepare-effect {:effect sym :site site :form form :env env})]
+             prepared (prepare-custom-effect ctx sym site form)]
          (fn [args]
            (if (some? prepared)
              `(custom-effect! '~sym [~@args] ~site ~r ~e '~prepared)
              `(custom-effect! '~sym [~@args] ~site ~r ~e)))))
-     (defn- statement-offer [{:keys [env breakpoints]} form]
+     (defn- statement-offer [{:keys [env breakpoints] :as ctx} form]
        (let [sym (ms/head-name env (first form))]
          (when (= `bp-custom (get breakpoints sym))
            (let [site (site-of form)
-                 prepared (compiler/prepare-effect {:effect sym :site site :form form :env env})]
+                 prepared (prepare-custom-effect ctx sym site form)]
              (when (:org.replikativ.spindel.compiler/statement-offer prepared)
                (fn [args] `(offer-custom-effect! '~sym [~@args] ~site '~prepared)))))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [ctx r e]
@@ -12568,6 +12595,7 @@
      (defn- body-fn [env body]
        (let [r (gensym "r") e (gensym "e")
              params {:r r :e e :env env :breakpoints (ms/effects) :opaque-scopes ms/opaque-scopes
+                     :effect-preparations (java.util.IdentityHashMap.)
                      :statement-offer statement-offer}]
          `(fn [~r ~e] ~(ioc/invert params (register-finally env (cons 'do body))))))
      (defn- inputs-form

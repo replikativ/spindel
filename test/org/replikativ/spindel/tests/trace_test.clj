@@ -1,6 +1,7 @@
 (ns org.replikativ.spindel.tests.trace-test
   "Traces and replay (org.replikativ.spindel.trace)."
   (:require [clojure.test :refer [deftest is use-fixtures]]
+            [org.replikativ.spindel.compiler :as compiler]
             [org.replikativ.spindel.testing.modes :as modes]
             [is.simm.partial-cps.async :as pcps]
             [org.replikativ.spindel.impl.engine :as engine]
@@ -107,6 +108,72 @@
         (is (= :ok (first (run-op (sp/close-op session)))))
         (core/release-world! w)
         (is (core/await-complete w 5000 false))))))
+
+(deftest inline-replay-preserves-savepoint-domain-errors
+  (let [w (core/world)
+        session (sp/open! w)
+        model (fn [] (task (if (sp/savepoint :choose false {:id :start})
+                             (core/await (core/spin (offer-inline 42)))
+                             :original)))
+        [_ initial] (run-op (trace/run session model trace/payload-policy))
+        policy (fn [sp entry]
+                 (if (= :start (:savepoint/address sp)) {:value true} (trace/payload-policy sp entry)))
+        offered (atom false)]
+    (try
+      (let [[ordinary-status ordinary] (run-op (trace/replay initial :start policy))
+            [inline-status inline] (run-op (trace/replay initial :start policy
+                                                         {:inline (fn [_ _ payload _]
+                                                                    (reset! offered true)
+                                                                    {:value payload})}))]
+        (is (= :ok ordinary-status inline-status))
+        (is (= :org.replikativ.spindel.core/invalid
+               (some-> ordinary :trace/error ex-data :type)
+               (some-> inline :trace/error ex-data :type)))
+        (is (= [:start] (:trace/order ordinary) (:trace/order inline)))
+        (is (false? @offered)))
+      (finally
+        (is (= :ok (first (run-op (sp/close-op session)))))
+        (core/release-world! w)
+        (is (core/await-complete w 5000 false))))))
+
+(defn prepared-probe [& _] (throw (IllegalStateException. "Effect outside a body")))
+
+(defn- record-probe [i events ctx]
+  (swap! events conj [(:key ctx) (:prepared ctx)])
+  (when (zero? i) (throw (ex-info "Probe failed" {}))))
+
+(core/register-effect! `prepared-probe
+                       (fn [[i events _] ctx] (record-probe i events ctx) [:value nil])
+                       (fn [[i events admit?] ctx] (when admit? (record-probe i events ctx) true)))
+
+(def ^:private preparations (atom 0))
+
+(compiler/register-effect-preparer! `prepared-probe
+                                    (fn [_] {::compiler/statement-offer true :revision (swap! preparations inc)}))
+
+(defn- probe-task [admit? events]
+  (task
+   (dotimes [i 2]
+     (try (prepared-probe i events admit?)
+          nil
+          (catch clojure.lang.ExceptionInfo _ (swap! events conj :caught))))
+   :finished))
+
+(deftest throwing-offer-consumes-the-ordinary-occurrence-key
+  (let [run (fn [admit?]
+              (let [events (atom [])
+                    w (core/world)]
+                (try
+                  (is (= :finished (core/value (core/with-world w (probe-task admit? events)) 5000 ::timeout)))
+                  @events
+                  (finally
+                    (core/release-world! w)
+                    (is (core/await-complete w 5000 false))))))
+        [[first-key first-prepared] caught [next-key next-prepared] :as ordinary] (run false)]
+    (is (= :caught caught))
+    (is (not= first-key next-key))
+    (is (= 1 @preparations (:revision first-prepared) (:revision next-prepared)))
+    (is (= ordinary (run true)))))
 
 (deftest constrained-policy-fixes-addresses
   (let [w (core/world) s (sp/open! w)
