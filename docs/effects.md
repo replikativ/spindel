@@ -147,6 +147,45 @@ Three sources let bodies hand values to each other:
 A deferred can be awaited by any number of bodies; each mailbox message goes
 to exactly one taker.
 
+## Bound work at ingress
+
+`org.replikativ.spindel.work` admits jobs into a pool of owned tasks. An
+accepted job counts against `:max-outstanding` from submission until it
+joins. `:concurrency` limits running jobs. `:max-bytes` with a `:size-of`
+function optionally bounds the total estimated size of queued and running
+jobs. The processor belongs to its creating scope and world.
+
+On an inline world, waking the dispatcher can run work on the caller's
+thread. For a socket callback that should return without running jobs, create
+the processor in a world with `(sp/world {:inline? false})`.
+
+With a world selected, this JVM example offloads jobs to the world's executor:
+
+```clojure
+(require '[org.replikativ.spindel.work :as work])
+
+(let [p (work/start! {:concurrency 2 :max-outstanding 8}
+                     (fn [job] (sp/task (sp/offload #(inc job)))))]
+  (work/offer! p 41)
+  (work/close! p)
+  (sp/value (work/completion p))
+  (select-keys (work/snapshot p) [:phase :completed :failed]))
+;; => {:phase :closed, :completed 1, :failed 0}
+```
+
+On `:full` the producer still owns the job. A producer that can pause can
+wait with `(sp/await-op (work/writable-op p))` in a body, then try `offer!`
+again on `:ready`. Pass a byte weight to `writable-op` for a byte-capped
+processor. Another producer may claim the available slot first. `:too-large`
+means an item exceeds the configured byte cap by itself. Use `snapshot` to
+inspect queue depth, running jobs, charged bytes, and the age of the oldest
+queued job. A failed job counts as `:failed`, and the dispatcher continues
+processing. `cancel!` discards
+queued jobs and requests cancellation of running jobs. Use `on-joined` or
+`await-joined` when you need to wait for physical cleanup after cancellation.
+Join callbacks update the controller's counters. A JVM `await-joined` can
+return before those updates are visible in `snapshot`.
+
 ## Work outside the world
 
 `(sleep ms)` parks a body on a timer. `(sp/offload f)` runs a plain function

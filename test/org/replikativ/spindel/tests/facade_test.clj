@@ -46,6 +46,7 @@
    in the spellings of this revision."
   '{org.replikativ.spindel.diagnostics #{census}
     org.replikativ.spindel.host #{executor execute! weak deref-weak schedule! unschedule!}
+    org.replikativ.spindel.work #{start! offer! writable-op snapshot close! cancel! completion}
     org.replikativ.spindel.incremental #{swap-recording-deltas! imap ifilter ireduce islice for-keyed}
     org.replikativ.spindel.incremental.interval
     #{get-new get-old get-deltas baseline? interval typed-interval unchanged interval? typed-interval?
