@@ -14,7 +14,7 @@
   ;; a new public is reviewed before sandbox code reaches it
   (let [w (s/vworld) ctx (s/interpreter)]
     (is (= '#{spin task task-with aseq with-scope with-path
-              track await await-all await-any take! put! select! acquire! offload external await-finalization await-op sleep savepoint}
+              track await await-all await-any take! put! select! acquire! append! offload external await-finalization await-op sleep savepoint}
            (set (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.core)")))))
     (testing "each SCI name is the host facade's name"
       (doseq [n (keys (ev w ctx "(ns-publics 'org.replikativ.spindel.core)"))]
@@ -25,7 +25,7 @@
 
 (deftest engine-internals-are-not-requirable
   (let [w (s/vworld) ctx (s/interpreter)]
-    (doseq [sym ['start-task-at! 'create-comp! 'await-effect! 'put-effect! 'select-effect! 'custom-effect! 'enter-finally! 'open-scope!
+    (doseq [sym ['start-task-at! 'create-comp! 'await-effect! 'put-effect! 'select-effect! 'append-effect! 'custom-effect! 'enter-finally! 'open-scope!
                  'row-of 'processing-world 'in-run? 'current-world '*world* 'world 'fork! 'fork 'in-world
                  'release-world! 'register-effect! 'defeffect 'body* 'empty-inputs
                  'capture-activation 'same-activation? 'seal-owned 'open-owned]]

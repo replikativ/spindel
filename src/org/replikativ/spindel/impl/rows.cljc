@@ -370,9 +370,11 @@
 (def ^:no-doc ^:const X-KIND 12)
 (def ^:no-doc ^:const X-VALUE 13)
 (def ^:no-doc ^:const X-OPEN 14)
+(def ^:no-doc ^:const X-ACK 15)       ; bounded stream: acknowledged prefix length
 (def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: ordered map of waiting takers by edge id
-(def ^:no-doc ^:const X-MAX 16)       ; mailbox capacity (nil = unbounded) or semaphore maximum (Z#62)
-(def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox: ordered map of pending puts by edge id
+(def ^:no-doc ^:const X-MAX 16)       ; mailbox/stream capacity (nil = unbounded) or semaphore maximum (Z#62)
+(def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox/stream: ordered map of parked sends by edge id
+(def ^:no-doc ^:const X-PUSH-ORIGIN 17) ; link: ID of the bounded stream that created it
 (def ^:no-doc ^:const X-DLOG 17)      ; signal/cell: [from deltas] covering versions (from, version], or nil (§4.4)
 (def ^:no-doc ^:const X-REPLY 15)     ; deferred: true for a router's reply, read-only to callers (§4.2)
 (def ^:no-doc ^:const X-SIZE 18)
