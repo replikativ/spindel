@@ -115,3 +115,29 @@
 (deftest closing-the-creating-scope-settles-parked-appends
   #?(:clj (run-scenario owner-closes nil)
      :cljs (async done (run-scenario owner-closes done))))
+
+(defn- diff-positions [w]
+  (let [stream (sp/stream {:capacity 1})
+        head (sp/position stream)
+        child (sp/fork! w {:mergeable? true})]
+    (try
+      (sp/with-world child
+        (let [s (sp/in-world child stream)
+              _ (sp/offer! s :child)
+              {:keys [base value]} (get (sp/diff child) s)]
+          (is (= (sp/in-world child head) base))
+          (is (= (sp/position s) value))
+          (sp/release! base)
+          (sp/release! value)
+          (is (true? (sp/ack! s (sp/position s))))
+          (is (= :accepted (sp/offer! s :later)))
+          (is (true? (sp/close! s)))))
+      (finally (sp/release-world! child)))
+    (is (= :accepted (sp/offer! stream :parent)))
+    (sp/task
+     (let [[v _] (sp/await head)] (is (= :parent v)))
+     :done)))
+
+(deftest releasing-diff-positions-preserves-engine-owned-tails
+  #?(:clj (run-scenario diff-positions nil)
+     :cljs (async done (run-scenario diff-positions done))))

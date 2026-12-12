@@ -11829,8 +11829,11 @@
                                                (if (or (nil? cx) (== base (gl cx rw/VERSION)))
                                                  acc
                                                  (assoc acc (alias! w (rw/origin ident))
-                                                        {:base base-v
-                                                         :value (if (mailbox? cx) (mailbox-buffer cx) (g cx rw/X-VALUE))}))))
+                                                        (cond
+                                                          (stream? cx) {:base (public-position w base-v)
+                                                                        :value (public-position w (g cx rw/X-VALUE))}
+                                                          (mailbox? cx) {:base base-v :value (mailbox-buffer cx)}
+                                                          :else {:base base-v :value (g cx rw/X-VALUE)})))))
                                            {} (into (sorted-map) mb)))))))
 
 (defn- owner-world
