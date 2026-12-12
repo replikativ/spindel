@@ -411,7 +411,10 @@
                   top (doto (.getDeclaredField c "TOP") (.setAccessible true))]
               [ctor bindings (.get top nil) prev]))))
 
-#?(:clj (def ^:private host-frame-cache (volatile! nil)))   ; [weak source frame, weak stripping]
+;; The Jolt cache follows the caller's logical thread so background work
+;; cannot evict its frame. Both cache entries hold frames weakly.
+#?(:jolt (def ^:private ^ThreadLocal host-frame-cache (ThreadLocal.))
+   :clj (def ^:private host-frame-cache (volatile! nil)))
 #?(:clj (def ^:private host-prev-cache (volatile! nil)))    ; [weak prev frame, weak stripping]
 
 #?(:clj
@@ -440,13 +443,13 @@
    never nil (slice! would fall back to the thread's frame)."
   []
   #?(:jolt (let [f (thread-frame)
-                 c @host-frame-cache]
+                 c (.get host-frame-cache)]
              (or (when (and c (identical? f (.get (aget c 0))))
                    (.get (aget c 1)))
                  (let [stripped (jh/capture-binding-frame-without #'*world*)]
-                   (vreset! host-frame-cache
-                            (object-array [(java.lang.ref.WeakReference. f)
-                                           (java.lang.ref.WeakReference. stripped)]))
+                   (.set host-frame-cache
+                         (object-array [(java.lang.ref.WeakReference. f)
+                                        (java.lang.ref.WeakReference. stripped)]))
                    stripped)))
      :clj (let [f (thread-frame)]
             (if (nil? (.getThreadBinding ^clojure.lang.Var #'*world*))
@@ -10750,19 +10753,22 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world w h)
-  ;; under the cell monitor: a pending creation's row is set there by its
-  ;; publication, after its generation is installed
-  (let [^objects cell (.-cell ^Handle h)
-        x (rw/locking-row cell (aget cell 0))
-        ;; registered with the creation directly, never through `h`
-        reg (when-not x (:pending (aget cell 2)))]
-    (require-inherited! w (handle-family h) x)
-    (when reg (require-creator! w (aget ^objects reg 4)))
-    (when (host-released? w) (throw (released-ex)))
-    (if x
-      (alias! w (rw/origin x))
-      (do (require-unrefused! reg)
-          (pending-alias w reg (pending-creation h))))))
+  (try
+    ;; under the cell monitor: a pending creation's row is set there by its
+    ;; publication, after its generation is installed
+    (let [^objects cell (.-cell ^Handle h)
+          x (rw/locking-row cell (aget cell 0))
+          ;; registered with the creation directly, never through `h`
+          reg (when-not x (:pending (aget cell 2)))]
+      (require-inherited! w (handle-family h) x)
+      (when reg (require-creator! w (aget ^objects reg 4)))
+      (when (host-released? w) (throw (released-ex)))
+      (if x
+        (alias! w (rw/origin x))
+        (do (require-unrefused! reg)
+            (pending-alias w reg (pending-creation h)))))
+    ;; Keep the original generation live until its alias has joined.
+    (finally (hs/fence! h))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry
