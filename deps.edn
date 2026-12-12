@@ -95,6 +95,27 @@
   :sci {:extra-deps {org.replikativ/sci
                      {:mvn/version "0.15.60-replikativ.1"}}}
 
+  ;; Core test classpath and Jolt host providers for logging and SHA-256.
+  :jolt-test
+  {:extra-paths ["test"]
+   :replace-deps {org.clojure/tools.analyzer.jvm {:mvn/version "1.3.2"}
+                  org.replikativ/logging {:mvn/version "0.1.3"}
+                  org.replikativ/partial-cps {:mvn/version "0.1.74"}
+                  org.replikativ/hasch {:mvn/version "0.4.104"}
+                  org.clojure/test.check {:mvn/version "1.1.1"}
+                  io.github.jolt-lang/time
+                  {:git/url "https://github.com/jolt-lang/time"
+                   :git/sha "f90889919c3f34539baa03bf191eb56d9f9eea52"}
+                  io.github.jolt-lang/crypto
+                  {:git/url "https://github.com/jolt-lang/crypto"
+                   :git/sha "c9d7b79ed2eb406260fb8b7eb4a4f6fd0b97e4c7"}}}
+
+  ;; Add to :jolt-test to run the Yggdrasil-backed diagnostics.
+  :jolt-diagnostics
+  {:extra-deps {org.replikativ/yggdrasil
+                {:mvn/version "0.3.52"
+                 :exclusions [is.simm/partial-cps crisptrutski/boot-cljs-test]}}}
+
   :cljs {:extra-paths ["test"]
          :extra-deps {thheller/shadow-cljs {:mvn/version "3.5.5"}
                       org.clojure/test.check {:mvn/version "1.1.1"}}}

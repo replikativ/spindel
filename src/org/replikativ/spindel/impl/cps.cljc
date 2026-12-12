@@ -19,8 +19,9 @@
    misleads the walk: an effect it hides makes an effectful form look
    effect-free."
   (:require [clojure.set :as set]
-            [clojure.tools.analyzer.ast :as ana.ast]
-            [clojure.tools.analyzer.jvm :as ana.jvm]
+            #?@(:jolt [[jolt.analyzer :as jolt-ana] [jolt.host :as jolt-host]]
+                :clj [[clojure.tools.analyzer.ast :as ana.ast]
+                      [clojure.tools.analyzer.jvm :as ana.jvm]])
             [is.simm.partial-cps.ioc :as ioc]))
 
 (defn ^:no-doc local?
@@ -459,24 +460,31 @@
 ;; CLJ — tools.analyzer.jvm
 ;; =============================================================================
 
-(defn- clj-free-variables
-  "Analyse `body` with `enclosing` locals registered as `:binding` nodes;
-   return the subset of `enclosing` referenced as `:op :local` in the AST.
-   Body-internal locals are uniquified by the analyzer and so fall
-   outside `enclosing` — the intersection is exact."
-  [enclosing body]
-  (let [base   (ana.jvm/empty-env)
-        locals (into {}
-                     (map (fn [s]
-                            [s {:op :binding :name s :form s
-                                :local :let :env base :children []}]))
-                     enclosing)
-        ast    (ana.jvm/analyze body (assoc base :locals locals))]
-    (into #{}
-          (comp (filter #(= :local (:op %)))
-                (map :name)
-                (filter enclosing))
-          (ana.ast/nodes ast))))
+#?(:jolt
+   (defn- jolt-free-variables [enclosing body]
+     ;; Analyze the body as a closure over the actual enclosing locals.
+     (let [ctx (jolt-host/ctx-for-ns (str (ns-name *ns*)))
+           ast (jolt-ana/analyze-in ctx (list 'fn* [] body) {} (map name enclosing))]
+       (into #{} (comp (map symbol) (filter enclosing)) (:free-names ast))))
+   :clj
+   (defn- clj-free-variables
+     "Analyse `body` with `enclosing` locals registered as `:binding` nodes;
+      return the subset of `enclosing` referenced as `:op :local` in the AST.
+      Body-internal locals are uniquified by the analyzer and so fall
+      outside `enclosing` — the intersection is exact."
+     [enclosing body]
+     (let [base   (ana.jvm/empty-env)
+           locals (into {}
+                        (map (fn [s]
+                               [s {:op :binding :name s :form s
+                                   :local :let :env base :children []}]))
+                        enclosing)
+           ast    (ana.jvm/analyze body (assoc base :locals locals))]
+       (into #{}
+             (comp (filter #(= :local (:op %)))
+                   (map :name)
+                   (filter enclosing))
+             (ana.ast/nodes ast)))))
 
 ;; =============================================================================
 ;; CLJS — cljs.analyzer (lazily resolved)
@@ -532,7 +540,7 @@
   [env body]
   (if (:js-globals env)
     (cljs-free-variables env body)
-    (clj-free-variables (set (keys env)) body)))
+    (#?(:jolt jolt-free-variables :clj clj-free-variables) (set (keys env)) body)))
 
 (defn ^:no-doc free-variables-or-all
   "Like `free-variables` but never throws: on any analyzer failure, fall

@@ -326,18 +326,20 @@
 ;; Release/acquire on a slot of a row (an object array). Clojure cannot call
 ;; a VarHandle's signature-polymorphic access modes, so these are the fence
 ;; forms: a release fence before a plain store is setRelease, a plain load
-;; before an acquire fence is getAcquire (JDK 9 memory order modes). JS has
-;; one thread: plain.
+;; before an acquire fence is getAcquire (JDK 9 memory order modes).
+;; Jolt pairs the accesses under the array's monitor. JS has one thread.
 (defn ^:no-doc set-release!
   "Stores `v` at `i` of `a` with release semantics: a thread whose
    `get-acquire` of that slot reads `v` sees every write made before this."
   [^objects a i v]
-  #?(:clj (do (java.lang.invoke.VarHandle/releaseFence) (aset a (int i) v))
+  #?(:jolt (locking a (aset a i v))
+     :clj (do (java.lang.invoke.VarHandle/releaseFence) (aset a (int i) v))
      :cljs (aset a i v)))
 (defn ^:no-doc get-acquire
   "Reads slot `i` of `a` with acquire semantics (`set-release!`)."
   [^objects a i]
-  #?(:clj (let [v (aget a (int i))] (java.lang.invoke.VarHandle/acquireFence) v)
+  #?(:jolt (locking a (aget a i))
+     :clj (let [v (aget a (int i))] (java.lang.invoke.VarHandle/acquireFence) v)
      :cljs (aget a i)))
 (defn ^:no-doc sync-gate!
   "A volatile read of gate `lk`'s state, for its ordering only: plain writes

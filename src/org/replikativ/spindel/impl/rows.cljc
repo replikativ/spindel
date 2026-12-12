@@ -22,7 +22,8 @@
                    `(check-owned! ~s ~i))]
          (if (cljs? &env)
            `(let [~s ~row] (aset ~s ~i ~v))
-           `(let [~s ~row] ~chk (clojure.lang.RT/aset ~s (int ~i) (clojure.lang.RT/box ~v))))))
+           #?(:jolt `(let [~s ~row] ~chk (aset ~s ~i ~v))
+              :clj `(let [~s ~row] ~chk (clojure.lang.RT/aset ~s (int ~i) (clojure.lang.RT/box ~v)))))))
      ;; JVM: a Long field is unboxed inline (checkcast + longValue) instead
      ;; of a call to RT.longCast, which tiered C1 code does not inline; any
      ;; other value takes the `long` cast as before (same value or throw).
@@ -43,14 +44,16 @@
            `(let [~s ~row] (check-owned! ~s ~i) (aget ~s ~i)))
          `(g ~row ~i)))
      (defn- al [] (with-meta (gensym "l") {:tag 'java.util.ArrayList}))
+     ;; Only JVM primitive overloads need explicit boxing for Object slots.
+     (defn- boxed [v] #?(:jolt v :clj `(clojure.lang.RT/box ~v)))
      (defmacro ^:no-doc alist [] (if (cljs? &env) `(cljs.core/array) `(java.util.ArrayList. 4)))
      (defmacro ^:no-doc acount [l] (if (cljs? &env) `(.-length ~l) (let [x (al)] `(let [~x ~l] (.size ~x)))))
      (defmacro ^:no-doc anth [l i] (if (cljs? &env) `(aget ~l ~i) (let [x (al)] `(let [~x ~l] (.get ~x (int ~i))))))
-     (defmacro ^:no-doc aadd! [l v] (if (cljs? &env) `(.push ~l ~v) (let [x (al)] `(let [~x ~l] (.add ~x (clojure.lang.RT/box ~v))))))
+     (defmacro ^:no-doc aadd! [l v] (if (cljs? &env) `(.push ~l ~v) (let [x (al)] `(let [~x ~l] (.add ~x ~(boxed v))))))
      (defmacro ^:no-doc apop! [l] (if (cljs? &env) `(.pop ~l)
                                       (let [x (al)] `(let [~x ~l] (.remove ~x (int (dec (.size ~x))))))))
      (defmacro ^:no-doc aput! [l i v] (if (cljs? &env) `(aset ~l ~i ~v)
-                                          (let [x (al)] `(let [~x ~l] (.set ~x (int ~i) (clojure.lang.RT/box ~v))))))
+                                          (let [x (al)] `(let [~x ~l] (.set ~x (int ~i) ~(boxed v))))))
      (defmacro ^:no-doc aclear! [l] (if (cljs? &env) `(set! (.-length ~l) 0)
                                         (let [x (al)] `(let [~x ~l] (.clear ~x)))))
      (defmacro ^:no-doc acopy [l] (if (cljs? &env) `(.slice ~l)
