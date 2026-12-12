@@ -27,23 +27,26 @@
        :cljs (with-redefs [host/execute-surely! (fn [_ task] (schedule task))] (run)))))
 
 (deftest default-capacities-and-explicit-unbounded
-  (with-manual-world
-    true
-    (fn [w _pump]
-      (sp/with-world w
-        (doseq [m [(sp/mailbox) (sp/mailbox w) (sp/mailbox {:capacity nil})]]
-          (is (= :full (sp/offer! m :no-receiver)))
-          (is (false? (sp/post! m :no-receiver))))
-        (doseq [s [(sp/stream) (sp/stream w) (sp/stream {:id :named})]]
-          (is (every? true? (mapv #(sp/append! s %) (range 32))))
-          (is (= :full (sp/offer! s :overflow))))
-        (doseq [target [(sp/mailbox {:capacity :unbounded})
-                        (sp/stream w {:capacity :unbounded})]]
-          (is (= (repeat 64 :accepted) (mapv #(sp/offer! target %) (range 64)))))
-        (doseq [bad [0 -1 1.5 :invalid]]
-          (is (thrown? #?(:clj Exception :cljs js/Error) (sp/stream {:capacity bad}))))
-        (doseq [bad [-1 1.5 :invalid]]
-          (is (thrown? #?(:clj Exception :cljs js/Error) (sp/mailbox {:capacity bad}))))))))
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      ;; Keep GC ingress from making a host offer transiently :busy.
+      (sp/host-call!
+       w
+       (fn []
+         (doseq [m [(sp/mailbox) (sp/mailbox w) (sp/mailbox {:capacity nil})]]
+           (is (= :full (sp/offer! m :no-receiver)))
+           (is (false? (sp/post! m :no-receiver))))
+         (doseq [s [(sp/stream) (sp/stream w) (sp/stream {:id :named})]]
+           (is (every? true? (mapv #(sp/append! s %) (range 32))))
+           (is (= :full (sp/offer! s :overflow))))
+         (doseq [target [(sp/mailbox {:capacity :unbounded})
+                         (sp/stream w {:capacity :unbounded})]]
+           (is (= (repeat 64 :accepted) (mapv #(sp/offer! target %) (range 64)))))
+         (doseq [bad [0 -1 1.5 :invalid]]
+           (is (thrown? #?(:clj Exception :cljs js/Error) (sp/stream {:capacity bad}))))
+         (doseq [bad [-1 1.5 :invalid]]
+           (is (thrown? #?(:clj Exception :cljs js/Error) (sp/mailbox {:capacity bad}))))))
+      (finally (sp/release-world! w)))))
 
 (deftest offers-report-acceptance-full-and-closed
   (with-manual-world
