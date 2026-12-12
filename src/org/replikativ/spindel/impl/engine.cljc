@@ -57,14 +57,18 @@
        (try (ex-info msg data)
             (finally (set! (.-stackTraceLimit js/Error) limit))))))
 
+#?(:clj (def ^:private empty-stack-trace (make-array StackTraceElement 0)))
+
 (defn- control-ex
   "An engine control signal (cancelled, closed, released, sealed, forked,
    unborn): an ExceptionInfo without a stack trace. It is a signal, not a
    fault, and the engine makes one per affected entity: a trace each cost
    ~1.5 KB per retained row (foerster: ~150 MB)."
   [msg data]
-  #?(:jolt (ex-info msg data)
-     :clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
+  #?(:clj (let [^Throwable e (ex-info msg data)]
+            ;; An empty trace also drops Jolt's saved continuation.
+            (.setStackTrace e empty-stack-trace)
+            e)
      :cljs (traceless-ex-info msg data)))
 
 (defn ^:no-doc cancelled-ex
