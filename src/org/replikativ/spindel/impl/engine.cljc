@@ -13345,8 +13345,8 @@
         (let [r (gensym "r") e (gensym "e")
               effects (cond-> (ms/effects) task-body? (assoc `append-site! `bp-append))
               params {:r r :e e :env env :breakpoints effects :opaque-scopes ms/opaque-scopes
-                       :effect-preparations (java.util.IdentityHashMap.)
-                       :statement-offer statement-offer}]
+                      :effect-preparations (java.util.IdentityHashMap.)
+                      :statement-offer statement-offer}]
           `(fn [~r ~e] ~(ioc/invert params (register-finally env (cons 'do body) task-body?))))))
      (defn- inputs-form
        "The captured values as an array, built without an intermediate vector."
