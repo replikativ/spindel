@@ -1757,7 +1757,7 @@
         (exact (sl-run-upd x _ _ _ (keeps-run-tick x)
                  (Eq.trans (sl-record-basis x _ r _) (Eq.trans (sl-stream-rows x w _ _) h))))))
     (case [some sx]
-      (cases hk (Nat.beq (:kind sx) sk-stream))
+      (cases hk (source-compatible sx sk-stream v))
       (case [false] (simp only [t1-create-stream ht ho hk refuse]) (exact h))
       (case [true] (simp only [t1-create-stream ht ho hk accept]) (exact (sl-respawn-raw x w r fresh h))))))
 
@@ -4072,7 +4072,7 @@
         (exact (s9-run-upd _ _ _ keeps9-run-tick
                  (Eq.trans (s9-record-basis _ r _) (Eq.trans (s9-stream-rows w _ _) h))))))
     (case [some sx]
-      (cases hk (Nat.beq (:kind sx) sk-stream))
+      (cases hk (source-compatible sx sk-stream v))
       (case [false] (simp only [t1-create-stream ht ho hk refuse]) (exact h))
       (case [true] (simp only [t1-create-stream ht ho hk accept]) (exact (s9-respawn-raw w r fresh h))))))
 

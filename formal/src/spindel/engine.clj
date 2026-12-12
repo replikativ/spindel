@@ -1702,7 +1702,8 @@
            (:id r) run-tick))
 (a/defn source-compatible [x :- SourceRow, kind :- Nat, v :- Nat] Bool
   (Bool.and (Nat.beq (:kind x) kind)
-            (Bool.or (Bool.not (Nat.beq kind sk-mailbox)) (Nat.beq (:max x) v))))
+            (Bool.or (Bool.not (Bool.or (Nat.beq kind sk-mailbox) (Nat.beq kind sk-stream)))
+                     (Nat.beq (:max x) v))))
 (a/defn t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
@@ -1765,7 +1766,7 @@
     none (refuse w)
     (some r) (match (readopt-source w r fresh)
                none (if (Nat.beq fresh (:next-id w)) (accept (create-stream-in-run w r v)) (refuse w))
-               (some x) (if (Nat.beq (:kind x) sk-stream) (accept (respawn-raw w r fresh)) (refuse w)))))
+               (some x) (if (source-compatible x sk-stream v) (accept (respawn-raw w r fresh)) (refuse w)))))
 (a/defn t1-create-source [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat] Outcome
   (if (Nat.beq kind sk-stream) (t1-create-stream w st v fresh) (t1-create-nonstream w st kind v fresh)))
 (a/defn t1-create-source-top [w :- World, scope :- Nat, kind :- Nat, v :- Nat, fresh :- Nat] Outcome

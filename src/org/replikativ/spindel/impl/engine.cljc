@@ -6913,7 +6913,7 @@
 
 (defn- source-item-value
   "A creation item's initial value: opaque (interned in the log), except a
-   semaphore's permit count (Z#62) and the mailbox's optional capacity."
+   semaphore's permit count (Z#62) and optional mailbox or stream capacity."
   [kind v]
   (cond (== kind rw/SRC-SEMAPHORE) v
         (or (== kind rw/SRC-MAILBOX) (== kind rw/SRC-STREAM)) (if (nil? v) [:opaque nil] [:capacity v])

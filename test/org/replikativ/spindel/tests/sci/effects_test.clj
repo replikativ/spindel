@@ -48,6 +48,22 @@
          (is (= true (v sender))))
        (finally (core/release-world! w))))))
 
+(deftest bounded-stream-append-from-sci
+  (checked
+   (let [w (s/vworld)
+         stream (core/stream w {:capacity 1})
+         ctx (s/interpreter {:bindings {'stream stream}})]
+     (try
+       (is (= :accepted (core/offer! stream :first)))
+       (let [tail (core/position stream)
+             writer (ev w ctx "(require '[org.replikativ.spindel.core :refer [append!]])
+                               (task (append! stream :second))")]
+         (is (= :full (core/offer! stream :bypass)))
+         (is (true? (core/ack! stream tail)))
+         (is (true? (v writer)))
+         (is (= :second (first (v (core/with-world w (core/task (core/await tail))))))))
+       (finally (core/release-world! w))))))
+
 (deftest mailbox-select-from-sci
   (checked
    (let [w (s/vworld)
