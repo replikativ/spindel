@@ -40,6 +40,16 @@
     (is (empty? (:skipped res)) (pr-str (:skipped res)))
     (is (zero? (:resyncs res)))
     (is (empty? (:divergences res)) (pr-str (take 2 (:divergences res))))
+    (let [first-write (first (keep-indexed #(when (= :append (first (:item %2))) %1) log))
+          full (first (filter #(= :full (:reason %)) log))
+          corrupt (conj (subvec log 0 first-write) full)]
+      (is (some #(= first-write (:commit %)) (:divergences (replay corrupt)))))
+    (is (= [true true false] (mapv second (mapcat :stream-deliveries log))))
+    (doseq [[j entry] (map-indexed vector log)
+            :when (seq (:stream-deliveries entry))
+            corrupt [(update-in log [j :stream-deliveries 0 1] not)
+                     (update-in log [j :stream-deliveries] pop)]]
+      (is (some #(= j (:commit %)) (:divergences (replay corrupt)))))
     (doseq [corrupt [(update-in log [i :item 3] inc)
                      (update-in log [i :item 4] pop)
                      (assoc-in log [i :item 4 0 0] 9999)]]

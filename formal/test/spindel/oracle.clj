@@ -1158,6 +1158,29 @@
                                        sender (dec (:send-code sender))
                                        :else :closed)]))))))))
 
+;; Reconstruct the writers from the pre-state, independently of the
+;; activation results logged by the engine. A scope can close a writer’s
+;; stream and cancel that writer in the same item.
+(defn- stream-delivery-diffs [before after {:keys [item accepted stream-deliveries]}]
+  (when accepted
+    (let [[tag x _ _ writes] item
+          logged (set (map first stream-deliveries))
+          writers (for [e (sort-by :id (:edges before))
+                        :when (and (pos? (:send-code e)) (en/waiter-ok before (:debtor e) e))
+                        :let [s (s/source-find before (:debtor e))]
+                        :when (and (= s/sk-stream (:kind s)) (:open s))]
+                    [(:id s) (:run (s/act-find before (:creditor e)))])
+          refill (when (= tag :stream-ack)
+                   (take (count writes) (for [[id run] writers :when (= id x)] [run true])))
+          closed (for [[id run] writers
+                       :when (and (not (:open (s/source-find after id)))
+                                  (or (logged run) (= s/act-active (:act (s/run-find after run)))))]
+                   [run false])
+          expected (vec (sort-by first (concat refill closed)))
+          actual (vec (sort-by first stream-deliveries))]
+      (when (not= actual expected)
+        [{:table :stream-deliveries :engine actual :model expected}]))))
+
 (defn- mail-diffs [before after {:keys [item proj accepted mail-deliveries mail-closures]}]
   (when (and accepted (contains? proj :mailboxes))
     (let [op (first item)
@@ -1641,6 +1664,7 @@
                 [operations issue] (check-operation (:operations acc) w0 world-id item accepted (:adapter-starts entry))
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
+                     credit-format? (into (stream-delivery-diffs w0 w1 entry))
                      mail-format? (into (mail-diffs w0 w1 entry))
                      ;; a lexical item runs no close obligation in the model
                      (seq (:supply entry)) (into (supply-diffs (:supply entry) {}))
@@ -1766,12 +1790,19 @@
                                                               {:world (:world s1) :supply {}} first-items))))))
                 sup (into (vec sup) (map (fn [it] {:table :supply :id (second it) :field :refused-ev :engine it :model nil})) ev-refused)
                 sup (cond-> sup
+                      ;; A refused append carries no fresh link id. Check
+                      ;; its capacity decision independently of allocation.
+                      (and credit-format? (not accepted) (= :append (first item)) (= :full (:reason entry))
+                           (let [source (s/source-find w0 (second item))]
+                             (or (not source) (not (stream/credit-open source)) (stream/stream-room source))))
+                      (conj {:table :stream-credit :field :spurious-full})
                       (and credit-format? accepted
                            (not (and (contains? proj :stream-credit) (contains? proj :credit-positions))))
                       (conj {:table :stream-credit :field :missing-projection})
                       (and mail-format? accepted
                            (not (and (contains? proj :mailboxes) (contains? proj :pending-puts))))
                       (conj {:table :mailboxes :field :missing-projection})
+                      credit-format? (into (stream-delivery-diffs w0 w1 entry))
                       mail-format? (into (mail-diffs w0 w1 entry)))
                 ds (into (if proj (diff proj (world->proj w1)) []) sup)
                 dq (when (seq ds) (into (diff (world->proj (resync proj)) (world->proj w1)) sup))

@@ -1979,6 +1979,11 @@
          (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
                     (== rw/ACT-PARKED (gl r rw/R-ACT)))
            (slot-fill! w cred e res)
+           (when (and sending? (stream? (rv w (g e rw/E-DEBTOR))))
+             (let [[v err?] (g cred rw/A-RESULT)]
+               (s! w rw/W-MAIL-DELIVERIES
+                   (update (g w rw/W-MAIL-DELIVERIES) :stream-deliveries
+                           (fnil conj []) [(id-of r) (if (and (not err?) (boolean? v)) v :invalid)]))))
            (when (and (logging? w) (mailbox? (rv w (g e rw/E-DEBTOR))))
              (let [[result err?] (g cred rw/A-RESULT)
                    select? (= :select (g cred rw/A-MODE))
