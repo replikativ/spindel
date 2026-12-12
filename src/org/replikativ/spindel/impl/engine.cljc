@@ -15,7 +15,8 @@
   ;; The public keywords are spelled out, not aliased through `:as-alias`:
   ;; ClojureScript's macro autoloading copies an `:as-alias` of a namespace
   ;; with macros (the facade) into `:require-macros` and refuses the duplicate.
-  (:require [org.replikativ.spindel.impl.rows :as rw
+  (:require #?(:jolt [jolt.host :as jh])
+            [org.replikativ.spindel.impl.rows :as rw
              #?@(:clj [:refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]])]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.host :as hs]
@@ -62,7 +63,8 @@
    fault, and the engine makes one per affected entity: a trace each cost
    ~1.5 KB per retained row (foerster: ~150 MB)."
   [msg data]
-  #?(:clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
+  #?(:jolt (ex-info msg data)
+     :clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
      :cljs (traceless-ex-info msg data)))
 
 (defn ^:no-doc cancelled-ex
@@ -437,7 +439,16 @@
    never pops below its run's frame. Unchanged when `*world*` is not bound;
    never nil (slice! would fall back to the thread's frame)."
   []
-  #?(:clj (let [f (thread-frame)]
+  #?(:jolt (let [f (thread-frame)
+                 c @host-frame-cache]
+             (or (when (and c (identical? f (.get (aget c 0))))
+                   (.get (aget c 1)))
+                 (let [stripped (jh/capture-binding-frame-without #'*world*)]
+                   (vreset! host-frame-cache
+                            (object-array [(java.lang.ref.WeakReference. f)
+                                           (java.lang.ref.WeakReference. stripped)]))
+                   stripped)))
+     :clj (let [f (thread-frame)]
             (if (nil? (.getThreadBinding ^clojure.lang.Var #'*world*))
               f
               ;; creations in a loop under one binding see one frame: the last
