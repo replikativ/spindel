@@ -81,8 +81,8 @@
   ([] (closed-ex nil))
   ([arm-index]
    (hs/engine-made! (control-ex "source closed"
-                               (cond-> {:type :org.replikativ.spindel.core/closed}
-                                 (some? arm-index) (assoc :arm-index arm-index)))
+                                (cond-> {:type :org.replikativ.spindel.core/closed}
+                                  (some? arm-index) (assoc :arm-index arm-index)))
                     :closed)))
 
 (defn ^:no-doc released-ex

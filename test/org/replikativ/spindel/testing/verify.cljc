@@ -608,6 +608,17 @@
                                          {:origin origin :run (id r) :region region :sequence sequence
                                           :target target :operation operation :joining joining :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))
+     :mailboxes (into (sorted-map)
+                      (for [x (get by rw/T-SOURCE)
+                            :when (== rw/SRC-MAILBOX (long (f x rw/X-KIND)))]
+                        [(id x) {:capacity (f x rw/X-MAX)
+                                 :queue (mapv #(intern! w %) (engine/mailbox-buffer x))}]))
+     :pending-puts (into (sorted-map)
+                         (for [e (get by rw/T-EDGE)
+                               :when (== rw/EK-WAIT (long (f e rw/E-KIND)))
+                               :let [put (f e rw/E-PUT)]
+                               :when put]
+                           [(id e) (intern! w (first put))]))
      :sources (tbl rw/T-SOURCE
                    (fn [x] (let [kind (long (f x rw/X-KIND))
                                  row-of (fn [h] (when h (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.impl.engine.Handle h :cljs ^engine/Handle h)) 0)))]
@@ -615,6 +626,7 @@
                                       :kind (rw/kind-names kind)
                                       ;; a stream's state is its tail link's handle: projected as :tail
                                       :state (cond (== kind rw/SRC-STREAM) nil
+                                                   (== kind rw/SRC-MAILBOX) 0
                                                    ;; a semaphore's state is its raw permit count (Z#62)
                                                    (== kind rw/SRC-SEMAPHORE) (f x rw/X-VALUE)
                                                    ;; C0: a realized link's payload, apart from the next link's
