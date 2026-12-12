@@ -1915,7 +1915,10 @@
   "Credit is earned by a successful link delivery, never by demand,
    readiness, or a losing arm. Record the position for this turn."
   [w d res]
-  (when (and (link? d) (g d rw/X-PUSH-ORIGIN) (not (nth res 1)) (some? (nth res 0)))
+  (when (and (link? d) (g d rw/X-PUSH-ORIGIN)
+             ;; Pull links use this slot for the numeric X-RETRIED marker.
+             (not (number? (g d rw/X-PUSH-ORIGIN)))
+             (not (nth res 1)) (some? (nth res 0)))
     (s! w rw/W-STREAM-READS (conj (or (g w rw/W-STREAM-READS) []) d)))
   res)
 
@@ -5542,7 +5545,14 @@
             (when (and (g row rw/K-DONE) (not (held? w row)) (nil? (pk w (g row rw/K-RUN))))
               (unregister! w (rv w x0)))))
         (source? row)
-        (when-not (held? w row) (unregister! w (rv w x0)))
+        (when-not (held? w row)
+          (let [x (rv w x0)]
+            ;; A bounded link points back to its stream. Once the producer
+            ;; retires, keep the tail row for scope close, but drop its handle
+            ;; so the registry cannot keep the tail generation alive via x.
+            (when (and (stream? x) (g x rw/X-MAX))
+              (s! x rw/X-VALUE (handle-row w (g x rw/X-VALUE))))
+            (unregister! w x)))
         (== rw/T-ROUTER (gl row rw/TYPE))
         (when-not (held? w row) (remove-router! w (rv w x0)))))))
 
