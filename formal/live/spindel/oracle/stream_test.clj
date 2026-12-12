@@ -1,0 +1,85 @@
+(ns spindel.oracle.stream-test
+  (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.oracle :as oracle]))
+
+(defn- history []
+  (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream {:capacity 2})
+              head (sp/position s)]
+          (is (= :accepted (sp/offer! s nil)))
+          (is (= :accepted (sp/offer! s :second)))
+          (is (= :full (sp/offer! s :full)))
+          (let [a (sp/task (sp/append! s :third))
+                b (sp/task (sp/append! s :fourth))
+                c (sp/task (sp/append! s :closed))
+                tail (sp/position s)]
+            (is (true? (sp/ack! s tail)))
+            (is (false? (sp/ack! s tail)))
+            (is (true? (sp/value a 5000 ::timeout)))
+            (is (true? (sp/value b 5000 ::timeout)))
+            (is (true? (sp/close! s)))
+            (is (false? (sp/value c 5000 ::timeout)))
+            (is (= [nil :second :third :fourth]
+                   (sp/value (sp/task (loop [p head acc []]
+                                        (if-let [[v next] (sp/await p)]
+                                          (recur next (conj acc v)) acc))) 5000 ::timeout))))))
+      (finally
+        (sp/release-world! w)
+        (is (true? (sp/await-complete w 5000 ::timeout)))))
+    (verify/log w)))
+
+(deftest credit-refill-replays
+  (let [log (history)
+        replay #(oracle/replay % :strict? true :logged-only? true)
+        res (replay log)
+        i (first (keep-indexed #(when (= :stream-ack (first (:item %2))) %1) log))]
+    (is (empty? (:skipped res)) (pr-str (:skipped res)))
+    (is (zero? (:resyncs res)))
+    (is (empty? (:divergences res)) (pr-str (take 2 (:divergences res))))
+    (doseq [corrupt [(update-in log [i :item 3] inc)
+                     (update-in log [i :item 4] pop)
+                     (assoc-in log [i :item 4 0 0] 9999)]]
+      (is (some #(= i (:commit %)) (:divergences (replay corrupt)))))))
+
+(defn check []
+  (let [{:keys [fail error] :as result} (clojure.test/run-tests 'spindel.oracle.stream-test)]
+    (assoc result :status (if (zero? (+ fail error)) :pass :divergence))))
+
+(deftest forked-refill-uses-independent-credit
+  (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})
+        child (volatile! nil)]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream {:capacity 10})
+              _ (dotimes [i 10] (is (= :accepted (sp/offer! s i))))
+              tail (sp/position s)
+              writers (mapv (fn [i] (sp/task (sp/append! s i))) (range 11))
+              fork (vreset! child (sp/fork! w))]
+          (sp/with-world fork
+            (sp/cancel-task! (sp/in-world fork (first writers)))
+            (is (true? (sp/ack! (sp/in-world fork s) (sp/in-world fork tail))))
+            (is (true? (sp/value (sp/in-world fork (last writers)) 5000 ::timeout))))
+          (is (= :full (sp/offer! s :still-full)))
+          (is (true? (sp/ack! s tail)))
+          (is (true? (sp/value (first writers) 5000 ::timeout)))
+          (sp/close! s)
+          (is (false? (sp/value (last writers) 5000 ::timeout)))))
+      (finally
+        (doseq [world [@child w] :when world]
+          (sp/release-world! world)
+          (is (true? (sp/await-complete world 5000 ::timeout))))))
+    (let [parent (verify/log w)
+          i (first (keep-indexed #(when (= :fork-host (first (:item %2))) %1) parent))
+          family {1 {:kind :root :log parent}
+                  2 {:kind :fork-host :engine-id (second (:item (nth parent i)))
+                     :from 1 :at i :log (verify/log @child)}}
+          results (oracle/replay-family family :strict? true :logged-only? true)]
+      (is (= #{1 2} (set (keys results))))
+      (doseq [[id {:keys [res]}] results]
+        (is (empty? (:skipped res)))
+        (is (zero? (:resyncs res)))
+        (is (empty? (:divergences res)) (pr-str [id (first (:divergences res))]))))))

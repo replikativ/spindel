@@ -7650,16 +7650,17 @@
 
 (defn- append-link!
   "Creates the next tail and realizes the current one inside the caller's item."
-  [w x v]
-  (let [t (row-of (g x rw/X-VALUE))
-        [_ _ _ sid i] (g t rw/X-REALIZE)
-        nh (new-link! w [nil nil nil sid (inc (long i))] nil)]
-    (when-let [origin (g t rw/X-PUSH-ORIGIN)]
-      (s! (row-of nh) rw/X-PUSH-ORIGIN origin))
-    (s! x rw/X-VALUE nh)
-    (s! x rw/VERSION (inc (gl x rw/VERSION)))
-    (realize! w t [v nh])
-    nh))
+  ([w x v] (append-link! w x v (alloc-id! w)))
+  ([w x v link-id]
+   (let [t (row-of (g x rw/X-VALUE))
+         [_ _ _ sid i] (g t rw/X-REALIZE)
+         nh (new-link! w [nil nil nil sid (inc (long i))] nil link-id)]
+     (when-let [origin (g t rw/X-PUSH-ORIGIN)]
+       (s! (row-of nh) rw/X-PUSH-ORIGIN origin))
+     (s! x rw/X-VALUE nh)
+     (s! x rw/VERSION (inc (gl x rw/VERSION)))
+     (realize! w t [v nh])
+     nh)))
 
 (defn- stream-ended? [w x]
   (or (closed? x) (not (g (rv w (g w rw/W-ROOT)) rw/S-OPEN))))
@@ -7721,14 +7722,19 @@
 (declare preflight-operands!)
 
 (defn- refill-stream! [w x]
-  (loop [appends []]
-    (if-let [entry (when (stream-room? x) (first (g x rw/X-PUTTERS)))]
-      (let [sender (rv w (val entry))
-            v (nth (g sender rw/E-PUT) 0)
-            nh (append-link! w x v)]
-        (fire-wait! w sender [true false])
-        (recur (conj appends [[:opaque v] (handle-id nh)])))
-      appends)))
+  ;; All links of one acknowledgment belong to a single commit. Reserve
+  ;; their ids together so a sibling world cannot interleave allocations.
+  (let [room (- (gl x rw/X-MAX) (- (gl x rw/VERSION) (gl x rw/X-ACK)))
+        n (min room (count (g x rw/X-PUTTERS)))
+        start (if (pos? n) (alloc-ids! w n) 0)]
+    (loop [i 0 appends []]
+      (if (< i n)
+        (let [sender (rv w (val (first (g x rw/X-PUTTERS))))
+              v (nth (g sender rw/E-PUT) 0)
+              nh (append-link! w x v (+ start i))]
+          (fire-wait! w sender [true false])
+          (recur (inc i) (if (logging? w) (conj appends [[:opaque v] (handle-id nh)]) appends)))
+        appends))))
 
 (defn ^:no-doc ack!
   "Acknowledges every element before `next-position` on a bounded push

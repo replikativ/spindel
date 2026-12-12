@@ -492,6 +492,9 @@
 (defn- run-check! [arg]
   (let [options (if arg (edn/read-string arg) {})
         summary (cond
+                  (:stream-credit? options)
+                  ((requiring-resolve 'spindel.oracle.stream-test/check))
+
                   (:mailbox? options)
                   ((requiring-resolve 'spindel.oracle.mailbox-test/check))
 

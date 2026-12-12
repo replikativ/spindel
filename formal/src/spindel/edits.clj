@@ -202,7 +202,7 @@
   (SourceRow.mk id owner sk-link 0 0 true 1 (List.nil Nat) 0 0 tail false 0))
 ;; a new stream: its first tail link is the next id (allocated right after it, in the same item)
 (a/defn new-stream [id :- Nat, owner :- Nat, v :- Nat] SourceRow
-  (SourceRow.mk id owner sk-stream v 0 true 1 (List.nil Nat) 0 0 (+ id 1) false 0))
+  (SourceRow.mk id owner sk-stream 0 0 true 1 (List.nil Nat) 0 0 (+ id 1) false v))
 ;; demand starts the realizer task k
 (a/defn link-set-rtask [k :- Nat, s :- SourceRow] SourceRow
   (SourceRow.mk (:id s) (:owner s) (:kind s) (:state s) (:version s) (:open s) (:handles s) (:queue s)
