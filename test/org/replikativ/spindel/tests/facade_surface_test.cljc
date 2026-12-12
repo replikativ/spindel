@@ -122,7 +122,7 @@
 #?(:cljs
    (deftest the-cljs-facade-is-exactly-the-table
      (let [publics (set (keys (ns-publics 'org.replikativ.spindel.core)))]
-       (is (= 129 (count publics)))
+       (is (= 128 (count publics)))
        (is (= (reduce disj functions jvm-only) publics))
        (is (not (contains? publics 'value)))
        (is (not-any? publics (keys hidden)))
