@@ -485,15 +485,15 @@
 
 (defn- reduce-source [f init src]
   (fold-spin [src [f init] [init src]]
-    (loop [[acc p] (engine/fold-state)]
-      (if p
-        (if-let [[v nx] (await p)]
-          (let [first? (identical? acc none)
-                a (if first? v (f acc v))]
-            (recur (engine/advance-fold!
-                    (if (and (not first?) (reduced? a)) [@a nil] [a nx]))))
-          (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
-        acc))))
+             (loop [[acc p] (engine/fold-state)]
+               (if p
+                 (if-let [[v nx] (await p)]
+                   (let [first? (identical? acc none)
+                         a (if first? v (f acc v))]
+                     (recur (engine/advance-fold!
+                             (if (and (not first?) (reduced? a)) [@a nil] [a nx]))))
+                   (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
+                 acc))))
 
 (defn ^:no-doc reduce
   "A lazy, memoized computation reducing an immutable sequence. A pure
@@ -598,17 +598,17 @@
   (let [ops (stage-ops xf)
         p0 (user-source :transduce src)]
     (fold-spin [p0 [xf f seed? init] {:start p0}]
-      (let [saved (engine/fold-state)]
-        (loop [st (if-let [p (:start saved)] (staged ops p (if seed? init (f))) saved)]
-          (if (contains? st :result)
-            (:result st)
-            (let [[tag next-st] (drive ops f st)]
-              (case tag
-                :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
-                :need (let [ready (engine/advance-fold! next-st)]
-                        (if-let [[v nx] (await (:src ready))]
-                          (recur (fed ready v nx))
-                          (recur (source-ended ready))))))))))))
+               (let [saved (engine/fold-state)]
+                 (loop [st (if-let [p (:start saved)] (staged ops p (if seed? init (f))) saved)]
+                   (if (contains? st :result)
+                     (:result st)
+                     (let [[tag next-st] (drive ops f st)]
+                       (case tag
+                         :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
+                         :need (let [ready (engine/advance-fold! next-st)]
+                                 (if-let [[v nx] (await (:src ready))]
+                                   (recur (fed ready v nx))
+                                   (recur (source-ended ready))))))))))))
 
 (defn ^:no-doc transduce
   "A computation of reducing `src` through the Stage `xf` with `f`, as
