@@ -385,7 +385,7 @@
 ;; Link (an async-sequence position, C0): X-VALUE is [v next-handle], nil (the
 ;; end) or a failure box once VERSION is 1. Reuses the mailbox/semaphore slots.
 (def ^:no-doc ^:const X-RTASK 15)     ; link: the running realizer task, or nil
-(def ^:no-doc ^:const X-REALIZE 16)   ; link: [f s frame stream-id index]; f nil for a push link
+(def ^:no-doc ^:const X-REALIZE 16)   ; link: [f s frame stream-id index] plus subscription id when present
 (def ^:no-doc ^:const X-RETRIED 17)   ; link: the id of the world that spent its ::forked retry (B3), or nil
 
 ;; Router (§4.3): a debtor-shaped row (REMOVED, REFS, HANDLES, HREF), so its

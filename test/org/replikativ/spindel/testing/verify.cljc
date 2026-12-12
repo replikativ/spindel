@@ -551,6 +551,7 @@
   (let [reg (rows w)
         reg-map (f w rw/W-REG)
         by (group-by t reg)
+        row-of (fn [h] (when h (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.impl.engine.Handle h :cljs ^engine/Handle h)) 0)))
         tbl (fn [type f] (into (sorted-map) (map (fn [r] [(id r) (f r)])) (get by type)))]
     {:scopes (merge
               ;; run scopes not materialized yet (their ids come from the run, Z#26 parent)
@@ -613,11 +614,19 @@
                                    :when (== rw/SRC-LINK (long (f x rw/X-KIND)))
                                    :let [origin (row-id (f x rw/X-PUSH-ORIGIN))]
                                    :when (and origin (hs/mget reg-map origin))]
-                               [(id x) [origin (nth (f x rw/X-REALIZE) 4)]]))
+                               [(id x) (into [origin] (subvec (f x rw/X-REALIZE) 4))]))
      :stream-credit (into (sorted-map)
                           (for [x (get by rw/T-SOURCE)
                                 :when (and (== rw/SRC-STREAM (long (f x rw/X-KIND))) (some? (f x rw/X-MAX)))]
-                            [(id x) {:capacity (f x rw/X-MAX) :read (f x rw/X-READ)}]))
+                            [(id x) (let [state (f x rw/X-READ)
+                                         capacity (f x rw/X-MAX)]
+                                     (if (map? state)
+                                       (let [members (into (sorted-map)
+                                                           (for [[sid {:keys [read owner tail]}] (:members state)]
+                                                             [sid {:read read :owner (row-id owner) :tail (id (row-of tail))}]))]
+                                         {:capacity capacity :high (:high state) :subscribers members
+                                          :read (reduce min (:high state) (map :read (vals members)))})
+                                       {:capacity capacity :read state}))]))
      :mailboxes (into (sorted-map)
                       (for [x (get by rw/T-SOURCE)
                             :when (== rw/SRC-MAILBOX (long (f x rw/X-KIND)))]
@@ -630,8 +639,7 @@
                                :when put]
                            [(id e) (intern! w (first put))]))
      :sources (tbl rw/T-SOURCE
-                   (fn [x] (let [kind (long (f x rw/X-KIND))
-                                 row-of (fn [h] (when h (aget ^objects (.-cell #?(:clj ^org.replikativ.spindel.impl.engine.Handle h :cljs ^engine/Handle h)) 0)))]
+                   (fn [x] (let [kind (long (f x rw/X-KIND))]
                              (cond-> {:owner (owner-id w (f x rw/OWNER))
                                       :kind (rw/kind-names kind)
                                       ;; a stream's state is its tail link's handle: projected as :tail

@@ -2332,16 +2332,18 @@
        (when (and p (g (peek-row w p) rw/S-DEAD)) (s! (rv w p) rw/S-DEAD false))
        (purple! w p))
      (s! s rw/S-OPEN false)
-     (when-let [subs (g s rw/S-SUBSCRIPTIONS)]
-       (s! s rw/S-SUBSCRIPTIONS nil)
-       (doseq [[id ref] subs]
-         (when-let [x (hs/deref-weak ref)]
-           (retire-subscription! w x id))))
+     ;; Close owned streams before a departing subscriber can admit a
+     ;; waiting writer. Only streams surviving this scope may refill.
      (when-let [xs (g s rw/S-SOURCES)]
        (s! s rw/S-SOURCES nil)
        (dotimes [i (acount xs)]
         ;; resolve after the weak deref: the reference may name a basis row
          (when-let [x (rv w (hs/deref-weak (anth xs i)))] (close-source! w x))))
+     (when-let [subs (g s rw/S-SUBSCRIPTIONS)]
+       (s! s rw/S-SUBSCRIPTIONS nil)
+       (doseq [[id ref] subs]
+         (when-let [x (hs/deref-weak ref)]
+           (retire-subscription! w x id))))
      (when (pos? (hs/oset-count (g s rw/S-TASKS)))
        (doseq [t (hs/oset-vals (g s rw/S-TASKS))]
          (when-let [r (rv w (g (rv w t) rw/K-RUN))]
@@ -7498,7 +7500,8 @@
 (defn- new-link!
   "A link in `w`'s root scope, returned as its handle (a position): the top
    handle `top` when given, else a new one. `spec` is [f s frame stream-id
-   index] (f nil for a push link; stream-id nil: an automatic id from the
+   index] with an optional subscription ID for push links (f nil for a push
+   link; stream-id nil: an automatic id from the
    link's own ID). It is
    retained by its positions and the chain that reaches it. It makes no
    item: the operation that creates it commits it (C0, one item each)."
@@ -7786,10 +7789,14 @@
     (realize! w t [v nh])
     nh))
 
+(defn- link-count [x]
+  (let [state (g x rw/X-READ)]
+    (if (map? state) (inc (count (:members state))) 1)))
+
 (defn- append-link!
   "All tails are realized in the same transition. Only the payload is shared;
    distinct links let ordinary delivery (including selection) name a reader."
-  ([w x v] (append-link! w x v (alloc-id! w)))
+  ([w x v] (append-link! w x v (alloc-ids! w (link-count x))))
   ([w x v link-id]
    (let [nh (extend-tail! w (g x rw/X-VALUE) v link-id)
          state (g x rw/X-READ)]
@@ -7799,9 +7806,11 @@
        (s! x rw/X-READ
            (update state :members
                    (fn [members]
-                     (reduce-kv (fn [m id {:keys [tail]}]
-                                  (assoc-in m [id :tail] (extend-tail! w tail v (alloc-id! w))))
-                                members members)))))
+                     (loop [entries (seq members) m members next-id (inc link-id)]
+                       (if-let [[id {:keys [tail]}] (first entries)]
+                         (recur (next entries) (assoc-in m [id :tail] (extend-tail! w tail v next-id))
+                                (inc next-id))
+                         m))))))
      nh)))
 
 (defn- stream-ended? [w x]
@@ -7866,12 +7875,13 @@
   ;; their ids together so a sibling world cannot interleave allocations.
   (let [room (- (gl x rw/X-MAX) (- (gl x rw/VERSION) (long (credit-prefix (g x rw/X-READ)))))
         n (min room (count (g x rw/X-PUTTERS)))
-        start (if (pos? n) (alloc-ids! w n) 0)]
+        width (link-count x)
+        start (if (pos? n) (alloc-ids! w (* n width)) 0)]
     (loop [i 0 appends []]
       (if (< i n)
         (let [sender (rv w (val (first (g x rw/X-PUTTERS))))
               v (nth (g sender rw/E-PUT) 0)
-              nh (append-link! w x v (+ start i))]
+              nh (append-link! w x v (+ start (* width i)))]
           (fire-wait! w sender [true false])
           (recur (inc i) (if (logging? w) (conj appends [[:opaque v] (handle-id nh)]) appends)))
         appends))))
@@ -7884,6 +7894,12 @@
            (-> state (update :high max index) (assoc-in [:members id :read] index))))
     (> index (:high state)) (assoc state :high index)))
 
+(defn- queue-refill! [w x]
+  ;; Scope retirement can be part of cancelling an entire task subtree.
+  ;; Its other wait edges must be withdrawn before a writer can win.
+  (when (seq (g x rw/X-PUTTERS))
+    (s! w rw/W-STREAM-READS (conj (or (g w rw/W-STREAM-READS) []) x))))
+
 (defn ^:no-doc flush-stream-reads!
   "Run after the delivering commit, before scheduling or calling the host.
    Each refill can deliver another pending read, so drain iteratively."
@@ -7891,19 +7907,22 @@
   (loop []
     (when-let [reads (g w rw/W-STREAM-READS)]
       (s! w rw/W-STREAM-READS nil)
-      (doseq [link reads]
-        (let [origin (g link rw/X-PUSH-ORIGIN)
+      (doseq [row reads]
+        (let [link (when (link? row) row)
+              origin (if link (g link rw/X-PUSH-ORIGIN) row)
               source (peek-row w origin)
-              spec (g link rw/X-REALIZE)
-              index (inc (long (nth spec 4)))
-              advanced (advance-reader (g source rw/X-READ) (nth spec 5 nil) index)]
+              spec (when link (g link rw/X-REALIZE))
+              index (when link (inc (long (nth spec 4))))
+              advanced (when link (advance-reader (g source rw/X-READ) (nth spec 5 nil) index))]
           (when (and (not (g source rw/REMOVED)) (not (stream-ended? w source))
-                     advanced)
+                     (if link advanced (and (seq (g source rw/X-PUTTERS)) (stream-room? source))))
             (let [x (rv w origin)]
-              (s! x rw/X-READ advanced)
+              (when link (s! x rw/X-READ advanced))
               (let [appends (refill-stream! w x)]
                 (rule-r! w)
-                (cond (logging? w) (log-commit! w [:stream-read (id-of x) (id-of link) index appends])
+                (cond (logging? w) (log-commit! w (if link
+                                                    [:stream-read (id-of x) (id-of link) index appends]
+                                                    [:stream-refill (id-of x) appends]))
                       (g w rw/W-REG) (reg-commit! w)))))))
       (recur))))
 
@@ -7950,44 +7969,58 @@
         (forget-subscription! w owner id)
         (finish-tail! w tail nil)
         (s! x rw/X-READ (update (g x rw/X-READ) :members dissoc id))
-        (when-not (or (g x rw/REMOVED) (stream-ended? w x))
-          (refill-stream! w x))
+        (queue-refill! w x)
         true))))
+
+(defn- own-subscription! [owner x id]
+  ;; A subscriber scope may outlive many producers. As with S-SOURCES,
+  ;; periodically remove dead weak entries. Visit live entries in id order.
+  (let [entries (or (g owner rw/S-SUBSCRIPTIONS) (sorted-map))
+        n (count entries)
+        entries (if (and (>= n 8) (zero? (bit-and n (dec n))))
+                  (into (sorted-map) (filter (fn [[_ ref]] (hs/deref-weak ref))) entries)
+                  entries)]
+    (s! owner rw/S-SUBSCRIPTIONS (assoc entries id (hs/weak (rw/origin x))))))
+
+(declare host-call-for!)
 
 (defn ^:no-doc subscribe
   "Join a bounded :all stream at its current tail. The returned position and
    all its successors share one subscription. The enclosing task scope owns
    it. Host subscriptions last until unsubscribe!, stream close or world exit.
-   Joining skips earlier records and can unblock a full, unobserved stream."
+   Joining skips earlier records and can unblock a full, unobserved stream.
+   JVM interruption withdraws a queued subscription. Once it starts,
+   the caller receives the result with its interrupt status restored."
   [h]
+  (require-body!)
   (admit-kind! h :subscribe)
   (admit-sync! :subscribe h)
   (let [w (world-of h)]
-    (host-call!
-     w (fn []
-         (admit-change! w)
-         (let [x (require-row-kind :subscribe (row-of h))
-               state (g x rw/X-READ)
-               r (processing-run*)]
-           (when-not (and (map? state) (not (stream-ended? w x)))
-             (throw (invalid-ex :subscribe "subscribe requires an open :all stream")))
-           (when (and r (or (not (valid-run)) (comp? (peek-row w (g r rw/R-OF)))))
-             (throw (invalid-ex :subscribe "subscribe requires a task or host")))
-           (let [owner (when r (current-scope! w r))
-                 index (gl x rw/VERSION)
-                 id (alloc-id! w)
-                 spec (g (row-of (g x rw/X-VALUE)) rw/X-REALIZE)
-                 tail (new-link! w (conj spec id) nil id)
-                 member {:owner owner :tail tail :read index}
-                 p (public-position w tail)]
-             (s! (row-of tail) rw/X-PUSH-ORIGIN (rw/origin x))
-             (when owner
-               (s! owner rw/S-SUBSCRIPTIONS
-                   (assoc (g owner rw/S-SUBSCRIPTIONS) id (hs/weak (rw/origin x)))))
-             (s! x rw/X-READ (-> state (assoc :high index) (assoc-in [:members id] member)))
-             (refill-stream! w x)
-             (commit! w [:subscribe (id-of x) id])
-             p))))))
+    (host-call-for!
+     :subscribe w
+     (fn []
+       (admit-change! w)
+       (when (host-released? w) (throw (released-ex)))
+       (let [x (require-row-kind :subscribe (row-of h))
+             state (g x rw/X-READ)
+             r (processing-run*)]
+         (when-not (and (map? state) (not (stream-ended? w x)))
+           (throw (invalid-ex :subscribe "subscribe requires an open :all stream")))
+         (when (and r (or (not (valid-run)) (comp? (peek-row w (g r rw/R-OF)))))
+           (throw (invalid-ex :subscribe "subscribe requires a task or host")))
+         (let [owner (when r (current-scope! w r))
+               index (gl x rw/VERSION)
+               id (alloc-id! w)
+               spec (g (row-of (g x rw/X-VALUE)) rw/X-REALIZE)
+               tail (new-link! w (conj spec id) nil id)
+               member {:owner owner :tail tail :read index}
+               p (public-position w tail)]
+           (s! (row-of tail) rw/X-PUSH-ORIGIN (rw/origin x))
+           (when owner (own-subscription! owner x id))
+           (s! x rw/X-READ (-> state (assoc :high index) (assoc-in [:members id] member)))
+           (queue-refill! w x)
+           (commit! w [:subscribe (id-of x) id (when owner (id-of owner))])
+           p))))))
 
 (defn ^:no-doc unsubscribe!
   "End the subscription of any of its positions in this world. Previously
@@ -7999,6 +8032,7 @@
     (host-call!
      w (fn []
          (admit-change! w)
+         (when (host-released? w) (throw (released-ex)))
          (let [link (require-row-kind :unsubscribe (read-view :unsubscribe w p))
                origin (g link rw/X-PUSH-ORIGIN)
                id (nth (g link rw/X-REALIZE) 5 nil)]
@@ -8562,6 +8596,21 @@
      (invalid-ex :not-synchronous (str (name op) ": the world cannot answer synchronously; f did not run")
                  {:op op})))
 
+#?(:clj
+   (defn- subscription-reply! [w f]
+     ;; An ordinary interrupted host call can abandon its reply. Here the
+     ;; reply is the only capability for retiring a host subscription.
+     (let [pending (hs/flag true)
+           reply (java.util.concurrent.CompletableFuture.)]
+       (ingress* w #(when (hs/flag-cas! pending true false)
+                      (.complete reply (try [ok-tag (f)] (catch Throwable t [threw-tag t])))) true)
+       (tagged-result
+        (try (.get reply)
+             (catch InterruptedException e
+               (when (hs/flag-cas! pending true false) (throw e))
+               (try (.join reply)
+                    (finally (.interrupt (Thread/currentThread))))))))))
+
 (defn- host-call-for!
   [op w f]
   (require-world op w)
@@ -8571,6 +8620,7 @@
     (holding-gate?)
     (throw (invalid-ex :host-call "host-call! while processing another world (B7): use send-world!"
                        (world-context w)))
+    #?@(:clj [(= op :subscribe) (subscription-reply! w f)])
     :else
     ;; the reply is tagged (§2.4): a nil or false value or throw survives
     #?(:clj (let [p (promise)]

@@ -3,6 +3,7 @@
                :cljs [cljs.test :refer-macros [async deftest is]])
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.incremental.interval :as iv]
+            #?(:clj [org.replikativ.spindel.testing.gate :refer [with-held-gate]])
             [org.replikativ.spindel.testing.verify :as verify]))
 
 (defn- run-scenario [scenario done]
@@ -318,3 +319,111 @@
 (deftest subscription-progress-is-world-local
   #?(:clj (run-scenario fork-sub nil)
      :cljs (async done (run-scenario fork-sub done))))
+
+(defn- owned-stream [_]
+  (let [ready (sp/deferred)
+        exit (sp/deferred)
+        owner (sp/task
+               (let [s (sp/stream {:capacity 1 :backpressure :all})
+                     a (sp/subscribe s)
+                     b (sp/subscribe s)]
+                 (sp/deliver! ready [s a b])
+                 (sp/await exit)))]
+    (sp/task
+     (let [[s a b] (sp/await ready)]
+       (sp/append! s :first)
+       (let [[v tail] (sp/await a)
+             sender (sp/task (sp/append! s :second))]
+         (is (= :first v))
+         (sp/deliver! exit true)
+         (sp/await owner)
+         (is (false? (sp/await sender)))
+         (is (nil? (sp/await tail)))
+         (let [[other end] (sp/await b)]
+           (is (= :first other))
+           (is (nil? (sp/await end))))))
+     :done)))
+
+(deftest owner-close-refuses-parked-append-before-retiring-readers
+  #?(:clj (run-scenario owned-stream nil)
+     :cljs (async done (run-scenario owned-stream done))))
+
+#?(:clj
+   (deftest interrupted-subscribe-does-not-leave-a-reader
+     (let [w (sp/world {:slice-ms 0})]
+       (try
+         (sp/with-world w
+           (let [s (sp/stream {:capacity 1 :backpressure :all})
+                 p (sp/position s)
+                 result (promise)]
+             (with-held-gate [w :turn]
+               (let [t (Thread. ^Runnable
+                                (fn []
+                                  (try (deliver result (sp/with-world w (sp/subscribe s)))
+                                       (catch Throwable e (deliver result e)))))]
+                 (.start t)
+                 (let [deadline (+ (System/nanoTime) 3000000000)]
+                   (while (and (not= Thread$State/WAITING (.getState t))
+                               (< (System/nanoTime) deadline))
+                     (Thread/yield)))
+                 (is (= Thread$State/WAITING (.getState t)))
+                 (.interrupt t)
+                 (is (instance? InterruptedException (deref result 3000 ::timeout)))))
+             (is (= :accepted (sp/host-call! w #(sp/offer! s 1))))
+             (is (= 1 (first (read-now p))))
+             (is (= :accepted (sp/host-call! w #(sp/offer! s 2))))))
+         (finally (sp/release-world! w))))))
+
+(defn- finalizer-subscription [_]
+  (let [s (sp/stream {:backpressure :all})
+        join #(sp/subscribe s)
+        reason (atom nil)
+        owner (sp/task
+               (try true
+                    (finally
+                      (try (join)
+                           (catch #?(:clj Throwable :cljs :default) e
+                             (reset! reason (:reason (ex-data e))))))))]
+    (sp/task
+     (sp/await owner)
+     (is (= :finalizer @reason))
+     :done)))
+
+(deftest a-finalizer-cannot-create-subscriptions
+  #?(:clj (run-scenario finalizer-subscription nil)
+     :cljs (async done (run-scenario finalizer-subscription done))))
+
+#?(:clj
+   (deftest retiring-a-reader-cannot-admit-its-cancelled-sibling
+     (doseq [writer-first? [false true] cancel? [false true]]
+       (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify-rows? true}))]
+         (try
+           (sp/with-world w
+             (let [s (sp/stream {:capacity 1 :backpressure :all})
+                   fast (sp/subscribe s)
+                   ready (sp/deferred)
+                   exit (sp/deferred)
+                   send (sp/deferred)
+                   pending (sp/deferred)
+                   reader #(sp/task (sp/subscribe s) (sp/deliver! ready true) (sp/await (sp/deferred)))
+                   writer #(sp/task (sp/await send) (sp/append! s :cancelled))
+                   owner (sp/task
+                          (let [sender (if writer-first?
+                                         (let [t (writer)] (reader) t)
+                                         (do (reader) (writer)))]
+                            (sp/await ready)
+                            (sp/append! s :first)
+                            (sp/await fast)
+                            (sp/deliver! send true)
+                            (sp/deliver! pending sender)
+                            (sp/await exit)))
+                   sender (sp/value pending 3000 ::timeout)
+                   [v tail] (read-now fast)]
+               (is (= :first v))
+               (is (= ::parked (sp/value sender 20 ::parked)))
+               (if cancel? (sp/cancel-task! owner) (sp/deliver! exit true))
+               (is (thrown? Exception (sp/value sender 3000 ::timeout)))
+               (is (not (sp/ready? tail)))
+               (is (= :accepted (sp/host-call! w #(sp/offer! s :next))))
+               (is (= :next (first (read-now tail))))))
+           (finally (sp/release-world! w)))))))
