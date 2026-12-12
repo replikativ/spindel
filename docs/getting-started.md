@@ -15,8 +15,7 @@ the examples in order.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork! in-world
-                     signal spin track value observe!]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     signal spin track observe!]]))
 
 (def parent (world))
 (set-default-world! parent)
@@ -32,23 +31,24 @@ A signal holds an input. A spin computes a value from inputs and caches it:
 
 ```clojure
 (def counter (signal 3))
-(def doubled (spin (* 2 (iv/get-new (track counter)))))
+(def doubled (spin (* 2 (:new (track counter)))))
 
-(value doubled)
+@doubled
 ;; => 6
 ```
 
 `track` reads the signal and records that `doubled` depends on it. It
 returns an interval: the old and the new value, plus the edits between them
-when they are known. `iv/get-new` takes the new value. `value` asks for the
-result and waits for it (on the JVM; ClojureScript is below).
+when they are known. `:new` selects the current value. At the JVM REPL,
+`@doubled` waits for the result like dereferencing a future. Inside a task
+or spin use `(await doubled)` so the computation can suspend.
 
 The handles `counter` and `doubled` remember their world, so you can use them
 anywhere afterwards.
 
 ## Keep the result under observation
 
-`value` asks once. `observe!` keeps asking: the spin stays live, and the
+`@doubled` asks once. `observe!` keeps asking: the spin stays live, and the
 callback receives each new result.
 
 ```clojure
@@ -75,7 +75,7 @@ current value. `reset!` returns the supplied value, even when the write is
 queued. Use `sp/write!` when you need the [command status](api-reference.md#computation-and-synchronization).
 
 `stop!` ends the observation. The `doubled` handle stays valid, and the next
-`value` asks again.
+`@doubled` asks again.
 
 ## Fork the world
 
@@ -88,9 +88,9 @@ the child's copy of a handle:
     (let [child-counter (in-world child counter)
           child-doubled (in-world child doubled)]
       (reset! counter 5)
-      (let [at-fork (value child-doubled)]
+      (let [at-fork @child-doubled]
         (reset! child-counter 7)
-        [(value doubled) at-fork (value child-doubled)]))
+        [@doubled at-fork @child-doubled]))
     (finally (release-world! child))))
 ;; => [10 8 14]
 ```
@@ -111,21 +111,20 @@ When you are done, release the parent too:
 
 ## In ClojureScript
 
-ClojureScript has no blocking `value`. Ask for a result with `value-async`.
+ClojureScript cannot block on `@doubled`. Ask for a result with `value-async`.
 Its callback takes the value and an error flag, like `observe!`'s:
 
 ```clojure
 (ns counter-demo
   (:require [org.replikativ.spindel.core
              :refer [world set-default-world! release-world!
-                     signal spin track value-async]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     signal spin track value-async]]))
 
 (def w (world))
 (set-default-world! w)
 
 (let [counter (signal 3)
-      doubled (spin (* 2 (iv/get-new (track counter))))]
+      doubled (spin (* 2 (:new (track counter))))]
   (value-async doubled
                (fn [v error?]
                  (if error? (js/console.error v) (println v))
@@ -133,7 +132,7 @@ Its callback takes the value and an error flag, like `observe!`'s:
 ;; prints 6
 ```
 
-The function `value-async` returns withdraws the request. For continuing
+Call the function returned by `value-async` to withdraw the request. For continuing
 updates, `observe!` works the same way on both hosts.
 
 ## Where to go next

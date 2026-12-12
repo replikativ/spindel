@@ -12,7 +12,7 @@ give up after a deadline, turn an error into a value. They are in
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
-                     spin task await sleep value signal
+                     spin task await sleep signal
                      parallel race timer timeout never attempt absolve
                      swap-await! semaphore acquire! release-permit!]]))
 
@@ -31,9 +31,9 @@ give up after a deadline, turn an error into a value. They are in
 | `(never)` | a deferred that is never delivered |
 
 ```clojure
-[(value (parallel (spin (+ 1 2)) (timer 5 :ready)))
- (value (race (task (sleep 50) :slow) (task (sleep 5) :fast)))
- (value (timeout (never) 5 :timed-out))]
+[@(parallel (spin (+ 1 2)) (timer 5 :ready))
+ @(race (task (sleep 50) :slow) (task (sleep 5) :fast))
+ @(timeout (never) 5 :timed-out)]
 ;; => [[3 :ready] :fast :timed-out]
 ```
 
@@ -54,9 +54,9 @@ error, so a failure can travel as a value. `(absolve h)` turns it back:
 ```clojure
 (let [failing (task (throw (ex-info "boom" {})))
       safe    (attempt failing)
-      f       (value safe)]
+      f       @safe]
   [(try (f) (catch Exception e (ex-message e)))
-   (try (value (absolve safe)) (catch Exception e (ex-message e)))])
+   (try @(absolve safe) (catch Exception e (ex-message e)))])
 ;; => ["boom" "boom"]
 ```
 
@@ -79,7 +79,7 @@ body and give it back in `finally`:
                         (swap! running dec)
                         i
                         (finally (release-permit! permits)))))]
-  [(value (task (await (apply parallel (mapv job (range 6))))))
+  [@(task (await (apply parallel (mapv job (range 6)))))
    @peak])
 ;; => [[0 1 2 3 4 5] 2]
 ```
@@ -93,7 +93,7 @@ value, so no write is lost:
 
 ```clojure
 (let [total (signal 10)]
-  [(value (swap-await! total (fn [v] (task (sleep 5) (* v 2)))))
+  [@(swap-await! total (fn [v] (task (sleep 5) (* v 2))))
    @total])
 ;; => [20 20]
 ```

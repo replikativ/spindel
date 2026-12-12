@@ -7,7 +7,7 @@ The public API is one namespace, `org.replikativ.spindel.core`. The guides refer
 (ns my.app
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
-             :refer [world set-default-world! signal spin task await track value]]))
+             :refer [world set-default-world! signal spin task await track]]))
 ```
 
 It covers worlds, reactive computation and suspension, sequences, combinators and pub/sub. Several of its names (`map`, `filter`, `take`, `reduce`, `into`, `merge`, `comp`, `atom`, …) shadow `clojure.core`, so call those through the alias rather than `:refer :all`; `await` is used often enough that the guides exclude `clojure.core/await` and refer it. Its functions are the implementation's own and its macros forward to the implementation's, so `sp/spin` compiles exactly as the engine's `spin` does. The docstrings give complete arities. Other namespaces below are relative to `org.replikativ.spindel`.
@@ -38,16 +38,17 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `cancel-task!`, `on-joined`, `await-joined` | Request task cancellation or wait for retirement. `await-joined` is JVM host-only. |
 | `signal` | Create a reactive source. Use Clojure's `reset!` to replace its value or `swap!` to update it. |
 | `write!`, `swap-deltas!` | Replace a signal's value and report the command status, or update its value with explicit deltas. |
-| `value`, `value-async`, `observe!` | Demand a result at the host boundary. `value` blocks and is JVM host-only. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. Their callbacks run under the world's gate and must not block (engine spec §5.0, callback threads). |
+| `value`, `value-async`, `observe!` | Demand a result at the host boundary. On the JVM `@h` is `(value h)`. Both block. Use `(value h timeout-ms fallback)` for a timeout. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. Their callbacks run under the world's gate and must not block (engine spec §5.0, callback threads). |
 | `pin!`, `unpin!`, `release!` | Add or remove explicit retention for a row, or release a handle. |
 | `deferred`, `deliver!` | Settle a one-shot result that a body can await. |
-| `mailbox`, `post!`, `take!` | Post and consume messages. `take!` is a body effect. |
+| `mailbox`, `post!`, `take!` | FIFO delivery to one receiver. `(mailbox {:capacity n})` bounds the buffer. Zero requires rendezvous. `post!` attempts once. `take!` is a body effect. |
+| `offer!`, `submit!`, `on-receipt` | Host writes to mailboxes or streams. `offer!` decides immediately or returns `:busy`. `submit!` returns a receipt for one attempt. Poll with `@receipt` or register `(on-receipt receipt (fn [outcome failed?] ...))`. See [Backpressure](backpressure.md). |
 | `semaphore`, `release-permit!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
 
 On both Clojure and ClojureScript, `reset!` on a signal or cell returns the supplied value, even if the write is queued. A refusal decided during the call throws its condition (`::sp/released`, `::sp/sealed`, `::sp/closed`, or `::sp/invalid` with `:reason` `:lineage`, `:unbound`, `:removed` or `:kind`, the operation as `:op`, the row as `:row` and, with verification on, the probe's `:evidence`). A later refusal of a queued write appears in the journal.
 
-Use `sp/write!` to get the command status. It follows the same contract as `post!`, `deliver!`, `append!`, `close!`, `rerun!`, `release-permit!`, `detach!` and `activate!`. Admission errors (a released handle or world, a sealed world, the wrong kind on a bound handle, or `::sp/invalid` with reason `:lineage` for a handle of another family) throw before submission. Otherwise `true` means the item committed during the call, `false` means it was refused during the call without a state change, and `nil` means it was submitted and the call observed no decision. A second `deliver!`, a release at the maximum, or an append to a closed stream can return `false`. A command can also return `false` if the handle was released or failed the lineage check by the time the item ran. Never resubmit on `nil`. To learn the outcome, issue the command from an item of the target world (`send-world!` or, on the JVM, `host-call!`), where it decides inline once its handle is bound. Invoking a deferred or mailbox returns `deliver!`'s or `post!`'s status.
+Use `sp/write!` to get the command status. It follows the same contract as `post!`, `deliver!`, host `append!`, `close!`, `rerun!`, `release-permit!`, `detach!` and `activate!`. Admission errors (a released handle or world, a sealed world, the wrong kind on a bound handle, or `::sp/invalid` with reason `:lineage` for a handle of another family) throw before submission. Otherwise `true` means the item committed during the call, `false` means it was refused during the call without a state change, and `nil` means it was submitted and the call observed no decision. A second `deliver!`, a release at the maximum, or an append to a closed stream can return `false`. A command can also return `false` if the handle was released or failed the lineage check by the time the item ran. Never resubmit on `nil`. To learn the outcome, issue the command from an item of the target world (`send-world!` or, on the JVM, `host-call!`), where it decides inline once its handle is bound. Invoking a deferred or mailbox returns `deliver!`'s or `post!`'s status.
 
 On the JVM `swap!` returns the new value. It waits for its decision and throws any refusal, whether decided during the call or by another thread while it waits (journaled once). The updater runs only after the probe accepts and the source is open. The write is then decided against the world as the updater left it, so an updater that seals the world gets `::sp/sealed`. `compare-and-set!` (JVM) returns true only when it commits. A miss writes nothing (no version, observer or watch) and any refusal gives false. `swap-await!` reruns its updater only when the source changed in its own world and fails with the refusal's condition otherwise. A bare `swap!` on CLJS needs a synchronous answer. On a world that is not inline it throws `::sp/invalid :not-synchronous` before applying the update. See [engine spec §4.3](engine-spec.md#43-source-kinds-and-host-operations).
 
@@ -57,11 +58,13 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc), [Effects](e
 
 ## Effects within bodies
 
-Use these `sp` operations at suspension or dependency sites inside a compiled body. `fork` is specific to task bodies.
+Use these `sp` operations at suspension or dependency sites inside a compiled body. `fork`, `put!` and `select!` require a task. Write a suspending `append!` directly in the task body.
 
 | Effect | Use |
 |---|---|
-| `track` | Read a signal as an interval. Get its current value with `incremental.interval/get-new`. |
+| `track` | Read a signal as an interval. Use `(:new (track s))` or destructure `{:keys [old new deltas]}`. |
+| `put!`, `append!` | In a task, wait for mailbox or stream capacity. Return `true` on acceptance or `false` on close. |
+| `select!` | In a task, choose one mailbox arm from a nonempty vector of `[:take m]` and `[:put m v]`. Return `[index result]`. The first ready arm wins ties. |
 | `await`, `await-all`, `await-any` | Await a result, all results in input order, or the first completion. |
 | `sleep`, `offload` | Suspend for a delay or run work off the world. |
 | `external`, `await-op` | Integrate host operations with a body. See the lifecycle and cancellation contracts in the effects guide. |
@@ -72,14 +75,14 @@ See [Effects](effects.md), [Custom effects](custom-effects.md) for `defeffect` a
 
 ## Sequences
 
-A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start).
+A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start). `(stream {:capacity n})` bounds the unread suffix beyond the furthest reader, with positive `n`. Omit capacity for an unbounded stream or mailbox.
 
 | API in `sp` | Use |
 |---|---|
 | `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe` | Transform a sequence, as in Clojure. A multi-source `map` (and `mapcat`) reads its sources in lockstep, in argument order: the first end or error in that order ends or fails the result. |
 | `concat`, `merge`, `reductions` | Read sources in turn, interleave them by readiness, or emit the intermediate values of a reduction (`init` first, as in Clojure). |
 | `latest`, `take-latest` | Read the newest realized element, or a sliding window of them. |
-| `reduce`, `into`, `transduce` | A computation of the fold, also over a collection: read it with `await` in a body or `value` on the host. `reduce` stops at `reduced`. |
+| `reduce`, `into`, `transduce` | A computation of the fold, also over a collection: read it with `await` in a body, `@` at the JVM REPL or `value-async` on either host. `reduce` stops at `reduced`. |
 | `from-coll`, `sequence` | A position over a collection, or of a source transformed by a transducer. |
 | `comp`, `cat` | Compose transducers; concatenate collections. |
 
@@ -88,12 +91,12 @@ Each source argument is coerced once, when the sequence is made: a position is u
 Transducer state must be a value. A fork, a re-run, or the retry after `::forked` can continue the same unread tail, and each must start from the state that tail was reached with. A `clojure.core` transducer keeps hidden mutable state that they would share. With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` (and `cat`) return transducers that satisfy this rule. Each is a Stage, an opaque value: `(xf rf)` is an ordinary `clojure.core` transducer, and `sp/comp`, `sequence`, `transduce` and `into` accept it. Compose them with `sp/comp` and run them with `sequence`, `transduce` or `into`:
 
 ```clojure
-(require '[org.replikativ.spindel.core :as sp :refer [world release-world! with-world value]])
+(require '[org.replikativ.spindel.core :as sp :refer [world release-world! with-world]])
 
 (let [w (world)]
   (try
     (with-world w
-      (value (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc) (sp/take 2)) (range))))
+      @(sp/into [] (sp/comp (sp/filter odd?) (sp/map inc) (sp/take 2)) (range)))
     (finally (release-world! w))))
 ;; => [2 4]
 ```
