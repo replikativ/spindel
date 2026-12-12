@@ -7168,22 +7168,27 @@
     (fire-wait! w (rv w e) [v false])
     true))
 
+(defn- source-capacity [op opts minimum default-capacity]
+  (let [capacity (get opts :capacity default-capacity)]
+    (when-not (= :unbounded capacity)
+      (when-not (and (integer? capacity)
+                     (<= minimum capacity #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))
+        (throw (invalid-ex op (str "capacity must be :unbounded or an integer >= " minimum
+                                   " within the host's exact range") {:capacity capacity})))
+      (long capacity))))
+
 (defn ^:no-doc mailbox
   "A FIFO mailbox in `w` (default `current-world`). With `:capacity n`, up
    to `n` messages can wait in its buffer. Zero requires a sender and a
-   receiver to meet. Omitting capacity gives an unbounded mailbox."
+   receiver to meet (the default). Use `:capacity :unbounded` for no limit."
   ([] (mailbox (current-world) nil))
   ([w-or-opts] (if (world? w-or-opts) (mailbox w-or-opts nil) (mailbox (current-world) w-or-opts)))
   ([w opts]
-   (let [{:keys [capacity]} (options :mailbox #{:capacity} opts)]
-     (when (and (some? capacity)
-                (not (and (integer? capacity) (<= 0 capacity #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))))
-       (throw (invalid-ex :mailbox "capacity must be a nonnegative integer within the host's exact range" {:capacity capacity})))
-     (let [capacity (some-> capacity long)]
-       (create-source-top! w rw/SRC-MAILBOX capacity
-                           (fn [x]
-                             (s! x rw/X-VALUE (hs/deque))
-                             (s! x rw/X-MAX capacity)))))))
+   (let [capacity (source-capacity :mailbox (options :mailbox #{:capacity} opts) 0 0)]
+     (create-source-top! w rw/SRC-MAILBOX capacity
+                         (fn [x]
+                           (s! x rw/X-VALUE (hs/deque))
+                           (s! x rw/X-MAX capacity))))))
 
 (defn- send-target
   "An eligible receiver, true for a free buffer slot, or nil if full."
@@ -7683,33 +7688,31 @@
    computation's basis. Readers hold positions: `(position s)` is the
    current tail. `:id` names it for portable positions (C3); default its row
    ID. Its first tail link is part of the creation item (ID = stream ID + 1).
-   With a positive `:capacity`, appends are bounded by the number of
+   With `:capacity n` (positive, default 32), appends are bounded by the number of
    elements beyond the furthest successful read in this world. A read
    counts when the engine fills an await slot or queues a host delivery.
    Only the winner of await-any advances. Each filled await-all slot
    counts immediately, even if the group later fails. Older positions
-   replay their suffix and may retain more history than capacity.
+   replay their suffix and may retain more history than capacity. Use
+   `:capacity :unbounded` to remove the limit.
    In `w` (default `current-world`); the one-argument form takes a world or
    the options."
   ([] (stream (current-world) nil))
   ([w-or-opts] (if (world? w-or-opts) (stream w-or-opts nil) (stream (current-world) w-or-opts)))
   ([w opts]
-   (let [{:keys [id capacity]} (options :stream #{:id :capacity} opts)
-         id (explicit-stream-id :stream id)]
-     (when (and (some? capacity)
-                (not (and (integer? capacity) (<= 1 capacity #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))))
-       (throw (invalid-ex :stream "capacity must be a positive integer within the host's exact range" {:capacity capacity})))
-     (let [capacity (some-> capacity long)]
-       (create-source-top! w rw/SRC-STREAM capacity
-                           (fn [x]
-                             (let [sid (id-of x)
-                                   pw (processing-world*)
-                                   head (new-link! pw [nil nil nil (if (nil? id) (stream-id pw sid) id) 0] nil (inc sid))]
-                               (s! x rw/X-VALUE head)
-                               (when capacity
-                                 (s! x rw/X-READ 0)
-                                 (s! x rw/X-MAX capacity)
-                                 (s! (row-of head) rw/X-PUSH-ORIGIN x)))))))))
+   (let [opts (options :stream #{:id :capacity} opts)
+         id (explicit-stream-id :stream (:id opts))
+         capacity (source-capacity :stream opts 1 32)]
+     (create-source-top! w rw/SRC-STREAM capacity
+                         (fn [x]
+                           (let [sid (id-of x)
+                                 pw (processing-world*)
+                                 head (new-link! pw [nil nil nil (if (nil? id) (stream-id pw sid) id) 0] nil (inc sid))]
+                             (s! x rw/X-VALUE head)
+                             (when capacity
+                               (s! x rw/X-READ 0)
+                               (s! x rw/X-MAX capacity)
+                               (s! (row-of head) rw/X-PUSH-ORIGIN x))))))))
 
 (defn- end-stream!
   "Realizes the stream's tail as the end, or with the error `err`, inside the

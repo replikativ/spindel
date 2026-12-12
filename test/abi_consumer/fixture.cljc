@@ -45,7 +45,7 @@
           custom (task (echo 5))
           conveyed (binding [*label* :conveyed] (task *label*))
           timer (core/timer 1 :timer)
-          m (core/mailbox w)
+          m (core/mailbox w {:capacity 1})
           _ (core/post! m :m)
           effects (task [(core/take! m) (core/await-any [(task :any)]) (do (core/sleep 1) :slept)
                          (core/offload (fn [] :off)) (core/await-op (fn [res _] (res :op)))])]

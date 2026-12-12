@@ -11,9 +11,15 @@ running, use a [worker](effects.md#bound-work-at-ingress).
 | Write from a task | `(sp/put! m v)` | `(sp/append! s v)` |
 | Read in a task | `(sp/take! m)` | `(sp/await p)` |
 | What makes room? | Taking a buffered message | Reading beyond the previous furthest read |
-| `:capacity` | Nonnegative integer, zero for rendezvous | Positive integer |
+| `:capacity` | Nonnegative integer, default 0 (rendezvous) | Positive integer, default 32 |
 
-Both default to unbounded. A waiting producer suspends its task, freeing
+A plain `(sp/mailbox)` needs a matching receiver. A plain `(sp/stream)`
+makes each element available immediately and lets 32 unread elements
+accumulate. A reader can receive the first element as soon as it arrives.
+Use `{:capacity :unbounded}` on either constructor to opt out explicitly.
+As with other options, `nil` selects the default.
+
+A waiting producer suspends its task, freeing
 the thread. A bounded source can still have many suspended producers.
 To slow a loop down, send directly in the loop. Starting a fresh task for
 each send lets the loop keep allocating tasks.
@@ -137,6 +143,11 @@ closes first. Closing preserves the readable prefix. At its end readers
 get `nil` for a normal close or the supplied error for an error close.
 
 ## Writing from outside a task
+
+With a default mailbox and no waiting taker, `offer!` reports `:full`
+when decided immediately. A host `post!` decided in the same situation
+returns `false`. Starting the reader later cannot recover that message.
+Use a task with `put!` to wait or choose a buffer for the expected burst.
 
 Choose based on what the caller must know. These examples assume a live
 world and a valid handle.

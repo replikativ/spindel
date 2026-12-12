@@ -101,7 +101,7 @@
 (deftest a-cps-loop-drains-a-queued-mailbox-with-bounded-stack
   (in-world {}
             (fn [w deadline]
-              (let [m (core/mailbox)]
+              (let [m (core/mailbox {:capacity workload-size})]
                 (queue-work! w m deadline)
                 (let [consumer (task (loop [i 0 samples []]
                                        (let [samples (if (zero? (mod i sample-every))
@@ -142,7 +142,7 @@
   (in-world {:verify? true}
             (fn [w deadline]
               (let [limit 6
-                    m (core/mailbox)
+                    m (core/mailbox {:capacity (+ workload-size limit)})
                     start (core/deferred)
                     active (volatile! 0)
                     peak (volatile! 0)

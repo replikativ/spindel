@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Breaking change for producers.** `(sp/mailbox)` now defaults to
+rendezvous (capacity zero) and `(sp/stream)` to 32 unread elements.
+A missing or `nil` capacity selects the default. If you post before a
+receiver is ready, choose an explicit buffer or wait in a task with
+`put!`. Start reading a stream before waiting for a producer that may
+fill it. Check host write outcomes, since full destinations refuse
+writes. Pass `{:capacity :unbounded}` to either constructor to keep
+the previous behavior. See [Backpressure](docs/backpressure.md).
+
 ## 0.2.203 (2026-12-08)
 
 0.2 replaces the execution-context runtime of 0.1.x with a new engine built

@@ -133,24 +133,22 @@ the same chain. [Pub/sub](docs/pubsub.md) shows how to share it by topic.
 
 ## 📬 Communication and backpressure
 
-Use a **mailbox** to give each job to one worker. Both `(mailbox)` and
-`(stream)` are unbounded by default. With `(mailbox {:capacity 1})`,
-one message can wait in the buffer. The next `put!` suspends the sender
-until a receiver takes that message. With capacity zero, every send
-needs a matching receive.
+Use a **mailbox** to give each job to one worker. By default a send
+and a receive meet directly. A task calling `put!` waits until a receiver
+is ready. Use `(mailbox {:capacity 1})` to let one job wait in a buffer.
 
 ```clojure
-(let [jobs   (mailbox {:capacity 0})
+(let [jobs   (mailbox)
       sender (task (put! jobs :build))
       worker (task (take! jobs))]
   [@sender @worker])
 ;; => [true :build]
 ```
 
-Use a **stream** when several readers need the same values. With
-`(stream {:capacity 2})`, a producer can run two elements ahead of the
-furthest reader. A task calling `append!` then waits for a read to make
-room. Earlier positions still work.
+Use a **stream** when several readers need the same values. By default a
+producer can run 32 elements ahead of the furthest reader. A task calling
+`append!` then waits for a read to make room. Earlier positions still work.
+Use `(stream {:capacity 1})` for tighter pacing.
 
 See [Backpressure](docs/backpressure.md) for atomic mailbox selection,
 host-side writes with `offer!` and `submit!`, and what limits memory use.

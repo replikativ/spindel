@@ -7,10 +7,10 @@
 (use-fixtures :each checked-fixture)
 
 (deftest test-mailbox-post-returns-its-status
-  (let [m (core/mailbox)] (is (true? (m :msg)))))
+  (let [m (core/mailbox {:capacity 1})] (is (true? (m :msg)))))
 
 (deftest test-mailbox-fifo-order
-  (let [m (core/mailbox)]
+  (let [m (core/mailbox {:capacity 3})]
     (doseq [v [:first :second :third]] (m v))
     (is (= [:first :second :third] (core/value (task [(take! m) (take! m) (take! m)]))))))
 
@@ -43,13 +43,13 @@
     (is (contains? #{true nil} (deref posted 5000 ::timeout)) "committed, or decided by another drainer (§4.4)")))
 
 (deftest test-mailbox-queue-buildup
-  (let [m (core/mailbox)]
+  (let [m (core/mailbox {:capacity 10})]
     (dotimes [i 10] (m i))
     (is (= (range 10) (core/value (task (loop [i 0 acc []]
                                           (if (< i 10) (recur (inc i) (conj acc (take! m))) acc))))))))
 
 (deftest test-mailbox-multiple-producers
-  (let [m (core/mailbox)
+  (let [m (core/mailbox {:capacity 100})
         producers (mapv (fn [i] (future (dotimes [j 10] (m [i j])))) (range 10))]
     (doseq [p producers] (is (nil? (deref p 5000 ::timeout))))
     (let [results (core/value (task (loop [i 0 acc []]

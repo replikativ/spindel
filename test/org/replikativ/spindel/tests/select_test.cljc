@@ -27,8 +27,8 @@
                                   0)))))))
 
 (defn- ready-takes [_]
-  (let [a (sp/mailbox)
-        b (sp/mailbox)]
+  (let [a (sp/mailbox {:capacity 1})
+        b (sp/mailbox {:capacity 1})]
     (sp/post! a nil)
     (sp/post! b :untouched)
     (sp/task
@@ -159,7 +159,7 @@
      :cljs (async done (run-scenario selected-put-to-a-parked-choice done))))
 
 (defn- invalid-arm [_]
-  (let [m (sp/mailbox)]
+  (let [m (sp/mailbox {:capacity 1})]
     (sp/post! m :untouched)
     (sp/task
      (let [invalid (try (sp/select! [[:take m] [:take (sp/signal nil)]])
@@ -174,7 +174,7 @@
 
 (defn- stale-receiver [w]
   (let [s (sp/signal 0)
-        m (sp/mailbox)
+        m (sp/mailbox {:capacity 1})
         counts (sp/deferred)
         c (sp/spin
            (if (zero? (iv/get-new (sp/track s)))

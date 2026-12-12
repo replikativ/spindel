@@ -13,7 +13,7 @@
     (try
       (sp/with-world w
         (let [q (sp/mailbox {:capacity 1})
-              a (sp/mailbox {:capacity 0})
+              a (sp/mailbox)
               b (sp/mailbox {:capacity 0})]
           (is (true? (sp/post! q nil)))
           (is (= :full (sp/offer! q :refused)))
