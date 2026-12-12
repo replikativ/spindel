@@ -608,6 +608,16 @@
                                          {:origin origin :run (id r) :region region :sequence sequence
                                           :target target :operation operation :joining joining :success (intern! w k) :failure (intern! w ek)})
                          :resources (mapv id (f r rw/R-RES))}))
+     :credit-positions (into (sorted-map)
+                             (for [x (get by rw/T-SOURCE)
+                                   :when (== rw/SRC-LINK (long (f x rw/X-KIND)))
+                                   :let [origin (id (f x rw/X-PUSH-ORIGIN))]
+                                   :when (and origin (hs/mget reg-map origin))]
+                               [(id x) [origin (nth (f x rw/X-REALIZE) 4)]]))
+     :stream-credit (into (sorted-map)
+                          (for [x (get by rw/T-SOURCE)
+                                :when (and (== rw/SRC-STREAM (long (f x rw/X-KIND))) (some? (f x rw/X-MAX)))]
+                            [(id x) {:capacity (f x rw/X-MAX) :read (f x rw/X-READ)}]))
      :mailboxes (into (sorted-map)
                       (for [x (get by rw/T-SOURCE)
                             :when (== rw/SRC-MAILBOX (long (f x rw/X-KIND)))]
@@ -668,7 +678,11 @@
                           {:run (id (f a rw/A-RUN)) :mode (f a rw/A-MODE)
                            :members (vec (for [i (range (alength ms)) :let [e (aget ms i)] :when e]
                                            [(id e) i]))
-                           :slots (mapv (fn [s] (when s (let [[v err?] s] [(if err? :err :ok) (intern! w v)])))
+                           :slots (mapv (fn [s]
+                                          (when s
+                                            (let [[v err?] s]
+                                              [(if err? :err :ok)
+                                               (intern! w (if (:link-result (meta s)) (first v) v))])))
                                         (f a rw/A-SLOTS))
                            :remaining (f a rw/A-REMAINING)
                            :cont (intern! w (f a rw/A-R))})))

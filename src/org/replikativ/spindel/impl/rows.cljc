@@ -283,7 +283,8 @@
 (def ^:no-doc ^:const W-OWED 84)    ; router id -> router: the close obligations raised while unborn (E4), run at activate! (S4), never inherited
 (def ^:no-doc ^:const W-RUNNING 85)  ; the IDs of the routers still :running (their obligation not run), ascending: T21's sweep, forked by value
 (def ^:no-doc ^:const W-MAIL-DELIVERIES 86) ; verify only, consumed by the committing item
-(def ^:no-doc ^:const W-SIZE 87)
+(def ^:no-doc ^:const W-STREAM-READS 87) ; successful deliveries pending credit before the next slice
+(def ^:no-doc ^:const W-SIZE 88)
 
 ;; Scope
 (def ^:no-doc ^:const S-PARENT 2)
@@ -347,7 +348,8 @@
 (def ^:no-doc ^:const C-DOOMED 40)   ; demoted by Rule R with nothing to keep: removed (when REFS reaches 0)
 (def ^:no-doc ^:const C-OWNED 41)    ; weak refs to rows it still owns after they left its lists (a persistent vector): detached when it is removed (§3.3 step 2)
 (def ^:no-doc ^:const C-OWNED-PRUNE 42) ; prune threshold for C-OWNED (as S-PRUNE)
-(def ^:no-doc ^:const C-SIZE 43)
+(def ^:no-doc ^:const C-FOLD 43) ; immutable continuation state of a terminal sequence fold
+(def ^:no-doc ^:const C-SIZE 44)
 
 ;; Task
 (def ^:no-doc ^:const K-BODY 12)
@@ -371,9 +373,11 @@
 (def ^:no-doc ^:const X-KIND 12)
 (def ^:no-doc ^:const X-VALUE 13)
 (def ^:no-doc ^:const X-OPEN 14)
+(def ^:no-doc ^:const X-READ 15)       ; bounded stream: furthest read prefix length
 (def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: ordered map of waiting takers by edge id
-(def ^:no-doc ^:const X-MAX 16)       ; mailbox capacity (nil = unbounded) or semaphore maximum (Z#62)
-(def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox: ordered map of pending puts by edge id
+(def ^:no-doc ^:const X-MAX 16)       ; mailbox/stream capacity (nil = unbounded) or semaphore maximum (Z#62)
+(def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox/stream: ordered map of parked sends by edge id
+(def ^:no-doc ^:const X-PUSH-ORIGIN 17) ; link: original row of the bounded stream that created it
 (def ^:no-doc ^:const X-DLOG 17)      ; signal/cell: [from deltas] covering versions (from, version], or nil (§4.4)
 (def ^:no-doc ^:const X-REPLY 15)     ; deferred: true for a router's reply, read-only to callers (§4.2)
 (def ^:no-doc ^:const X-SIZE 18)

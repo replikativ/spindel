@@ -1745,7 +1745,7 @@
       (case [false] (simp only [t1-create-stream ht ho hg refuse]) (exact h))
       (case [true] (simp only [t1-create-stream ht ho hg accept]) (exact (well-formed-create-stream-in-run w r v h))))
     (case [some x]
-      (cases hk (Nat.beq (:kind x) sk-stream))
+      (cases hk (source-compatible x sk-stream v))
       (case [false] (simp only [t1-create-stream ht ho hk refuse]) (exact h))
       (case [true]
         (simp only [t1-create-stream ht ho hk accept respawn-raw])
@@ -1764,7 +1764,7 @@
       (case [false] (simp only [t1-create-stream ht ho hg refuse]))
       (case [true] (simp [t1-create-stream ht ho hg accept] at ha)))
     (case [some x]
-      (cases hk (Nat.beq (:kind x) sk-stream))
+      (cases hk (source-compatible x sk-stream v))
       (case [false] (simp only [t1-create-stream ht ho hk refuse]))
       (case [true] (simp [t1-create-stream ht ho hk accept] at ha)))))
 

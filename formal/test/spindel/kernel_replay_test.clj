@@ -213,6 +213,33 @@
                          (~'Outcome.mk ~(enc "World" (:world out)) ~(if accepted 'true 'false)))
                     (~'rfl)))))))
 
+(defmacro certify-credit []
+  (let [step (fn [w it]
+               (let [out (o/step-checked w it)]
+                 (assert (:accepted out) it)
+                 (:world out)))
+        base (reduce step spindel.state/empty-world
+                     [[(o/ctor-idx :create-source-top) 2 spindel.state/sk-stream 1 3]
+                      [(o/ctor-idx :spawn-top) 2 7 5 [] false]
+                      [(o/ctor-idx :schedule) 6]])
+        full (step base [:credit-append 3 9 8])
+        parked (step full [:append-park 6 3 10 11 9])
+        cases [[base [:credit-append 3 9 8] true]
+               [full [:credit-append 3 10 9] false]
+               [full [:append-park 6 3 10 11 9] true]
+               [parked [:stream-read 3 4 1 [[10 11]]] true]
+               [parked [:stream-read 3 8 1 [[10 11]]] false]
+               [parked [:stream-read 3 4 1 []] false]
+               [parked [:stream-read 3 4 1 [[99 11]]] false]]]
+    `(do ~@(for [[i [w it accepted]] (map-indexed vector cases)
+                 :let [out (o/step-checked w it)]]
+             (do (assert (= accepted (:accepted out)) it)
+                 `(a/theorem ~(symbol (str "kr-credit-" i)) []
+                    (~'= (~'credit-step ~(enc "World" w) ~(enc "StreamItem" (o/stream-item it)))
+                         (~'Outcome.mk ~(enc "World" (:world out)) ~(if accepted 'true 'false)))
+                    (~'rfl)))))))
+
+(certify-credit)
 (certify-mail)
 (certify-samples)
 

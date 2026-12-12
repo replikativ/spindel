@@ -334,7 +334,7 @@
   "Expand in the caller's execution scope, then lower lexical try forms.
    Each nested spin/closure owns its body. An inline synchronous try inside
    cleanup has ordinary language semantics when it contains no engine call."
-  [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic]}]
+  [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic rewrite-head]}]
   (letfn [(walk-body [env forms obligations]
             (mapv #(walk env % obligations) forms))
           (walk [env x obligations]
@@ -412,7 +412,9 @@
                     :else
                     (if-let [[expanded] (expand env x)]
                       (rf expanded)
-                      (with-meta (apply list (map rf x)) (meta x)))))
+                      (if-let [rewritten (when (and rewrite-head (nil? obligations)) (rewrite-head resolved))]
+                        (with-meta (cons rewritten (mapv rf args)) (meta x))
+                        (with-meta (apply list (map rf x)) (meta x))))))
                 (record? x) x
                 (vector? x) (with-meta (mapv rf x) (meta x))
                 (map? x) (with-meta (into (empty x) (map (fn [[k v]] [(rf k) (rf v)]) x)) (meta x))
