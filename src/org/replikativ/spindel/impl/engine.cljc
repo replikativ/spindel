@@ -1154,6 +1154,8 @@
       nil)
     c))
 
+(declare mailbox-buffer)
+
 (defn- own-copy!
   "Copies version `v` of the inherited row `r` into world `w`: stamps the
    epoch, keeps the creator's own row as its origin (S1: a handle of the copy
@@ -1182,7 +1184,10 @@
                  (not= rw/SRC-LINK (long (aget c rw/X-KIND)))   ; a fork realizes its own (C0)
                  (< (long (aget c rw/ID)) (long (aget ^objects w rw/ID)))
                  (nil? (get mb (aget c rw/ID))))
-        (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) (aget v rw/X-VALUE)]))))
+        ;; A fresh image can become the writable row itself. Freeze its
+        ;; mailbox now, before the first write changes the fork-time queue.
+        (let [base (if (== rw/SRC-MAILBOX (gl v rw/X-KIND)) (mailbox-buffer v) (aget v rw/X-VALUE))]
+          (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) base])))))
     (when-let [reg (aget ^objects w rw/W-REG)]
       (when (some? (hs/mget reg (aget c rw/ID))) (hs/mput! reg (aget c rw/ID) c)))
     c))
@@ -1289,11 +1294,11 @@
         supply (when-let [s (when (zero? (long (or (g w rw/W-SUPPLY-HOLD) 0))) (g w rw/W-SUPPLY))]
                  (s! w rw/W-SUPPLY nil)
                  (into {} (map (fn [[rid tag o as]] [rid {:tag tag :outcome (opaque-item w o) :aliases (opaque-item w as)}])) s))]
-    (let [deliveries (g w rw/W-MAIL-DELIVERIES)]
-      (when deliveries (s! w rw/W-MAIL-DELIVERIES nil))
+    (let [mail (g w rw/W-MAIL-DELIVERIES)]
+      (when mail (s! w rw/W-MAIL-DELIVERIES nil))
       (aadd! (g w rw/W-LOG) (cond-> {:item item :accepted true}
                               supply (assoc :supply supply)
-                              deliveries (assoc :mail-deliveries deliveries))))
+                              mail (merge mail))))
     item))
 
 (defn- observe-commit!
@@ -1883,6 +1888,8 @@
         (res? d) [(g d rw/Z-RESULT) (boolean (g d rw/Z-ERR))]
         (instance? Failure (g d rw/X-VALUE)) [(failure-err (g d rw/X-VALUE)) true]
         (and (link? d) (pos? (gl d rw/VERSION))) (public-link-result (g d rw/X-VALUE))
+        ;; Observers must never receive the mutable deque shared at a fork.
+        (and (mailbox? d) (g d rw/X-OPEN)) [(mailbox-buffer d) false]
         (g d rw/X-OPEN) [(g d rw/X-VALUE) false]
         ;; Z#53: a closed source keeps a signal's or cell's value and a
         ;; delivered deferred's; a mailbox, a semaphore or an undelivered
@@ -1947,15 +1954,21 @@
                      sending? (if v :accepted :refused)
                      :else (intern-opaque! w v))]
     (s! w rw/W-MAIL-DELIVERIES
-        (conj (or (g w rw/W-MAIL-DELIVERIES) []) [(id-of r) index result]))))
+        (update (g w rw/W-MAIL-DELIVERIES) :mail-deliveries
+                (fnil conj []) [(id-of r) index result]))))
 
 (defn- fire-wait!
   "T9 on a wait edge: fills its activation's slot, or resolves the host
    promise; the edge is consumed (D2). `res`: the debtor's result unless
    given."
-  ([w e] (fire-wait! w e (if (g e rw/E-PUT)
-                           [false false]     ; the mailbox closed before this put committed
-                           (debtor-result (rv w (g e rw/E-DEBTOR))))))
+  ([w e]
+   (let [d (rv w (g e rw/E-DEBTOR))]
+     (if (and (mailbox? d) (not (run-current? w (rv w (g (rv w (g e rw/E-CRED)) rw/A-RUN)))))
+       ;; T9 marks a stale take fired without delivering. Keep its member
+       ;; until T14 retires the stale activation, but take it out of FIFO.
+       (do (s! e rw/E-ARMED false)
+           (s! d rw/X-WAITERS (dissoc (g d rw/X-WAITERS) (id-of e))))
+       (fire-wait! w e (if (g e rw/E-PUT) [false false] (debtor-result d))))))
   ([w e res]
    (let [cred (rv w (g e rw/E-CRED))
          sending? (and (logging? w) (some? (g e rw/E-PUT)))
@@ -2006,7 +2019,7 @@
                   (fire-dep! w e))
                 (unmark! w e))
             (== k rw/EK-OBSERVE) (deliver-observe! w e)
-            (== k rw/EK-WAIT) (fire-wait! w e))))
+            (and (== k rw/EK-WAIT) (g e rw/E-ARMED)) (fire-wait! w e))))
     ;; T10: dep edges on a final debtor are removed after their delivery.
       (when (and (final? d) (pos? (acount (g d rw/OUTS))))
         (let [outs (acopy (g d rw/OUTS))]
@@ -6874,6 +6887,11 @@
   "Close can make multiple arms of one choice ready at once. Walk the two
    live queues in edge-ID order, since a winning arm unlinks its siblings."
   [w x]
+  ;; One item may retire multiple nested scopes. Record their source
+  ;; order independently of the selected arms and continuation results.
+  (when (and (logging? w) (or (seq (g x rw/X-WAITERS)) (seq (g x rw/X-PUTTERS))))
+    (s! w rw/W-MAIL-DELIVERIES
+        (update (g w rw/W-MAIL-DELIVERIES) :mail-closures (fnil conj []) (id-of x))))
   (loop []
     (let [receiver (first (g x rw/X-WAITERS))
           sender (first (g x rw/X-PUTTERS))]
@@ -6990,7 +7008,7 @@
   (message-value (hs/dq-poll! (deque x rw/X-VALUE))))
 
 (defn ^:no-doc mailbox-buffer
-  "Ordered payloads from a mailbox row image, for the verify projection."
+  "Immutable snapshot of the buffered messages, with nil payloads decoded."
   [x]
   (mapv message-value (vec (g x rw/X-VALUE))))
 
@@ -8528,6 +8546,7 @@
       (append-item! w h v nil identity))))
 
 (defn- offer-now! [w h v]
+  (prohibit-initializer-reentry!)
   (let [lk (g w rw/W-LOCK)]
     (admit-host-domain! w false)
     (or (shut-reason w true)
@@ -8584,6 +8603,7 @@
    Called outside any world gate, including for an already-settled receipt.
    Returns the receipt. Unexpected errors are delivered with failed? true."
   [^SendReceipt receipt cb]
+  (prohibit-initializer-reentry!)
   (when-not (and (instance? SendReceipt receipt) (ifn? cb))
     (throw (invalid-ex :on-receipt "on-receipt requires a send receipt and a callback")))
   (let [state (.-state receipt)
@@ -11808,7 +11828,9 @@
                                              (let [cx (get fwd id)]
                                                (if (or (nil? cx) (== base (gl cx rw/VERSION)))
                                                  acc
-                                                 (assoc acc (alias! w (rw/origin ident)) {:base base-v :value (g cx rw/X-VALUE)}))))
+                                                 (assoc acc (alias! w (rw/origin ident))
+                                                        {:base base-v
+                                                         :value (if (mailbox? cx) (mailbox-buffer cx) (g cx rw/X-VALUE))}))))
                                            {} (into (sorted-map) mb)))))))
 
 (defn- owner-world

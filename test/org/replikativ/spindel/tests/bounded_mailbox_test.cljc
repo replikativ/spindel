@@ -130,3 +130,51 @@
 (deftest fork-isolates-pending-put
   #?(:clj (run-scenario fork-with-pending-put nil)
      :cljs (async done (run-scenario fork-with-pending-put done))))
+
+(defn- observed-buffer [w]
+  (let [m (sp/mailbox {:capacity 1})
+        _ (sp/post! m nil)
+        seen (atom nil)
+        stop (sp/observe! m (fn [v err?] (reset! seen [v err?])))
+        _ (stop)
+        [snapshot failed?] @seen
+        child (sp/fork! w)]
+    (is (vector? snapshot))
+    (is (= [[nil] false] [snapshot failed?]))
+    (is (= :full (sp/offer! (sp/in-world child m) :extra)))
+    (sp/release-world! child)
+    (sp/task
+     (let [v (sp/take! m)]
+       (is (nil? v))
+       (is (= :accepted (sp/offer! m :replacement)))
+       (is (= [nil] snapshot)))
+     :done)))
+
+(deftest mailbox-observers-receive-an-immutable-snapshot
+  #?(:clj (run-scenario observed-buffer nil)
+     :cljs (async done (run-scenario observed-buffer done))))
+
+(defn- diff-buffer [w]
+  (let [m (sp/mailbox {:capacity 3})
+        _ (sp/post! m nil)
+        child (sp/fork! w {:mergeable? true})]
+    (try
+      (sp/with-world child
+        (let [cm (sp/in-world child m)
+              _ (sp/post! cm :child)
+              {:keys [base value] :as snapshot} (get (sp/diff child) cm)
+              grandchild (sp/fork! child)]
+          (try
+            (is (and (vector? base) (vector? value)))
+            (is (= {:base [nil] :value [nil :child]} snapshot))
+            (is (true? (sp/post! cm :later)))
+            (is (true? (sp/post! (sp/in-world grandchild cm) :other)))
+            (is (= {:base [nil] :value [nil :child]} snapshot))
+            (is (= {:base [nil] :value [nil :child :later]} (get (sp/diff child) cm)))
+            (finally (sp/release-world! grandchild)))))
+      (finally (sp/release-world! child)))
+    (sp/task :done)))
+
+(deftest mailbox-diffs-preserve-fork-time-and-current-snapshots
+  #?(:clj (run-scenario diff-buffer nil)
+     :cljs (async done (run-scenario diff-buffer done))))

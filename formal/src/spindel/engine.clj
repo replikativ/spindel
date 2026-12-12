@@ -1700,13 +1700,16 @@
 (a/defn create-source-in-run [w :- World, r :- RunRow, kind :- Nat, v :- Nat] World
   (run-upd (record-basis (bump (source-ins w (new-source (:next-id w) (source-owner-in-run w r) kind v))) r (:next-id w))
            (:id r) run-tick))
+(a/defn source-compatible [x :- SourceRow, kind :- Nat, v :- Nat] Bool
+  (Bool.and (Nat.beq (:kind x) kind)
+            (Bool.or (Bool.not (Nat.beq kind sk-mailbox)) (Nat.beq (:max x) v))))
 (a/defn t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
     (some r) (match (readopt-source w r fresh)
                none (if (Bool.and (Nat.beq fresh (:next-id w)) (source-kind-ok kind))
                         (accept (create-source-in-run w r kind v)) (refuse w))
-               (some x) (if (Nat.beq (:kind x) kind) (accept (respawn-raw w r fresh)) (refuse w)))))
+               (some x) (if (source-compatible x kind v) (accept (respawn-raw w r fresh)) (refuse w)))))
 
 ;; ---- B8 for spawn and create-comp: refused in a cleanup slice (a valid token of an
 ;; unwinding run)

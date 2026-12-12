@@ -1158,14 +1158,44 @@
                                        sender (dec (:send-code sender))
                                        :else :closed)]))))))))
 
-(defn- mail-diffs [w entry]
-  (let [{:keys [item proj accepted mail-deliveries]} entry]
-    (when (and accepted (contains? proj :mailboxes)
-               (#{:post :put :take :select :close} (first item)))
-      (let [expected (vec (expected-mail-deliveries w item))
-            actual (if (= :close (first item)) (vec (sort-by first mail-deliveries)) (vec mail-deliveries))]
-        (when (not= expected actual)
-          [{:table :mail-deliveries :engine actual :model expected}])))))
+(defn- mail-diffs [before after {:keys [item proj accepted mail-deliveries mail-closures]}]
+  (when (and accepted (contains? proj :mailboxes))
+    (let [op (first item)
+          direct (when (#{:post :put :take :select} op)
+                   (expected-mail-deliveries before item))
+          ;; Nested scopes may retire in a different order from their
+          ;; creation. Use the logged close order, and derive the winning
+          ;; wait edge at each source independently from the pre-state.
+          closed? (fn [id]
+                    (let [s (s/source-find before id)]
+                      (and (= s/sk-mailbox (:kind s)) (:open s)
+                           (not (:open (s/source-find after id))))))
+          active? (fn [rid] (= s/act-active (:act (s/run-find after rid))))
+          logged (set (map first mail-deliveries))
+          implicit (for [id mail-closures
+                         [rid :as result] (expected-mail-deliveries before [:close id])
+                         ;; The same item can cancel a run before or after
+                         ;; closing its mailbox. Validate any transient wake
+                         ;; it reports, and require every surviving wake.
+                         :when (or (active? rid) (logged rid))]
+                     result)
+          expected (->> (concat direct implicit) (group-by first) vals (map first) (sort-by first) vec)
+          actual (vec (sort-by first mail-deliveries))
+          ;; A missing closure and its missing result must not cancel out.
+          missing (some (fn [a]
+                          (when (and (active? (:run a)) (not (logged (:run a))))
+                            (some (fn [m]
+                                    (let [e (s/edge-find before (:edge m))]
+                                      (when (and (= s/ek-wait (:kind e)) (closed? (:debtor e)))
+                                        (:run a))))
+                                  (:members a))))
+                        (:acts before))]
+      (cond-> []
+        (or missing (not= expected actual))
+        (conj {:table :mail-deliveries :engine actual :model expected :missing-run missing})
+        (or (not= (count mail-closures) (count (set mail-closures)))
+            (not-every? closed? mail-closures))
+        (conj {:table :mail-closures :engine mail-closures :field :invalid-close})))))
 
 (defn step-checked
   "world-step plus flags: {:world :accepted :failed-flags :raw}, :raw the raw transition's world."
@@ -1611,6 +1641,7 @@
                 [operations issue] (check-operation (:operations acc) w0 world-id item accepted (:adapter-starts entry))
                 failed (failed-flags raw w1)
                 ds (cond-> (if proj (diff proj (world->proj w1)) [])
+                     mail-format? (into (mail-diffs w0 w1 entry))
                      ;; a lexical item runs no close obligation in the model
                      (seq (:supply entry)) (into (supply-diffs (:supply entry) {}))
                      issue (conj {:table :runs :field :cleanup-operation :issue issue})
@@ -1741,7 +1772,7 @@
                       (and mail-format? accepted
                            (not (and (contains? proj :mailboxes) (contains? proj :pending-puts))))
                       (conj {:table :mailboxes :field :missing-projection})
-                      mail-format? (into (mail-diffs w0 entry)))
+                      mail-format? (into (mail-diffs w0 w1 entry)))
                 ds (into (if proj (diff proj (world->proj w1)) []) sup)
                 dq (when (seq ds) (into (diff (world->proj (resync proj)) (world->proj w1)) sup))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))
