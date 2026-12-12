@@ -809,6 +809,11 @@
     (cond
       (and (#{:create-source :create-source-top} tag) (vector? initial) (= :capacity (first initial)))
       (let [[owner kind [_ n] fresh] args]
+        ;; The scalar World has a single tail and cannot encode a fan-out.
+        ;; Refuse explicitly before constructing a SourceRow with a non-Nat max.
+        (when (and (= kind :stream) (vector? n))
+          (throw (ex-info "Full World replay does not model coordinated stream links"
+                          {:type ::unsupported-coordinated-stream :source fresh})))
         {:item (item tag owner (payload kind) (if (= kind :stream) n (inc' n)) fresh)})
       (= tag :append-park) {:item (into [tag] args)}
       (= tag :stream-read) {:item (into [tag] args)}

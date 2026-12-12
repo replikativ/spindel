@@ -85,3 +85,20 @@
   (if (Bool.and (:released w) (Bool.not (slice-held w)))
       (refuse w) (then-cancel-losers w (credit-transition w it))))
 (a/defn credit-step [w :- World, it :- StreamItem] Outcome (then-rule-r (credit-raw w it)))
+
+;; Subscription credit is a refinement of the scalar prefix. It depends on
+;; delivered offsets only, independent of how many replay positions survive.
+(a/structure Subscriber [] (sid Nat) (prefix Nat))
+(a/defn subscriber-prefix [high :- Nat, readers :- (List Subscriber)] Nat
+  (match readers
+    nil high
+    (cons h t) (subscriber-prefix (if (Nat.blt (:prefix h) high) (:prefix h) high) t)))
+(a/defn subscriber-room [cap :- Nat, tail :- Nat, high :- Nat, readers :- (List Subscriber)] Bool
+  (Nat.blt (- tail (subscriber-prefix high readers)) cap))
+(a/defn subscriber-update [sid :- Nat, i :- Nat, leave :- Bool, readers :- (List Subscriber)] (List Subscriber)
+  (match readers
+    nil (List.nil Subscriber)
+    (cons h t)
+    (if (Nat.beq sid (:sid h))
+        (if leave t (List.cons Subscriber (if (Nat.blt (:prefix h) i) (Subscriber.mk sid i) h) t))
+        (List.cons Subscriber h (subscriber-update sid i leave t)))))

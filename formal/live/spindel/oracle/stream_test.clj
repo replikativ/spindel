@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.stream :as model]
             [spindel.oracle :as oracle]))
 
 (defn- offer! [w s v]
@@ -152,3 +153,85 @@
       (is (empty? (:skipped res)))
       (is (zero? (:resyncs res)))
       (is (empty? (:divergences res)) (pr-str (first (:divergences res)))))))
+
+(deftest coordinated-stream-credit
+  (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify-rows? true}))]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream {:capacity 2 :backpressure :subscribers})
+              a (sp/subscribe s)
+              b (sp/subscribe s)
+              readers [(model/->Subscriber 1 0) (model/->Subscriber 2 0)]
+              attempt (fn [tail high members]
+                        (is (= (if (model/subscriber-room 2 tail high members) :accepted :full)
+                               (offer! w s tail))))]
+          (attempt 0 0 readers)
+          (attempt 1 0 readers)
+          (let [[_ a1] (sp/value a 5000 ::timeout)
+                _ (sp/value a1 5000 ::timeout)
+                ahead (model/subscriber-update 1 2 false readers)]
+            (attempt 2 2 ahead)
+            (sp/value b 5000 ::timeout)
+            (let [both (model/subscriber-update 2 1 false ahead)]
+              (attempt 2 2 both)
+              (sp/value a 5000 ::timeout)
+              (attempt 3 2 (model/subscriber-update 1 1 false both))
+              (is (true? (sp/unsubscribe! b)))
+              (attempt 3 2 (model/subscriber-update 2 0 true both))
+              (is (true? (sp/unsubscribe! a)))
+              (attempt 4 2 [])
+              (sp/subscribe s)
+              (attempt 4 4 [(model/->Subscriber 3 4)])))))
+      (finally (sp/release-world! w)
+               (is (true? (sp/await-complete w 5000 ::timeout)))))))
+
+(deftest coordinated-journal
+  ;; Replay credit independently of World, which only models a single tail.
+  (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)}))]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
+              a (sp/subscribe s)
+              b (sp/subscribe s)]
+          (is (= :accepted (offer! w s :one)))
+          (let [writer (sp/task (sp/append! s :two))
+                [v tail] (sp/value a 5000 ::timeout)]
+            (is (= :one v))
+            (is (= ::parked (sp/value writer 25 ::parked)))
+            (is (true? (sp/unsubscribe! b)))
+            (is (true? (sp/value writer 5000 ::timeout)))
+            (is (= :two (first (sp/value tail 5000 ::timeout))))
+            (sp/close! s))))
+      (finally (sp/release-world! w)
+               (is (true? (sp/await-complete w 5000 ::timeout)))))
+    (let [log (verify/log w)
+          x (last (:item (first log)))
+          steps (filter :proj log)]
+      (is (some #(= :stream-refill (first (:item %))) steps))
+      (reduce
+       (fn [[high readers] {:keys [item proj]}]
+         (let [[op target id i] item
+               credit (get-in proj [:stream-credit x])
+               n (get-in proj [:sources x :version])
+               [h rs] (if (= x target)
+                        (case op
+                          :subscribe [n (conj readers (model/->Subscriber id n))]
+                          :unsubscribe [high (model/subscriber-update id 0 true readers)]
+                          :stream-read (let [[origin index sid] (get-in proj [:credit-positions id])]
+                                         (is (= [x i] [origin (inc index)]))
+                                         [(max high i) (model/subscriber-update sid i false readers)])
+                          :close [high []]
+                          [high readers])
+                        [high readers])]
+           (when credit
+             (is (= (model/subscriber-prefix h rs) (:read credit)))
+             (is (= h (:high credit)))
+             (is (= (into {} (map (juxt :sid :prefix) rs))
+                    (update-vals (:subscribers credit) :read)))
+             (doseq [[sid member] (:subscribers credit)]
+               (is (= [x n sid] (get-in proj [:credit-positions (:tail member)])))))
+           [h rs]))
+       [0 []] steps)
+      (is (= ::oracle/unsupported-coordinated-stream
+             (try (oracle/replay log :strict? true :logged-only? true)
+                  (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))))
