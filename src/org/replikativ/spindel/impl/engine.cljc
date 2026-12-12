@@ -78,8 +78,12 @@
 
 (defn ^:no-doc closed-ex
   "The error a waiter on a closed source without a value receives (Z#53)."
-  []
-  (hs/engine-made! (control-ex "source closed" {:type :org.replikativ.spindel.core/closed}) :closed))
+  ([] (closed-ex nil))
+  ([arm-index]
+   (hs/engine-made! (control-ex "source closed"
+                               (cond-> {:type :org.replikativ.spindel.core/closed}
+                                 (some? arm-index) (assoc :arm-index arm-index)))
+                    :closed)))
 
 (defn ^:no-doc released-ex
   "The refusal of an operation on a released world or handle. With `msg`,
@@ -1894,9 +1898,10 @@
   (aset ms i nil)
   (aset sl i res)
   (s! a rw/A-REMAINING (dec (gl a rw/A-REMAINING)))
-  ;; any: the first fill wins; all: the first err ends it (Z#61)
+  ;; any/select: the first fill wins; all: the first err ends it (Z#61)
   (when (and (nil? (g a rw/A-WINNER))
-             (or (= :any (g a rw/A-MODE)) (and (= :all (g a rw/A-MODE)) (nth res 1))))
+             (or (= :any (g a rw/A-MODE)) (= :select (g a rw/A-MODE))
+                 (and (= :all (g a rw/A-MODE)) (nth res 1))))
     (s! a rw/A-WINNER i)))
 
 (defn- slot-fill!
@@ -3179,6 +3184,7 @@
     :permits (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
     (:position :append :close-stream) (stream? x)
     :close (or (stream? x) (mailbox? x))
+    :offer (mailbox? x)
     (:ready? :position-id) (link? x)
     (:write :swap :swap-deltas :swap-changed! :swap-await) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
     ;; a router's reply is settled by its router only (§4.2)
@@ -3265,6 +3271,8 @@
   (case mode
     :one (aget slots 0)
     :any (aget slots (int winner))
+    :select (let [[v err?] (aget slots (int winner))]
+              (if err? [(closed-ex winner) true] [[winner v] false]))
     :all (if (some? winner)
            (aget slots (int winner))
            (let [n (alength slots)]
@@ -6517,7 +6525,7 @@
 (def ^:private expected-kind
   {:write #{:signal :cell} :swap #{:signal :cell} :swap-deltas #{:signal :cell} :swap-changed! #{:signal :cell}
    :swap-await #{:signal :cell}
-   :deliver :deferred :post :mailbox :release :semaphore
+   :deliver :deferred :post :mailbox :offer :mailbox :release :semaphore
    :take #{:mailbox :semaphore} :pin #{:computation :task :source}
    :cancel-task :task :fork-local? :task :join :task :detach :task :rerun :computation
    :permits :semaphore :position :stream :append :stream :close #{:stream :mailbox} :close-stream :stream
@@ -6726,6 +6734,11 @@
                     (handoff! ~w')
                     nil))))))))
 
+(defn- run-inline-item! [w f]
+  (s! w rw/W-DRAINING true)
+  (try (first-entry! w) (f)
+       (finally (s! w rw/W-DRAINING false))))
+
 #?(:clj
    (defmacro ^:no-doc ingress-held
      "ingress-body's fast path under the gate `lk` it acquired: the item runs
@@ -6738,8 +6751,7 @@
        `(let [~w' ~w ~f' ~f ~lk' ~lk]
           (if (hs/mpsc-empty? (ingress ~w'))
             (let [~prev (enter-world! ~w')
-                  ~v (try (s! ~w' rw/W-DRAINING true)
-                          (let [~v (try (first-entry! ~w') (~f') (finally (s! ~w' rw/W-DRAINING false)))]
+                  ~v (try (let [~v (run-inline-item! ~w' ~f')]
                             (turn-after-item! ~w')
                             ~v)
                           ;; also when the item throws: a drainer that lost
@@ -6841,6 +6853,18 @@
 
 (declare end-stream!)
 
+(defn- close-mailbox-waits!
+  "Close can make multiple arms of one choice ready at once. Walk the two
+   live queues in edge-ID order, since a winning arm unlinks its siblings."
+  [w x]
+  (loop []
+    (let [receiver (first (g x rw/X-WAITERS))
+          sender (first (g x rw/X-PUTTERS))]
+      (when-let [entry (if (and receiver (or (nil? sender) (< (key receiver) (key sender))))
+                         receiver sender)]
+        (fire-wait! w (rv w (val entry)))
+        (recur)))))
+
 (defn- close-source!
   "A closed source is final and read-only (T16, R#15): its dep edges are
    removed after their current delivery (T10). A stream ends its tail first:
@@ -6849,6 +6873,7 @@
   (when (g x rw/X-OPEN)
     (when (stream? x) (end-stream! w x nil))
     (s! x rw/X-OPEN false)
+    (when (mailbox? x) (close-mailbox-waits! w x))
     (settle! w x)))
 
 (defn- source-item-value
@@ -6941,9 +6966,16 @@
 (defn- buffer-message! [x v]
   (hs/dq-push! (deque x rw/X-VALUE) (if (nil? v) mailbox-nil v)))
 
+(defn- message-value [v]
+  (when-not (identical? v mailbox-nil) v))
+
 (defn- poll-message! [x]
-  (let [v (hs/dq-poll! (deque x rw/X-VALUE))]
-    (when-not (identical? v mailbox-nil) v)))
+  (message-value (hs/dq-poll! (deque x rw/X-VALUE))))
+
+(defn ^:no-doc mailbox-buffer
+  "Ordered payloads from a mailbox row image, for the verify projection."
+  [x]
+  (mapv message-value (vec (g x rw/X-VALUE))))
 
 (defn- buffer-room? [x]
   (let [capacity (g x rw/X-MAX)]
@@ -6968,6 +7000,14 @@
       (if buffered? buffered message))
     (do (s! x rw/X-VALUE (dec (gl x rw/X-VALUE))) :acquired)))
 
+(defn- consume-ready! [w x]
+  (let [v (take-one! w x)]
+    (s! x rw/VERSION (inc (gl x rw/VERSION)))
+    v))
+
+(defn- index-wait! [x slot e]
+  (s! x slot (assoc (or (g x slot) (sorted-map)) (id-of e) e)))
+
 (defn- park-queue-wait! [w x r at aid k ek]
   (let [members (object-array 1)
         a (new-activation! w aid r :one k ek members (object-array 1) 1)
@@ -6976,6 +7016,13 @@
     (park! r a)
     (s! a rw/A-INLINE false)
     e))
+
+(defn- index-send! [x e v]
+  (s! e rw/E-PUT [v])
+  (index-wait! x rw/X-PUTTERS e))
+
+(defn- park-send! [w x r v at aid k ek]
+  (index-send! x (park-queue-wait! w x r at aid k ek) v))
 
 (defn ^:no-doc consume-effect!
   "`take!` (mailbox) or `acquire!` (semaphore): a consuming operation, always
@@ -6991,8 +7038,7 @@
             deliver? (run-current? w r)]
         (cond
           (and deliver? (available? x))
-          (let [v (take-one! w x)]
-            (s! x rw/VERSION (inc (gl x rw/VERSION)))
+          (let [v (consume-ready! w x)]
             (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
             (k v))
 
@@ -7003,28 +7049,33 @@
 
           :else
           (let [e (park-queue-wait! w x r at aid k ek)]
-            (s! x rw/X-WAITERS (assoc (or (g x rw/X-WAITERS) (sorted-map)) (id-of e) e))
+            (index-wait! x rw/X-WAITERS e)
             (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
             (notify-blocked! (rv w (g r rw/R-OF)) 0)
             nil)))
       (unwind! ek))))
 
-(defn- serve-waiter!
-  "The first waiter whose activation can still receive gets `v`. Waiters of
-   stale or cancelled runs are skipped (§4.5.4)."
-  [w x v]
-  (loop []
-    (when-let [entry (first (g x rw/X-WAITERS))]
-      (let [e (rv w (val entry))
-            a (rv w (g e rw/E-CRED))
-            r (rv w (g a rw/A-RUN))]
-        (if (and (linked? w e) (identical? a (rv w (g r rw/R-ACTV))) (run-current? w r)
-                 (== rw/ACT-PARKED (gl r rw/R-ACT)))
-          (do (unlink! w e)
-              (slot-fill! w a e [v false])
-              true)
-          (do (s! x rw/X-WAITERS (dissoc (g x rw/X-WAITERS) (key entry)))
-              (recur)))))))
+(defn- waiting-receiver
+  "Finds the oldest eligible receiver. Ordinary sends can discard stale
+   index entries as they go. A selection probe leaves the index alone."
+  [w x prune?]
+  (loop [entries (seq (g x rw/X-WAITERS))]
+    (when-let [[eid e0] (first entries)]
+      (let [e (peek-row w e0)
+            a (peek-row w (g e rw/E-CRED))
+            r (peek-row w (g a rw/A-RUN))
+            owner (peek-row w (g r rw/R-OF))]
+        (if (and (== rw/ACT-PARKED (gl r rw/R-ACT))
+                 (same-id? (g a rw/ID) (g (g r rw/R-ACTV) rw/ID))
+                 (or (not (comp? owner)) (current? owner r)))
+          e0
+          (do (when prune? (s! x rw/X-WAITERS (dissoc (g x rw/X-WAITERS) eid)))
+              (recur (next entries))))))))
+
+(defn- serve-waiter! [w x v]
+  (when-let [e (waiting-receiver w x true)]
+    (fire-wait! w (rv w e) [v false])
+    true))
 
 (defn ^:no-doc mailbox
   "A FIFO mailbox in `w` (default `current-world`). With `:capacity n`, up
@@ -7043,13 +7094,21 @@
                              (s! x rw/X-VALUE (hs/deque))
                              (s! x rw/X-MAX capacity)))))))
 
-(defn- accept-message! [w x v]
-  (when (or (serve-waiter! w x v)
-            (when (buffer-room? x)
-              (buffer-message! x v)
-              true))
-    (s! x rw/VERSION (inc (gl x rw/VERSION)))
-    true))
+(defn- send-target
+  "An eligible receiver, true for a free buffer slot, or nil if full."
+  [w x prune?]
+  (or (waiting-receiver w x prune?) (when (buffer-room? x) true)))
+
+(defn- accept-message! [w x v target]
+  (if (true? target)
+    (buffer-message! x v)
+    (fire-wait! w (rv w target) [v false]))
+  (s! x rw/VERSION (inc (gl x rw/VERSION)))
+  true)
+
+(defn- try-send! [w x v]
+  (when-let [target (send-target w x true)]
+    (accept-message! w x v target)))
 
 (defn ^:no-doc put-effect!
   "Park a task until its message is buffered, handed to a taker, or refused
@@ -7066,33 +7125,111 @@
           (let [at (next-at! r)
                 aid (alloc-ids! w 2)
                 status (cond (closed? x) false
-                             (accept-message! w x v) true
+                             (try-send! w x v) true
                              :else
-                             (let [e (park-queue-wait! w x r at aid k ek)
-                                   pending (or (g x rw/X-PUTTERS) (sorted-map))]
-                               (s! e rw/E-PUT [v])
-                               (s! x rw/X-PUTTERS (assoc pending (id-of e) e))
-                               nil))]
+                             (do (park-send! w x r v at aid k ek)
+                                 nil))]
             (commit! w [:put (id-of r) (id-of x) [:opaque v] [:opaque k] aid])
             (if (nil? status)
               (do (notify-blocked! owner 0) nil)
               (k status)))))
       (unwind! ek))))
 
-(defn- post-item!
-  "The item of `post!` (§4.4): true committed, false refused."
+(defn- select-operands [w arms]
+  (when-not (and (vector? arms) (seq arms))
+    (throw (invalid-ex :select "select! requires a nonempty vector of mailbox operations")))
+  (mapv (fn [arm]
+          (when-not (and (vector? arm)
+                         (case (first arm)
+                           :take (= 2 (count arm))
+                           :put (= 3 (count arm))
+                           false))
+            (throw (invalid-ex :select "an arm is [:take mailbox] or [:put mailbox value]")))
+          (let [[op h v] arm
+                h (require-handle :select h)
+                _ (refuse-unbound-in-body! :select h)
+                x (handle-row w h)
+                view (when x (unremoved-row w (peek-row w x)))]
+            (when-not (and view (mailbox? view))
+              (throw (invalid-ex :select "select! requires mailbox handles")))
+            [op x v h]))
+        arms))
+
+(defn- try-select-arm! [w [op x v]]
+  (let [view (peek-row w x)]
+    (case op
+      :take (cond (available? view) [(consume-ready! w (rv w x)) false]
+                  (closed? view) [(closed-ex) true])
+      :put (if (closed? view)
+             [false false]
+             (when-let [target (send-target w view false)]
+               (accept-message! w (rv w x) v target)
+               [true false])))))
+
+(defn- park-selection! [w r operands at aid k ek]
+  (let [n (count operands)
+        members (object-array n)
+        a (new-activation! w aid r :select k ek members (object-array n) n)]
+    (dotimes [i n]
+      (let [[op x v] (nth operands i)
+            x (rv w x)
+            e (link-id! w (+ aid i 1) rw/EK-WAIT a x at)]
+        (aset members i e)
+        (s! e rw/E-SLOT i)
+        (if (= :put op)
+          (index-send! x e v)
+          (index-wait! x rw/X-WAITERS e))))
+    (park! r a)
+    (s! a rw/A-INLINE false)))
+
+(defn ^:no-doc select-effect! [arms k ek]
+  (if-let [refusal (finalizer-refusal)]
+    (ek refusal)
+    (if-let [r (valid-run)]
+      (let [w (processing-world*)
+            owner (rv w (g r rw/R-OF))]
+        (if-not (task? owner)
+          (ek (invalid-ex :select "select! is a task effect"))
+          (let [operands (select-operands w arms)
+                _ (doseq [[_op x _v h] operands] (admit-alias! w h x))
+                at (next-at! r)
+                aid (alloc-ids! w (inc (count operands)))
+                won (reduce-kv (fn [_ i arm]
+                                 (when-let [result (try-select-arm! w arm)]
+                                   (reduced [i result])))
+                               nil operands)]
+            ;; No peer in the indexes belongs to this choice until the
+            ;; immediate decision fails. Registering arms never transfers.
+            (when-not won (park-selection! w r operands at aid k ek))
+            (commit! w [:select (id-of r)
+                        (mapv (fn [[op x v]] (cond-> [op (id-of x)] (= :put op) (conj [:opaque v]))) operands)
+                        [:opaque k] aid (first won)])
+            (if-let [[i [v err?]] won]
+              (if err? (ek (closed-ex i)) (k [i v]))
+              (do (notify-blocked! owner 0) nil)))))
+      (unwind! ek))))
+
+(defn- refuse-post! [w reason evidence operand v]
+  (refuse-command! w reason evidence #(vector :post % [:opaque v]) operand)
+  reason)
+
+(defn- post-status!
+  "The mailbox command decision, including its precise refusal reason."
   [w h v]
   (let [ev (command-evidence w)
         o (or (shut-reason w true) (probe w h :post ev))]
     (cond
-      (keyword? o) (refuse-command! w o ev #(vector :post % [:opaque v]) h)
-      (closed? (peek-row w o)) (refuse-command! w :closed ev #(vector :post % [:opaque v]) o)
+      (keyword? o) (refuse-post! w o ev h v)
+      (closed? (peek-row w o)) (refuse-post! w :closed ev o v)
       :else
       (let [x (rv w o)]
-        (if (accept-message! w x v)
+        (if (try-send! w x v)
           (do (probed! w (when-not (gone? w x) (receipt-commit! w [:post (g x rw/ID) [:opaque v]])) ev)
-              true)
-          (refuse-command! w :full ev #(vector :post % [:opaque v]) o))))))
+              :accepted)
+          (refuse-post! w :full ev o v))))))
+
+(defn- post-item! [w h v]
+  (= :accepted (post-status! w h v)))
 
 (defn ^:no-doc post!
   "Offers `v` to a mailbox, handing it to a waiter or buffering it when
@@ -8225,6 +8362,28 @@
   (when (host-sealed? w) (throw (sealed-ex)))
   h)
 
+(defn- enqueue-world-item! [w f admitted]
+  ;; The finish reservation spans the release check and the enqueue (H2).
+  ;; Record admission before releasing it, since unreserve! may dispatch.
+  #?(:clj (let [r (not (hs/held? (g w rw/W-LOCK)))]
+            (when r (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex))))
+            (try (when (g w rw/W-RELEASED) (throw (released-ex)))
+                 (when (g w rw/W-SHUT) (throw (shut-ex w)))
+                 (hs/mpsc-add! (g w rw/W-INGRESS) f)
+                 (when admitted (vreset! admitted true))
+                 (finally (when r (unreserve! w)))))
+     :cljs (do (when (g w rw/W-RELEASED) (throw (released-ex)))
+               (when (g w rw/W-SHUT) (throw (shut-ex w)))
+               (hs/mpsc-add! (g w rw/W-INGRESS) f)
+               (when admitted (vreset! admitted true)))))
+
+(defn- send-world-item! [w f admitted]
+  (enqueue-world-item! w f admitted)
+  (if (holding-gate?)
+    (when-not (identical? w (processing-world*)) (aadd! (g (processing-world*) rw/W-AFTER) w))
+    (handoff! w))
+  nil)
+
 (defn ^:no-doc send-world!
   "R5: enqueues `(f)` as a host item of `w` and returns nil. Usable from a
    body or callback of another world: the item is only scheduled after the
@@ -8232,21 +8391,99 @@
   [w f]
   (require-world :send-world w)
   (admit-host-domain! w true)
-  ;; JVM: a finish reservation from the release check to the enqueue
-  ;; (`reserve!`), unless this thread holds the gate
-  #?(:clj (let [r (not (hs/held? (g w rw/W-LOCK)))]
-            (when r (when-not (hs/submit-enter! (g w rw/W-SUBMITTING)) (throw (released-ex))))
-            (try (when (g w rw/W-RELEASED) (throw (released-ex)))
-                 (when (g w rw/W-SHUT) (throw (shut-ex w)))
-                 (hs/mpsc-add! (g w rw/W-INGRESS) f)
-                 (finally (when r (unreserve! w)))))
-     :cljs (do (when (g w rw/W-RELEASED) (throw (released-ex)))
-               (when (g w rw/W-SHUT) (throw (shut-ex w)))
-               (hs/mpsc-add! (g w rw/W-INGRESS) f)))
-  (if (holding-gate?)
-    (when-not (identical? w (processing-world*)) (aadd! (g (processing-world*) rw/W-AFTER) w))
-    (handoff! w))
-  nil)
+  (send-world-item! w f nil))
+
+(defn- offer-now! [w h v]
+  (let [lk (g w rw/W-LOCK)]
+    (admit-host-domain! w false)
+    (or (shut-reason w true)
+        (cond
+          (and (identical? w (processing-world*)) (hs/held? lk))
+          (if (pending-unbound? h) :busy (post-status! w h v))
+
+          (or (holding-gate?) (not (g w rw/W-INLINE))
+              #?(:clj (not (inline-turns?)) :cljs false)
+              (not (hs/try-lock! lk)))
+          :busy
+
+          ;; The empty ingress check is the admission cut. The command
+          ;; stays ahead of concurrent later enqueues until we unlock.
+          (or (pending-unbound? h) (not (hs/mpsc-empty? (ingress w))))
+          (do (isolated! "offer handoff" #(unlock-gate! w lk)) :busy)
+
+          :else
+          (let [prev (enter-world! w)]
+            (try
+              (refuse-frozen! w)
+              (or (shut-reason w true)
+                  (when (g w rw/W-SHUT) :released)
+                  (let [status (run-inline-item! w #(post-status! w h v))]
+                    (end-turn! w false)
+                    status))
+              (finally (isolated! "offer handoff" #(unlock-gate! w lk prev)))))))))
+
+(defn ^:no-doc offer!
+  "Attempts a mailbox put in this call. Returns :accepted
+   once committed, :full or :closed when refused, or :busy when the world
+   cannot decide immediately. A :busy result leaves no queued command.
+   Other command refusals, such as :released and :sealed, return their
+   reason. Invalid caller operands throw."
+  [h v]
+  (offer-now! (command-world :offer h) h v))
+
+(deftype ^:no-doc SendReceipt [state]
+  #?@(:clj [clojure.lang.IDeref (deref [_] (if-let [result (:result @state)] (tagged-result result) :pending))]
+      :cljs [IDeref (-deref [_] (if-let [result (:result @state)] (tagged-result result) :pending))]))
+
+#?(:clj (ns-unmap *ns* '->SendReceipt))
+
+(defn- notify-receipt! [cb [tag v]]
+  (isolated! "send receipt observer" #(cb v (identical? tag threw-tag))))
+
+(defn- settle-receipt! [state result]
+  (let [[before _] (reset-vals! state {:result result})]
+    (when-let [callbacks (seq (:callbacks before))]
+      (after-gate! #(doseq [cb callbacks] (notify-receipt! cb result))))))
+
+(defn ^:no-doc on-receipt
+  "Calls (cb outcome failed?) once when a `submit!` receipt settles.
+   Called outside any world gate, including for an already-settled receipt.
+   Returns the receipt. Unexpected errors are delivered with failed? true."
+  [^SendReceipt receipt cb]
+  (when-not (and (instance? SendReceipt receipt) (ifn? cb))
+    (throw (invalid-ex :on-receipt "on-receipt requires a send receipt and a callback")))
+  (let [state (.-state receipt)
+        [before _] (swap-vals! state #(if (:result %) % (update % :callbacks conj cb)))]
+    (when-let [result (:result before)]
+      (after-gate! #(notify-receipt! cb result))))
+  receipt)
+
+(defn ^:no-doc submit!
+  "Submits one mailbox put to the world's ingress and
+   returns a receipt. The item attempts admission once when it runs and
+   settles to an offer status, including :full, :closed, :released or
+   :sealed. Deref polls the receipt (:pending until decided) and rethrows
+   unexpected errors. Use `on-receipt` to receive the result asynchronously."
+  [h v]
+  (let [w (command-world :offer h)
+        state (clojure.core/atom {:callbacks []})
+        receipt (SendReceipt. state)
+        admitted (volatile! false)]
+    (admit-host-domain! w true)
+    (try
+      (send-world-item!
+       w
+       #(settle-receipt! state
+                         (try [ok-tag (post-status! w h v)]
+                              (catch #?(:clj Throwable :cljs :default) e [threw-tag e])))
+       admitted)
+      (catch #?(:clj Throwable :cljs :default) e
+        (cond
+          ;; Handoff can fail after enqueue. The item owns its outcome now.
+          @admitted (report! "send receipt handoff" e)
+          (hs/condition? e :released) (settle-receipt! state [ok-tag :released])
+          :else (throw e))))
+    receipt))
 
 ;; ---------------------------------------------------------------------------
 ;; Routers (§4.3, Q11): `pub` creates a router row R in one item, with its
@@ -12405,6 +12642,16 @@
    mailbox closed first. Suspends the task while capacity is exhausted."
   [_ _] (throw (invalid-ex :outside-body "put! outside a task body")))
 (defn ^:no-doc acquire! [_] (throw (invalid-ex :outside-body "acquire! outside a body")))
+(defn ^:no-doc select!
+  "Atomically chooses one mailbox arm in a task. Pass a nonempty vector of
+   [:take mailbox] or [:put mailbox value] arms. Returns [zero-based-index
+   value], where a put returns true on delivery or buffering, false on
+   close. A selected take from a closed, empty mailbox throws the closed error
+   with the zero-based :arm-index in its ex-data.
+   Already-ready ties use input order. Otherwise the task suspends and
+   withdraws every other arm when one wins."
+  [_] (throw (invalid-ex :outside-body "select! outside a task body")))
+
 (defn ^:no-doc await-any [_] (throw (invalid-ex :outside-body "await-any outside a body")))
 
 ;; ---------------------------------------------------------------------------
@@ -12502,7 +12749,7 @@
        "The argument counts of each built-in effect, [least most]. The native
         emitters below and the SCI emitter refuse any other count when they
         expand the call, so an extra argument is never dropped."
-       '{track [1 1] await [1 1] await-all [1 1] await-any [1 1] take! [1 1] put! [2 2] acquire! [1 1]
+       '{track [1 1] await [1 1] await-all [1 1] await-any [1 1] take! [1 1] put! [2 2] select! [1 1] acquire! [1 1]
          offload [1 2] external [1 1] await-finalization [1 1] await-op [1 2] fork [0 0]
          savepoint [2 2] sleep [1 1]})
      (defn ^:no-doc check-effect-arity!
@@ -12557,6 +12804,8 @@
        (fn [args] (let [[x] (arity! ctx 'take! args)] `(consume-effect! (row-of :take ~x) ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-put [ctx r e]
        (fn [args] (let [[x v] (arity! ctx 'put! args)] `(put-effect! (row-of :put ~x) ~v ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-select [ctx r e]
+       (fn [args] (let [[arms] (arity! ctx 'select! args)] `(select-effect! ~arms ~r ~e))))
      (defn- opaque-head? [env h]
        (or (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h)
            (contains? #{'clojure.core/fn 'cljs.core/fn}

@@ -4,7 +4,7 @@
    `install!` gives an SCI context the body surface in the SCI namespace
    `org.replikativ.spindel.core`: the macros `spin`, `task`, `task-with`,
    `aseq`, `with-scope` and `with-path`, and the effects `await`, `track`,
-   `await-all`, `await-any`, `take!`, `put!`, `acquire!`, `offload`, `external`,
+   `await-all`, `await-any`, `take!`, `put!`, `select!`, `acquire!`, `offload`, `external`,
    `await-op`, `sleep` and `savepoint`. `expose-effect!` adds effects the host
    registered with `core/register-effect!`.
 
@@ -440,6 +440,7 @@
      :put (fn [h v k ek]
             (let [cap (capture home false)]
               (thunk-or-nil (engine/put-effect! (engine/row-of :put h) v (k* cap k) (err* cap ek)))))
+     :select (fx engine/select-effect!)
      :sleep (fx engine/sleep-effect!)
      :offload (fn [f opts k ek]
                 (let [cap (capture home false)]
@@ -505,7 +506,7 @@
 (def ^:private builtin-effects
   "SCI name of each built-in effect -> its ABI key."
   {'track :track 'await :await 'await-all :await-all 'await-any :await-any
-   'take! :consume 'put! :put 'acquire! :consume 'offload :offload 'external :external
+   'take! :consume 'put! :put 'select! :select 'acquire! :consume 'offload :offload 'external :external
    'await-finalization :await-finalization 'await-op :await-op 'sleep :sleep 'savepoint :savepoint})
 
 (def ^:private body-macros

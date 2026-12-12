@@ -373,7 +373,7 @@
 
 (defn- waiters [c h]
   (core/host-call! c #(count (aget ^objects (engine/row-of (core/in-world c h))
-                                  org.replikativ.spindel.impl.rows/X-WAITERS))))
+                                   org.replikativ.spindel.impl.rows/X-WAITERS))))
 
 (deftest a-retired-consuming-waiter-leaves-the-fifo
   (checked
