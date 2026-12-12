@@ -166,7 +166,9 @@
                          (check :basis-adoption (+ (count basis) (count (:basis adoption))) (* 2 effects))
                          (check :adoption-baselines (count (:baselines adoption)) effects)]) (:comps proj))
               (for [^objects x (host/mvals (aget w row/W-REG))
-                    :when (= row/T-SOURCE (aget x row/TYPE))]
+                    ;; Links reuse the delta-log slot for their push stream origin.
+                    :when (and (= row/T-SOURCE (aget x row/TYPE))
+                               (#{row/SRC-SIGNAL row/SRC-CELL} (aget x row/X-KIND)))]
                 (check :delta-log (count (second (aget x row/X-DLOG))) 0)))))))
 
 (defn- limits [instructions]
