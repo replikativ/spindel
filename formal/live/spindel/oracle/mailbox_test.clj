@@ -66,4 +66,16 @@
           corrupted (update-in parent [i :item] #(assoc % (dec (count %)) 1))
           outcomes (oracle/replay-family (assoc-in family [1 :log] corrupted)
                                         :strict? true :logged-only? true)]
-      (is (some #(= i (:commit %)) (get-in outcomes [1 :res :divergences]))))))
+      (is (some #(= i (:commit %)) (get-in outcomes [1 :res :divergences])))
+      ;; This rendezvous wakes a parked put and returns a payload to the
+      ;; immediate take. Neither result survives in the activation table.
+      (is (= 2 (count (:mail-deliveries (nth parent i)))))
+      (doseq [[field wrong] [[[0 1] 1] [[0 2] :refused] [[1 2] 99999]]]
+        (let [tampered (assoc-in family (into [1 :log i :mail-deliveries] field) wrong)
+              replay (oracle/replay-family tampered :strict? true :logged-only? true)]
+          (is (some #(and (= i (:commit %)) (= :mail-deliveries (-> % :diffs first :table)))
+                    (get-in replay [1 :res :divergences]))))))))
+
+(defn check []
+  (let [{:keys [fail error] :as result} (clojure.test/run-tests 'spindel.oracle.mailbox-test)]
+    (assoc result :status (if (zero? (+ fail error)) :pass :divergence))))

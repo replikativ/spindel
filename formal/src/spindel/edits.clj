@@ -41,11 +41,11 @@
 
 (a/defn edge-set-marked [b :- Bool, e :- EdgeRow] EdgeRow
   (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) (:cont e) (:at e) (:phase e)
-              b (:has-seen e) (:seen e) (:has-base e) (:base-value e) (:base-version e)))
+              b (:has-seen e) (:seen e) (:has-base e) (:base-value e) (:base-version e) (:send-code e)))
 
 (a/defn edge-set-id [i :- Nat, e :- EdgeRow] EdgeRow
   (EdgeRow.mk i (:kind e) (:creditor e) (:debtor e) (:cont e) (:at e) (:phase e)
-              (:marked e) (:has-seen e) (:seen e) (:has-base e) (:base-value e) (:base-version e)))
+              (:marked e) (:has-seen e) (:seen e) (:has-base e) (:base-value e) (:base-version e) (:send-code e)))
 
 (a/defn comp-set-pending [n :- Nat, c :- CompRow] CompRow
   (CompRow.mk (:id c) (:owner c) (:inputs c) (:body c) (:run c) (:epoch c) (:done-epoch c)

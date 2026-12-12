@@ -492,6 +492,9 @@
 (defn- run-check! [arg]
   (let [options (if arg (edn/read-string arg) {})
         summary (cond
+                  (:mailbox? options)
+                  ((requiring-resolve 'spindel.oracle.mailbox-test/check))
+
                   (:fork-write? options)
                   ((requiring-resolve 'spindel.oracle.fork-write/check))
 
