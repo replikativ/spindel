@@ -139,7 +139,7 @@
                                    :when (and (= s/sk-stream (:kind origin)) (pos? (:max origin)))]
                                [(:id x) [(:tail x) (:max x)]]))
      :stream-credit (tbl (filter #(and (= s/sk-stream (:kind %)) (pos? (:max %))) (:sources w))
-                         (fn [x] {:capacity (:max x) :ack (:state x)}))
+                         (fn [x] {:capacity (:max x) :read (:state x)}))
      :mailboxes (tbl (filter #(= s/sk-mailbox (:kind %)) (:sources w))
                      (fn [x] {:capacity (when (pos? (:max x)) (dec (:max x))) :queue (vec (:queue x))}))
      :pending-puts (into (sorted-map)
@@ -306,7 +306,7 @@
                                                      st (if tag v (nil0 (:state x)))]
                                                  (with-new-fields s/map->SourceRow
                                                 {:id id :owner (nil0 (:owner x)) :kind (code-of source-kinds (:kind x))
-                                                 :state (get-in p [:stream-credit id :ack] (nil0 st)) :version (:version x) :open (boolean (:open x))
+                                                 :state (get-in p [:stream-credit id :read] (nil0 st)) :version (:version x) :open (boolean (:open x))
                                                  :handles (:handles x)}
                                                 {:queue (vec (get-in p [:mailboxes id :queue] (:queue x)))
                                                  ;; C0: a push link's `tail` is its stream (the stream whose tail it is,
@@ -811,7 +811,7 @@
       (let [[owner kind [_ n] fresh] args]
         {:item (item tag owner (payload kind) (if (= kind :stream) n (inc' n)) fresh)})
       (= tag :append-park) {:item (into [tag] args)}
-      (= tag :stream-ack) {:item (into [tag] args)}
+      (= tag :stream-read) {:item (into [tag] args)}
       (and (= tag :append) (:credit-format? ctx)
            (pos? (or (:max (s/source-find (:w ctx) (first args))) 0)))
       {:item (into [:credit-append] args)}
@@ -969,11 +969,11 @@
     (case op
       :credit-append (ctor :offer fields)
       :append-park (ctor :park fields)
-      :stream-ack (ctor :ack (update (vec fields) 3 #(mapv (partial apply stream/->Refill) %))))))
+      :stream-read (ctor :advance (update (vec fields) 3 #(mapv (partial apply stream/->Refill) %))))))
 
 (defn- raw-step [w it]
   (cond
-    (#{:credit-append :append-park :stream-ack} (first it)) (stream/credit-raw w (stream-item it))
+    (#{:credit-append :append-park :stream-read} (first it)) (stream/credit-raw w (stream-item it))
     (keyword? (first it)) (mb/mail-raw w (mail-item it))
     :else (en/raw w it)))
 
@@ -988,7 +988,7 @@
   (cond
     (#{:select :put :mailbox-take} (first it)) (skip-relatives w (nth it 4) ev)
     (= :append-park (first it)) (skip-relatives w (nth it 5) ev)
-    (and (= :stream-ack (first it)) (seq (nth it 4))) (skip-relatives w (get-in it [4 0 1]) ev)
+    (and (= :stream-read (first it)) (seq (nth it 4))) (skip-relatives w (get-in it [4 0 1]) ev)
     :else
     (or (when-let [n (:next-id proj)]
         (first (for [k (range 9)
@@ -1158,11 +1158,73 @@
                                        sender (dec (:send-code sender))
                                        :else :closed)]))))))))
 
+(defn- filled-links
+  "Positions delivered by this item, in slot order. A ready any stops at
+   its first winner, and all stops on its first failure. Host waits in a
+   fork retain demand but their callbacks belong to the originating world."
+  [before init [op x ds mode :as item]]
+  (case op
+    (:host-await :observe) [x]
+    :await
+    (when (st/run-current before x)
+      (reduce (fn [out d]
+                (if (en/fast-ready before d)
+                  (cond
+                    (= s/res-err (:tag (st/deb-result before d))) (reduced out)
+                    (= mode :any) (reduced [d])
+                    :else (conj out d))
+                  out)) [] ds))
+    (:append :stream-read)
+    (when (or (= op :append) (seq (nth item 4)))
+      (let [tail (:tail (s/source-find before x))]
+        (when (some (fn [e]
+                      (and (= tail (:debtor e))
+                           (if (s/host-cred e)
+                             (not (and init (s/edge-find init (:id e))))
+                             (some #(and (s/mem-has (:id e) (:members %))
+                                         (en/act-receives before %)) (:acts before)))))
+                    (:edges before))
+          [tail])))
+    nil))
+
+(defn- pending-reads
+  "Infer the required follow-up commits independently of the logged
+   credits. Repeated and out-of-order reads cannot release credit twice."
+  [pending before after init item]
+  (reduce (fn [queue d]
+            (let [p (s/source-find after d)
+                  x (when (= s/sk-link (:kind p)) (:tail p))
+                  source (when (and x (pos? x)) (s/source-find after x))]
+              (if (and source (stream/credit-open source) (pos? (:next p))
+                       (>= (:max p) (:state source))
+                       (not-any? (fn [[id _ idx]] (and (= id x) (> idx (:max p)))) queue))
+                (conj queue [x d (inc (:max p))])
+                queue)))
+          (if (= :stream-read (first item)) (vec (next pending)) (or pending []))
+          (filled-links before init item)))
+
+(defn- reads-at-cut [log from init]
+  ;; A replay may start between a delivery and its last refill. Recover
+  ;; the outstanding reads from the projections of just that turn.
+  (when (and (pos? from) (= :stream-read (get-in log [from :item 0])))
+    (let [start (loop [i (dec from)]
+                  (if (and (pos? i) (= :stream-read (get-in log [i :item 0])))
+                    (recur (dec i)) i))
+          prior (some :proj (rseq (subvec log 0 start)))]
+      (loop [i start w (if prior (resync prior) (or init s/empty-world)) pending []]
+        (if (= i from)
+          pending
+          (let [{:keys [item proj]} (nth log i)
+                after (resync proj w)]
+            (recur (inc i) after (pending-reads pending w after init item))))))))
+
 ;; Reconstruct the writers from the pre-state, independently of the
 ;; activation results logged by the engine. A scope can close a writer’s
 ;; stream and cancel that writer in the same item.
 (defn- stream-delivery-diffs [before after {:keys [item accepted stream-deliveries]}]
-  (when accepted
+  (when (and accepted
+             (or (seq stream-deliveries)
+                 (some #(and (= s/sk-stream (:kind %)) (pos? (:max %))) (:sources before))))
     (let [[tag x _ _ writes] item
           logged (set (map first stream-deliveries))
           writers (for [e (sort-by :id (:edges before))
@@ -1170,7 +1232,7 @@
                         :let [s (s/source-find before (:debtor e))]
                         :when (and (= s/sk-stream (:kind s)) (:open s))]
                     [(:id s) (:run (s/act-find before (:creditor e)))])
-          refill (when (= tag :stream-ack)
+          refill (when (= tag :stream-read)
                    (take (count writes) (for [[id run] writers :when (= id x)] [run true])))
           closed (for [[id run] writers
                        :when (and (not (:open (s/source-find after id)))
@@ -1561,7 +1623,7 @@
         ;; Older logs encode the initial empty queue as an opaque positive
         ;; Nat. Only the new format uses a positive maximum for capacity.
         credit-format? (boolean (some #(or (contains? (:proj %) :stream-credit)
-                                            (#{:stream-ack :append-park} (first (:item %)))) log))
+                                            (#{:stream-read :append-park} (first (:item %)))) log))
         mail-format? (boolean (some #(or (contains? (:proj %) :mailboxes)
                                           (#{:put :select} (first (:item %)))
                                           (= :capacity (get-in % [:item 3 0]))) log))
@@ -1589,7 +1651,8 @@
                (let [w (resync (:proj (nth log (dec from))))]
                  (cond-> w (and init (not (:released w))) (assoc :base (:base init 0)))))
          prev (when (pos? from) (:proj (nth log (dec from))))
-         acc {:format fmt :commits (- (count log) from) :checked 0 :markers 0 :skipped {} :resyncs 0
+         acc {:pending-reads (when credit-format? (reads-at-cut log from init))
+              :format fmt :commits (- (count log) from) :checked 0 :markers 0 :skipped {} :resyncs 0
               :implicit-schedules 0 :implicit-finally 0 :divergences [] :skipped-ids 0
               :worlds (when worlds? [])}]
     (if (or (>= i (count log))
@@ -1615,7 +1678,7 @@
                                       (assoc :class :real :t28 t28)
                                       (update :failed-flags (fnil conj []) t28))))
             divs (vals by-i)]
-        (assoc (dissoc acc :operations :model-coherence :refusal-state-issues) :divergences
+        (assoc (dissoc acc :operations :model-coherence :refusal-state-issues :pending-reads) :divergences
                (mapv (fn [d]
                        (let [next-d (by-i (inc (:commit d)))]
                          (assoc d :caught-up?
@@ -1754,7 +1817,7 @@
                 s1 (when main
                      (if (and sealed-from (>= i sealed-from) (if (keyword? (first main))
                                                  (case (first main)
-                                                   (:credit-append :stream-ack)
+                                                   :credit-append
                                                    (sys/seal-shut true w0 [(ctor-idx :append) (second main) 0 0])
                                                    :mailbox-post (sys/seal-shut true w0 (into [(ctor-idx :post)] (rest main)))
                                                    :mailbox-close (sys/seal-shut true w0 [(ctor-idx :close) (second main) 0 0])
@@ -1789,7 +1852,16 @@
                                                                    :supply (merge supply (model-supply world raw false))}))
                                                               {:world (:world s1) :supply {}} first-items))))))
                 sup (into (vec sup) (map (fn [it] {:table :supply :id (second it) :field :refused-ev :engine it :model nil})) ev-refused)
+                pending (when (and credit-format? accepted (seq (:stream-credit proj)))
+                          (pending-reads (:pending-reads acc) w0 w1 init item))
+                expected (first (:pending-reads acc))
+                actual (when (= :stream-read (first item)) (vec (take 3 (rest item))))
+                acc (if (seq pending) (assoc acc :pending-reads pending) (dissoc acc :pending-reads))
                 sup (cond-> sup
+                      (and credit-format? (or (not= expected actual)
+                                              (and actual (not accepted))
+                                              (and (seq pending) (= (inc i) (count log)))))
+                      (conj {:table :stream-credit :field :delivery :engine actual :model expected :pending pending})
                       ;; A refused append carries no fresh link id. Check
                       ;; its capacity decision independently of allocation.
                       (and credit-format? (not accepted) (= :append (first item)) (= :full (:reason entry))

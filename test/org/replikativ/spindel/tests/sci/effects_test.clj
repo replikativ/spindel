@@ -52,6 +52,7 @@
   (checked
    (let [w (s/vworld)
          stream (core/stream w {:capacity 1})
+         head (core/position stream)
          ctx (s/interpreter {:bindings {'stream stream}})]
      (try
        (is (= :accepted (core/offer! stream :first)))
@@ -59,7 +60,7 @@
              writer (ev w ctx "(require '[org.replikativ.spindel.core :refer [append!]])
                                (task (append! stream :second))")]
          (is (= :full (core/offer! stream :bypass)))
-         (is (true? (core/ack! stream tail)))
+         (is (= :first (first (v head))))
          (is (true? (v writer)))
          (is (= :second (first (v (core/with-world w (core/task (core/await tail))))))))
        (finally (core/release-world! w))))))

@@ -24,11 +24,18 @@
                                       (finally (sp/release-world! w) (done))))
                                   0)))))))
 
-(defn- explicit-credit [_]
+(defn- read-now [p]
+  #?(:clj (sp/value p 2000 ::timeout)
+     :cljs (let [a (atom ::pending)]
+             (sp/value-async p (fn [v err?] (reset! a (if err? ::error v))))
+             @a)))
+
+(defn- automatic-credit [_]
   (let [s (sp/stream {:id :same-name :capacity 2})
         other (sp/stream {:id :same-name :capacity 1})
         head (sp/position s)
         foreign (sp/position other)
+        _ (is (= :accepted (sp/offer! other :untouched)))
         _ (is (= :accepted (sp/offer! s nil)))
         _ (is (= :accepted (sp/offer! s :second)))
         a (sp/task (sp/append! s :third))
@@ -36,30 +43,43 @@
         b (sp/task (sp/append! s :fourth))]
     (sp/cancel-task! cancelled)
     (sp/task
-     (let [[v tail] (sp/await-any [head])
-           [v2 next] (sp/await tail)
-           [replay _] (sp/await head)
-           bad (try (sp/ack! s foreign)
-                    (catch #?(:clj Exception :cljs :default) e (:reason (ex-data e))))]
-       (is (= [nil :second nil :ack] [v v2 replay bad]))
-       (is (= :full (sp/offer! s :before-ack)))
-       (is (true? (sp/ack! s next)))
-       (is (false? (sp/ack! s next)))
-       (is (false? (sp/ack! s tail)))
+     (let [[v tail] (sp/await-any [head foreign])
+           ok (sp/await a)
+           [replay _] (sp/await head)]
+       (is (= [nil true nil] [v ok replay]))
+       (is (= :full (sp/offer! other :loser)))
+       (is (= 3 (second (sp/position-id (sp/position s)))))
        (is (= :full (sp/offer! s :cannot-barge)))
-       (is (true? (sp/await a)))
-       (is (true? (sp/await b)))
-       (let [[third fourth-pos] (sp/await next)
+       (let [[v2 next] (sp/await tail)
+             ok (sp/await b)
+             [third fourth-pos] (sp/await next)
              [fourth end] (sp/await fourth-pos)]
-         (is (= [:third :fourth] [third fourth]))
+         (is (= [:second true :third :fourth] [v2 ok third fourth]))
          (is (true? (sp/close! s)))
-         (is (nil? (sp/await end)))
-         (is (false? (sp/ack! s end)))))
+         (is (nil? (sp/await end)))))
      :done)))
 
-(deftest bounded-stream-refills-only-after-explicit-acknowledgment
-  #?(:clj (run-scenario explicit-credit nil)
-     :cljs (async done (run-scenario explicit-credit done))))
+(deftest only-a-successful-read-advances-the-prefix
+  #?(:clj (run-scenario automatic-credit nil)
+     :cljs (async done (run-scenario automatic-credit done))))
+
+(defn- parked-read [w]
+  (let [s (sp/stream {:capacity 1})
+        head (sp/position s)
+        t (sp/task (sp/await head))]
+    (sp/host-call! w
+                   (fn []
+                     (is (= :accepted (sp/offer! s :first)))
+                     (is (= :accepted (sp/offer! s :second)))))
+    (sp/task
+     (let [[v p] (sp/await t)
+           [v2 _] (sp/await p)]
+       (is (= [:first :second] [v v2])))
+     :done)))
+
+(deftest a-waiting-reader-releases-capacity-on-delivery
+  #?(:clj (run-scenario parked-read nil)
+     :cljs (async done (run-scenario parked-read done))))
 
 (defn- fork-credit [w]
   (let [s (sp/stream {:capacity 1})
@@ -73,7 +93,6 @@
                              writer (sp/in-world child writer)]
                          (sp/task
                           (let [[_ tail] (sp/await head)]
-                            (sp/ack! s tail)
                             (sp/await writer)
                             (first (sp/await tail))))))]
     (sp/task
@@ -89,7 +108,7 @@
          (is (nil? (sp/await tail)))))
      :done)))
 
-(deftest acknowledged-prefix-and-parked-writers-are-local-to-a-fork
+(deftest read-prefix-and-parked-writers-are-local-to-a-fork
   #?(:clj (run-scenario fork-credit nil)
      :cljs (async done (run-scenario fork-credit done))))
 
@@ -130,7 +149,7 @@
           (is (= (sp/position s) value))
           (sp/release! base)
           (sp/release! value)
-          (is (true? (sp/ack! s (sp/position s))))
+          (is (= :child (first (read-now (sp/in-world child head)))))
           (is (= :accepted (sp/offer! s :later)))
           (is (true? (sp/close! s)))))
       (finally (sp/release-world! child)))
@@ -143,8 +162,9 @@
   #?(:clj (run-scenario diff-positions nil)
      :cljs (async done (run-scenario diff-positions done))))
 
-(defn- ack-only-diff [w]
+(defn- read-only-diff [w]
   (let [stream (sp/stream {:capacity 1})
+        head (sp/position stream)
         _ (sp/offer! stream :first)
         signal (sp/signal 0)
         child (sp/fork! w {:mergeable? true})]
@@ -153,9 +173,9 @@
         (let [s (sp/in-world child stream)
               tail (sp/position s)]
           (is (empty? (sp/diff child)))
-          (is (true? (sp/ack! s tail)))
+          (is (= :first (first (read-now (sp/in-world child head)))))
           (let [d (get (sp/diff child) s)]
-            (is (= [0 1] [(:base-ack d) (:ack d)]))
+            (is (= [0 1] [(:base-read d) (:read d)]))
             (is (and (= tail (:base d)) (= tail (:value d)))))
           (sp/write! (sp/in-world child signal) 1)
           (sp/seal! child)))
@@ -166,6 +186,26 @@
      (let [v (sp/await (sp/spin (iv/get-new (sp/track signal))))] (is (= 0 v)))
      :done)))
 
-(deftest acknowledged-prefix-is-an-inherited-stream-change
-  #?(:clj (run-scenario ack-only-diff nil)
-     :cljs (async done (run-scenario ack-only-diff done))))
+(deftest read-prefix-is-an-inherited-stream-change
+  #?(:clj (run-scenario read-only-diff nil)
+     :cljs (async done (run-scenario read-only-diff done))))
+
+(defn- bounded-fold [_]
+  (let [s (sp/stream {:capacity 2})
+        sum (sp/reduce + 0 (sp/position s))
+        writer (sp/task
+                (loop [n 0]
+                  (if (< n 128)
+                    (when (sp/append! s n) (recur (inc n)))
+                    (sp/close! s))))]
+    (sp/task
+     (let [result (sp/await sum)
+           closed (sp/await writer)
+           replay (sp/await sum)]
+       (is (true? closed))
+       (is (= (reduce + (range 128)) result replay)))
+     :done)))
+
+(deftest a-lazy-fold-drives-a-bounded-producer-through-close
+  #?(:clj (run-scenario bounded-fold nil)
+     :cljs (async done (run-scenario bounded-fold done))))

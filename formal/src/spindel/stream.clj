@@ -1,7 +1,7 @@
 (ns ^:ansatz/lean spindel.stream
-  "Bounded push streams. Stream state is the acknowledged prefix and max
+  "Bounded push streams. Stream state is the furthest read prefix and max
    is capacity. A position retains its stream in tail and its index in max.
-   A read never changes credit. Acknowledgment refills in wait-edge order."
+   A successful read advances credit and refills in wait-edge order."
   (:require [ansatz.core :as a]
             [spindel.state :refer :all]
             [spindel.edits :refer :all]
@@ -14,7 +14,7 @@
 (a/inductive StreamItem []
   (offer [x Nat] [v Nat] [fresh Nat])
   (park [st Nat] [x Nat] [v Nat] [k Nat] [fresh Nat])
-  (ack [x Nat] [link Nat] [idx Nat] [writes (List Refill)]))
+  (advance [x Nat] [link Nat] [idx Nat] [writes (List Refill)]))
 
 (a/defn credit-open [s :- SourceRow] Bool
   (Bool.and (open-kind sk-stream s) (Nat.blt 0 (:max s))))
@@ -45,7 +45,7 @@
               (credit-refill initial (fire-edge (RunResult.mk res-ok 1)
                                       (credit-append w s (:payload h)) eid) x t)
               (refuse initial)))))))
-(a/defn credit-ack [w :- World, x :- Nat, l :- Nat, i :- Nat, writes :- (List Refill)] Outcome
+(a/defn credit-advance [w :- World, x :- Nat, l :- Nat, i :- Nat, writes :- (List Refill)] Outcome
   (match (source-find w x)
     none (refuse w)
     (some s) (match (source-find w l)
@@ -54,7 +54,7 @@
       (if (Bool.and (credit-open s)
            (Bool.and (Nat.beq sk-link (:kind p))
             (Bool.and (Nat.beq x (:tail p))
-             (Bool.and (Nat.beq i (:max p))
+             (Bool.and (Bool.and (Nat.blt 0 (:next p)) (Nat.beq i (+ 1 (:max p))))
               (Bool.and (Nat.blt (:state s) i) (Nat.ble i (:version s)))))))
           (credit-refill w (source-upd w x (set-prefix i)) x writes)
           (refuse w)))))
@@ -80,7 +80,7 @@
                      (Bool.and (Nat.beq fresh (:next-id w)) (link-pending w (:tail s)))))
                    (accept (credit-append w s v)) (refuse w)))
     (park st x v k fresh) (credit-park w st x v k fresh)
-    (ack x l i writes) (credit-ack w x l i writes)))
+    (advance x l i writes) (credit-advance w x l i writes)))
 (a/defn credit-raw [w :- World, it :- StreamItem] Outcome
   (if (Bool.and (:released w) (Bool.not (slice-held w)))
       (refuse w) (then-cancel-losers w (credit-transition w it))))

@@ -218,11 +218,11 @@
         ;; L12: every inherited source the child changed must be a signal (a router the child inherited with
         ;; a live worker writes its streams there)
         fwd (aget child row/W-FWD)
-        changed-other (count (for [[id [_ base _ base-ack]] (aget child row/W-MBASE)
+        changed-other (count (for [[id [_ base _ base-read]] (aget child row/W-MBASE)
                                    :let [^objects cx (get fwd id)]
                                    :when (and cx
                                               (or (not= base (aget cx row/VERSION))
-                                                  (and (some? base-ack) (not= base-ack (aget cx row/X-ACK))))
+                                                  (and (some? base-read) (not= base-read (aget cx row/X-READ))))
                                               (not= row/SRC-SIGNAL (aget cx row/X-KIND)))]
                                id))
         ev {:runs (count (:runs proj)) :resources (count (:res proj)) :changed-other changed-other

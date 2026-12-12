@@ -50,7 +50,7 @@
       world-state swap-world! reset-world! get-in-world assoc-in-world! update-in-world!
       ;; sources and handles
       signal write! rerun! swap-deltas! swap-changed! mailbox post! semaphore
-      release-permit! permits deferred deliver! atom stream append! ack! offer! submit! on-receipt close! position
+      release-permit! permits deferred deliver! atom stream append! offer! submit! on-receipt close! position
       ready? position-id handle? value value-async observe! pin! unpin!
       release! cancel-task! fork-local? owned-task? detach! on-joined await-joined
       ;; errors

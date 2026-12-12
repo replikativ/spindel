@@ -1187,8 +1187,8 @@
         ;; A fresh image can become the writable row itself. Freeze its
         ;; mailbox now, before the first write changes the fork-time queue.
         (let [base (if (== rw/SRC-MAILBOX (gl v rw/X-KIND)) (mailbox-buffer v) (aget v rw/X-VALUE))
-              ack (when (== rw/SRC-STREAM (gl v rw/X-KIND)) (g v rw/X-ACK))]
-          (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) base ack])))))
+              prefix (when (== rw/SRC-STREAM (gl v rw/X-KIND)) (g v rw/X-READ))]
+          (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) base prefix])))))
     (when-let [reg (aget ^objects w rw/W-REG)]
       (when (some? (hs/mget reg (aget c rw/ID))) (hs/mput! reg (aget c rw/ID) c)))
     c))
@@ -1340,14 +1340,18 @@
     (observe-commit! w item)
     index))
 
+(declare flush-stream-reads!)
+
 #?(:clj
    (defmacro ^:no-doc receipt-commit!
      "Run Rule R and return this transition's journal index in verify mode."
      [w item]
      `(let [world# ~w]
         (rule-r! world#)
-        (cond (some? (g world# rw/W-LOG)) (log-commit! world# ~item)
-              (some? (g world# rw/W-REG)) (reg-commit! world#)))))
+        (let [index# (cond (some? (g world# rw/W-LOG)) (log-commit! world# ~item)
+                           (some? (g world# rw/W-REG)) (reg-commit! world#))]
+          (when (g world# rw/W-STREAM-READS) (flush-stream-reads! world#))
+          index#))))
 
 #?(:clj
    (defmacro ^:no-doc commit!
@@ -1888,7 +1892,13 @@
         (task? d) [(g d rw/K-RESULT) (boolean (g d rw/K-ERR))]
         (res? d) [(g d rw/Z-RESULT) (boolean (g d rw/Z-ERR))]
         (instance? Failure (g d rw/X-VALUE)) [(failure-err (g d rw/X-VALUE)) true]
-        (and (link? d) (pos? (gl d rw/VERSION))) (public-link-result (g d rw/X-VALUE))
+        (and (link? d) (pos? (gl d rw/VERSION)))
+        (let [res (public-link-result (g d rw/X-VALUE))]
+          ;; A partially filled await-all has already dropped its member
+          ;; edge. Keep the result kind on the internal slot for projection.
+          (if (and (first res) (not (second res)) (logging? (processing-world*)))
+            (with-meta res {::link-result true})
+            res))
         ;; Observers must never receive the mutable deque shared at a fork.
         (and (mailbox? d) (g d rw/X-OPEN)) [(mailbox-buffer d) false]
         (g d rw/X-OPEN) [(g d rw/X-VALUE) false]
@@ -1900,6 +1910,16 @@
               (and (or (== kind rw/SRC-DEFERRED) (== kind rw/SRC-LINK)) (zero? (gl d rw/VERSION)))))
         [(closed-ex) true]
         :else [(g d rw/X-VALUE) false]))
+
+(defn- record-read!
+  "Credit is earned by a successful link delivery, never by demand,
+   readiness, or a losing arm. Record the position for this turn."
+  [w d res]
+  (when (and (link? d) (g d rw/X-PUSH-ORIGIN) (not (nth res 1)) (some? (nth res 0)))
+    (s! w rw/W-STREAM-READS (conj (or (g w rw/W-STREAM-READS) []) d)))
+  res)
+
+(defn- read-result [w d] (record-read! w d (debtor-result d)))
 
 (defn- act-done? [a]
   (or (zero? (gl a rw/A-REMAINING)) (some? (g a rw/A-WINNER))))
@@ -1932,6 +1952,7 @@
         (dotimes [i n]
           (when (identical? e (rv w (aget ms i)))
             (fill-slot! a ms sl i res))))
+      (record-read! w (peek-row w (g e rw/E-DEBTOR)) res)
       (when (act-done? a) (resume-at-fill! w a)))))
 
 (defn- fire-dep!
@@ -1992,6 +2013,7 @@
                    value (if (and select? (not err?)) (second result) result)]
                (log-mail-delivery! w r index sending? value err?)))))
        (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
+         (record-read! w (peek-row w (g e rw/E-DEBTOR)) res)
          (aadd! (g w rw/W-CALLBACKS) [cb res]))))))
 
 (defn- comp-run-cancelled!
@@ -2055,7 +2077,7 @@
               pending (g w rw/W-OBS-DELIVERIES)]
           (when-not (contains? pending id)
             (aadd! (g w rw/W-CALLBACKS) [(host-cb w e) nil id]))
-          (s! w rw/W-OBS-DELIVERIES (assoc pending id (debtor-result d))))))))
+          (s! w rw/W-OBS-DELIVERIES (assoc pending id (read-result w d))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Runs and scopes
@@ -3219,7 +3241,7 @@
     (:cancel-task :fork-local? :join :detach) (task? x)
     :rerun (comp? x)
     :permits (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
-    (:position :append :ack :close-stream) (stream? x)
+    (:position :append :close-stream) (stream? x)
     (:close :offer) (or (stream? x) (mailbox? x))
     (:ready? :position-id) (link? x)
     (:write :swap :swap-deltas :swap-changed! :swap-await) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
@@ -3603,7 +3625,7 @@
                       (when e
                         (s! e rw/E-SEEN (g d rw/VERSION))
                         (when (and (source? d) (not (deferred? d))) (s! e rw/E-BASE (g d rw/X-VALUE))))
-                      (let [res (debtor-result d)]
+                      (let [res (read-result w d)]
                         (when (and in-comp? (logging? w))
                           (coherence-evidence! w :read r at d res (final? d)))
                         (aset slots i res))
@@ -3675,7 +3697,7 @@
               (link-id! w (+ aid (if edges (acount edges) 1)) rw/EK-WAIT nil (row-of h) at))]
       (if (nil? e)
         ;; Fast path: the member fills its slot in this commit
-        (let [res (debtor-result d)]
+        (let [res (read-result w d)]
           (commit! w [:await (g r rw/ID) [(g d rw/ID)] :one [:opaque k] aid (mine-of w r [h])])
           (continue! res k ek))
         (let [members (object-array 1)
@@ -6590,7 +6612,7 @@
    :deliver :deferred :post :mailbox :offer #{:mailbox :stream} :release :semaphore
    :take #{:mailbox :semaphore} :pin #{:computation :task :source}
    :cancel-task :task :fork-local? :task :join :task :detach :task :rerun :computation
-   :permits :semaphore :position :stream :append :stream :ack :stream :close #{:stream :mailbox} :close-stream :stream
+   :permits :semaphore :position :stream :append :stream :close #{:stream :mailbox} :close-stream :stream
    :ready? :link :position-id :link})
 
 (defn- reply-ex []
@@ -7662,8 +7684,11 @@
    current tail. `:id` names it for portable positions (C3); default its row
    ID. Its first tail link is part of the creation item (ID = stream ID + 1).
    With a positive `:capacity`, appends are bounded by the number of
-   elements accepted and not yet acknowledged with `ack!`. Reading a
-   position never acknowledges it.
+   elements beyond the furthest successful read in this world. A read
+   counts when the engine fills an await slot or queues a host delivery.
+   Only the winner of await-any advances. Each filled await-all slot
+   counts immediately, even if the group later fails. Older positions
+   replay their suffix and may retain more history than capacity.
    In `w` (default `current-world`); the one-argument form takes a world or
    the options."
   ([] (stream (current-world) nil))
@@ -7682,9 +7707,9 @@
                                    head (new-link! pw [nil nil nil (if (nil? id) (stream-id pw sid) id) 0] nil (inc sid))]
                                (s! x rw/X-VALUE head)
                                (when capacity
-                                 (s! x rw/X-ACK 0)
+                                 (s! x rw/X-READ 0)
                                  (s! x rw/X-MAX capacity)
-                                 (s! (row-of head) rw/X-PUSH-ORIGIN sid)))))))))
+                                 (s! (row-of head) rw/X-PUSH-ORIGIN x)))))))))
 
 (defn- end-stream!
   "Realizes the stream's tail as the end, or with the error `err`, inside the
@@ -7696,7 +7721,7 @@
 
 (defn- stream-room? [x]
   (or (nil? (g x rw/X-MAX))
-      (< (- (gl x rw/VERSION) (gl x rw/X-ACK)) (gl x rw/X-MAX))))
+      (< (- (gl x rw/VERSION) (gl x rw/X-READ)) (gl x rw/X-MAX))))
 
 (defn- append-link!
   "Creates the next tail and realizes the current one inside the caller's item."
@@ -7769,12 +7794,10 @@
                     (unwind! ek))))
             #(k (= :accepted %))))))
 
-(declare preflight-operands!)
-
 (defn- refill-stream! [w x]
-  ;; All links of one acknowledgment belong to a single commit. Reserve
+  ;; All links of one read belong to a single commit. Reserve
   ;; their ids together so a sibling world cannot interleave allocations.
-  (let [room (- (gl x rw/X-MAX) (- (gl x rw/VERSION) (gl x rw/X-ACK)))
+  (let [room (- (gl x rw/X-MAX) (- (gl x rw/VERSION) (gl x rw/X-READ)))
         n (min room (count (g x rw/X-PUTTERS)))
         start (if (pos? n) (alloc-ids! w n) 0)]
     (loop [i 0 appends []]
@@ -7786,36 +7809,26 @@
           (recur (inc i) (if (logging? w) (conj appends [[:opaque v] (handle-id nh)]) appends)))
         appends))))
 
-(defn ^:no-doc ack!
-  "Acknowledges every element before `next-position` on a bounded push
-   stream. Pass the tail returned by the last read whose prefix is complete.
-   The position must belong to this stream. Acknowledgment is cumulative,
-   idempotent, and local to the selected world. Re-reading or selecting a
-   position does not acknowledge anything.
-
-   Returns true if advanced, false if already acknowledged or closed, and
-   nil if the host command was queued. Scope close wakes parked writers."
-  [h next-position]
-  (let [w (command-world :ack h)]
-    (admit-change! w)
-    (admit-kind! next-position :position-id)
-    (preflight-operands! :ack w [h next-position])
-    (hgate :ack h w
-           (if (shut-reason w false)
-             false
-             (let [link (unremoved-row w (peek-row w (handle-row w next-position)))
-                   origin (handle-row w h)
-                   x (unremoved-row w (peek-row w origin))]
-               (when-not (and (some? (g x rw/X-MAX)) (same-id? (id-of x) (g link rw/X-PUSH-ORIGIN)))
-                 (throw (invalid-ex :ack "ack! requires a position from this bounded stream")))
-               (let [index (nth (g link rw/X-REALIZE) 4)]
-                 (if (or (stream-ended? w x) (<= index (gl x rw/X-ACK)))
-                   false
-                   (let [x (rv w origin)]
-                     (s! x rw/X-ACK index)
-                     (let [appends (refill-stream! w x)]
-                       (commit! w [:stream-ack (id-of x) (id-of link) index appends]))
-                     true))))))))
+(defn ^:no-doc flush-stream-reads!
+  "Run after the delivering commit, before scheduling or calling the host.
+   Each refill can deliver another pending read, so drain iteratively."
+  [w]
+  (loop []
+    (when-let [reads (g w rw/W-STREAM-READS)]
+      (s! w rw/W-STREAM-READS nil)
+      (doseq [link reads]
+        (let [origin (g link rw/X-PUSH-ORIGIN)
+              source (peek-row w origin)
+              index (inc (long (nth (g link rw/X-REALIZE) 4)))]
+          (when (and (not (g source rw/REMOVED)) (not (stream-ended? w source))
+                     (> index (gl source rw/X-READ)))
+            (let [x (rv w origin)]
+              (s! x rw/X-READ index)
+              (let [appends (refill-stream! w x)]
+                (rule-r! w)
+                (cond (logging? w) (log-commit! w [:stream-read (id-of x) (id-of link) index appends])
+                      (g w rw/W-REG) (reg-commit! w)))))))
+      (recur))))
 
 (defn ^:no-doc close!
   "Closes a stream or mailbox. Stream readers reach the end, or the error
@@ -9789,7 +9802,7 @@
                    (let [idle? (and (comp? d) (g d rw/C-IDLE))]
                      (if (and (not idle?) (settled? d))
                        (let [eid (alloc-id! w)]
-                         (aadd! (g w rw/W-CALLBACKS) [cb (debtor-result d)])
+                         (aadd! (g w rw/W-CALLBACKS) [cb (read-result w d)])
                          (commit! w [:host-await (g d rw/ID) eid]))
                        (let [d (rv w x)
                              e (link-host-demand! w rw/EK-WAIT cb d)]
@@ -11338,6 +11351,7 @@
      (s! c rw/W-PHASE nil)                    ; §5: never inherited
      (s! c rw/W-SUPPLY nil)
      (s! c rw/W-MAIL-DELIVERIES nil)
+     (s! c rw/W-STREAM-READS nil)
      (s! c rw/W-SUPPLY-HOLD nil)
      (s! c rw/W-WATCHES (lt/index))
      (s! c rw/W-SWEEP-PENDING (hs/flag false))
@@ -11716,12 +11730,12 @@
   (not (or (g parent rw/W-RELEASED) (g parent rw/W-SHUT) (g parent rw/W-CLOSE)
            (hs/flag? (g parent rw/W-SEALED)))))
 
-(defn- unchanged-source? [cx ^long base base-ack]
-  ;; Stream VERSION counts appends. An acknowledgment can change credit
+(defn- unchanged-source? [cx ^long base base-read]
+  ;; Stream VERSION counts appends. A read can change credit
   ;; without appending a link, so compare its prefix separately.
   (or (nil? cx)
       (and (== base (gl cx rw/VERSION))
-           (or (nil? base-ack) (= base-ack (g cx rw/X-ACK))))))
+           (or (nil? base-read) (= base-read (g cx rw/X-READ))))))
 
 (defn- merge-entries
   "L12 under both gates: [[parent-row value] ...] for every inherited source
@@ -11740,9 +11754,9 @@
              (quiescent* child))
     (let [cfwd (g child rw/W-FWD)]
       (reduce-kv
-       (fn [acc id [ident ^long base base-v base-ack]]
+       (fn [acc id [ident ^long base base-v base-read]]
          (let [cx (get cfwd id)]
-           (if (unchanged-source? cx base base-ack)
+           (if (unchanged-source? cx base base-read)
              acc
              ;; the parent's current state, without copying (it owns the row,
              ;; or reads it through its own lineage)
@@ -11858,23 +11872,23 @@
 (defn ^:no-doc diff
   "C2 (§9): the inherited sources the mergeable fork `w` changed, as
    {source-handle {:base base-value :value value}} (in the parent's terms,
-   a handle of `w`). Bounded streams also report :base-ack and :ack,
-   the acknowledged prefix lengths at the fork and now. Sources created
+   a handle of `w`). Bounded streams also report :base-read and :read,
+   the read prefix lengths at the fork and now. Sources created
    in `w` are not listed. nil for a fork that is not mergeable."
   [w]
   (host-call-for! :diff w (fn []
                             (when-let [mb (g w rw/W-MBASE)]
                               (let [fwd (g w rw/W-FWD)]
-                                (reduce-kv (fn [acc id [ident ^long base base-v base-ack]]
+                                (reduce-kv (fn [acc id [ident ^long base base-v base-read]]
                                              (let [cx (get fwd id)]
-                                               (if (unchanged-source? cx base base-ack)
+                                               (if (unchanged-source? cx base base-read)
                                                  acc
                                                  (assoc acc (alias! w (rw/origin ident))
                                                         (cond
                                                           (stream? cx)
                                                           (cond-> {:base (public-position w base-v)
                                                                    :value (public-position w (g cx rw/X-VALUE))}
-                                                            (some? base-ack) (assoc :base-ack base-ack :ack (g cx rw/X-ACK)))
+                                                            (some? base-read) (assoc :base-read base-read :read (g cx rw/X-READ)))
                                                           (mailbox? cx) {:base base-v :value (mailbox-buffer cx)}
                                                           :else {:base base-v :value (g cx rw/X-VALUE)})))))
                                            {} (into (sorted-map) mb)))))))

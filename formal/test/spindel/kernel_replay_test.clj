@@ -227,10 +227,10 @@
         cases [[base [:credit-append 3 9 8] true]
                [full [:credit-append 3 10 9] false]
                [full [:append-park 6 3 10 11 9] true]
-               [parked [:stream-ack 3 8 1 [[10 11]]] true]
-               [parked [:stream-ack 3 4 1 [[10 11]]] false]
-               [parked [:stream-ack 3 8 1 []] false]
-               [parked [:stream-ack 3 8 1 [[99 11]]] false]]]
+               [parked [:stream-read 3 4 1 [[10 11]]] true]
+               [parked [:stream-read 3 8 1 [[10 11]]] false]
+               [parked [:stream-read 3 4 1 []] false]
+               [parked [:stream-read 3 4 1 [[99 11]]] false]]]
     `(do ~@(for [[i [w it accepted]] (map-indexed vector cases)
                  :let [out (o/step-checked w it)]]
              (do (assert (= accepted (:accepted out)) it)

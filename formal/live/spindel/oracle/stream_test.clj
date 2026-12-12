@@ -11,22 +11,22 @@
         (let [s (sp/stream {:capacity 2})
               head (sp/position s)]
           (is (= :accepted (sp/offer! s nil)))
-          (is (= :accepted (sp/offer! s :second)))
-          (is (= :full (sp/offer! s :full)))
-          (let [a (sp/task (sp/append! s :third))
-                b (sp/task (sp/append! s :fourth))
-                c (sp/task (sp/append! s :closed))
-                tail (sp/position s)]
-            (is (true? (sp/ack! s tail)))
-            (is (false? (sp/ack! s tail)))
-            (is (true? (sp/value a 5000 ::timeout)))
-            (is (true? (sp/value b 5000 ::timeout)))
-            (is (true? (sp/close! s)))
-            (is (false? (sp/value c 5000 ::timeout)))
-            (is (= [nil :second :third :fourth]
-                   (sp/value (sp/task (loop [p head acc []]
-                                        (if-let [[v next] (sp/await p)]
-                                          (recur next (conj acc v)) acc))) 5000 ::timeout))))))
+          (let [second-pos (sp/position s)]
+            (is (= :accepted (sp/offer! s :second)))
+            (is (= :full (sp/offer! s :full)))
+            (let [a (sp/task (sp/append! s :third))
+                  b (sp/task (sp/append! s :fourth))
+                  c (sp/task (sp/append! s :closed))]
+              (is (= :second (first (sp/value second-pos 5000 ::timeout))))
+              (is (= :second (first (sp/value second-pos 5000 ::timeout))))
+              (is (true? (sp/value a 5000 ::timeout)))
+              (is (true? (sp/value b 5000 ::timeout)))
+              (is (true? (sp/close! s)))
+              (is (false? (sp/value c 5000 ::timeout)))
+              (is (= [nil :second :third :fourth]
+                     (sp/value (sp/task (loop [p head acc []]
+                                          (if-let [[v next] (sp/await p)]
+                                            (recur next (conj acc v)) acc))) 5000 ::timeout)))))))
       (finally
         (sp/release-world! w)
         (is (true? (sp/await-complete w 5000 ::timeout)))))
@@ -36,7 +36,7 @@
   (let [log (history)
         replay #(oracle/replay % :strict? true :logged-only? true)
         res (replay log)
-        i (first (keep-indexed #(when (= :stream-ack (first (:item %2))) %1) log))]
+        i (first (keep-indexed #(when (= :stream-read (first (:item %2))) %1) log))]
     (is (empty? (:skipped res)) (pr-str (:skipped res)))
     (is (zero? (:resyncs res)))
     (is (empty? (:divergences res)) (pr-str (take 2 (:divergences res))))
@@ -44,6 +44,7 @@
           full (first (filter #(= :full (:reason %)) log))
           corrupt (conj (subvec log 0 first-write) full)]
       (is (some #(= first-write (:commit %)) (:divergences (replay corrupt)))))
+    (is (empty? (:divergences (oracle/replay log :from i :strict? true :logged-only? true))))
     (is (= [true true false] (mapv second (mapcat :stream-deliveries log))))
     (doseq [[j entry] (map-indexed vector log)
             :when (seq (:stream-deliveries entry))
@@ -65,16 +66,17 @@
     (try
       (sp/with-world w
         (let [s (sp/stream {:capacity 10})
-              _ (dotimes [i 10] (is (= :accepted (sp/offer! s i))))
-              tail (sp/position s)
+              _ (dotimes [i 9] (is (= :accepted (sp/offer! s i))))
+              last-pos (sp/position s)
+              _ (is (= :accepted (sp/offer! s 9)))
               writers (mapv (fn [i] (sp/task (sp/append! s i))) (range 11))
               fork (vreset! child (sp/fork! w))]
           (sp/with-world fork
             (sp/cancel-task! (sp/in-world fork (first writers)))
-            (is (true? (sp/ack! (sp/in-world fork s) (sp/in-world fork tail))))
+            (is (= 9 (first (sp/value (sp/in-world fork last-pos) 5000 ::timeout))))
             (is (true? (sp/value (sp/in-world fork (last writers)) 5000 ::timeout))))
           (is (= :full (sp/offer! s :still-full)))
-          (is (true? (sp/ack! s tail)))
+          (is (= 9 (first (sp/value last-pos 5000 ::timeout))))
           (is (true? (sp/value (first writers) 5000 ::timeout)))
           (sp/close! s)
           (is (false? (sp/value (last writers) 5000 ::timeout)))))
@@ -93,3 +95,34 @@
         (is (empty? (:skipped res)))
         (is (zero? (:resyncs res)))
         (is (empty? (:divergences res)) (pr-str [id (first (:divergences res))]))))))
+
+(deftest group-reads-advance-only-delivered-positions
+  (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})]
+    (try
+      (sp/with-world w
+        (let [a (sp/stream {:capacity 1})
+              b (sp/stream {:capacity 1})
+              p (sp/position a)
+              q (sp/position b)]
+          (sp/offer! a :a)
+          (sp/offer! b :b)
+          (is (= :a (first (sp/value (sp/task (sp/await-any [p q])) 5000 ::timeout))))
+          (is (= :full (sp/offer! b :loser)))
+          (let [tail (sp/position a)
+                both (sp/task (sp/await-all [q tail]))]
+            (is (= :accepted (sp/offer! b :next)))
+            (is (= :accepted (sp/offer! a :a2)))
+            (is (= [:b :a2] (mapv first (sp/value both 5000 ::timeout)))))))
+      (finally
+        (sp/release-world! w)
+        (is (true? (sp/await-complete w 5000 ::timeout)))))
+    (let [log (verify/log w)
+          replay #(oracle/replay % :strict? true :logged-only? true)
+          res (replay log)
+          i (first (keep-indexed #(when (= :any (get-in %2 [:item 3])) %1) log))
+          wrong (update-in log [i :item 2] (comp vec reverse))]
+      (is (empty? (:skipped res)))
+      (is (zero? (:resyncs res)))
+      (is (empty? (:divergences res)) (pr-str (first (:divergences res))))
+      (is (some #(some (fn [d] (= :delivery (:field d))) (:diffs %))
+                (:divergences (replay wrong)))))))
