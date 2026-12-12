@@ -11,7 +11,7 @@
     (try
       (core/with-world grandchild (is (= 1 @a)) (swap! a inc) (is (= 2 @a)))
       (is (= 1 @a))
-      (let [d (core/deferred) m (core/mailbox)
+      (let [d (core/deferred) m (core/mailbox {:capacity 2})
             ;; Sources created after a fork belong to a later basis: fork now.
             fresh-child (core/fork! (core/current-world))]
         (try
@@ -24,7 +24,7 @@
 (deftest access-from-outside-the-lineage-is-signalled
   (let [root (core/current-world) left (core/fork! root) right (core/fork! root)
         a (core/with-world left (core/atom 0))
-        d (core/deferred left) m (core/mailbox left)]
+        d (core/deferred left) m (core/mailbox left {:capacity 1})]
     (try
       (doseq [w [right root]]
         (core/with-world w

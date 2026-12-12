@@ -6,8 +6,8 @@ So broadcasting needs no fan-out machinery: hand the same position to every
 reader, and each reads the whole stream from there at its own pace, without
 advancing anyone else's position.
 
-With `(stream {:capacity n})`, the furthest reader sets the producer's
-pace. Earlier positions remain readable and can retain history. See
+By default a stream allows 32 elements beyond the furthest reader.
+Change the limit with `(stream {:capacity n})`. Earlier positions remain readable and can retain history. See
 [Backpressure](backpressure.md) for how this differs from a mailbox.
 
 ## Set up

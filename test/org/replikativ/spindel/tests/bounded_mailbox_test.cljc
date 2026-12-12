@@ -49,7 +49,7 @@
      :cljs (async done (run-scenario bounded-fifo done))))
 
 (defn- rendezvous [w]
-  (let [m (sp/mailbox w {:capacity 0})
+  (let [m (sp/mailbox w)
         n (sp/mailbox w {:capacity 0})]
     (is (false? (sp/post! m :no-receiver)))
     (let [sender (sp/task (sp/put! m nil))

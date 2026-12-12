@@ -129,12 +129,12 @@ Three sources let bodies hand values to each other:
 | Primitive | Producer side | In a body |
 |---|---|---|
 | deferred | `(deferred)`, then `(deliver! d v)` once | `(await d)` |
-| mailbox (FIFO) | `(mailbox)`, then `(post! m v)` | `(take! m)` takes one message |
+| mailbox (FIFO) | `(sp/put! m v)` in a task, or `(post! m v)` for one attempt | `(take! m)` takes one message |
 | semaphore | `(semaphore n)`; `(release-permit! s)` returns a permit | `(acquire! s)` takes a permit |
 
 ```clojure
 (let [ready (deferred)
-      inbox (mailbox)
+      inbox (mailbox {:capacity 2})
       consumer (task [(await ready) (take! inbox) (take! inbox)])]
   (post! inbox :first)
   (post! inbox :second)
@@ -143,8 +143,9 @@ Three sources let bodies hand values to each other:
 ;; => [:go :first :second]
 ```
 
-A deferred can be awaited by any number of bodies; each mailbox message goes
-to exactly one taker.
+The receiver waits for `ready`, so both posts need space in the buffer.
+With a default mailbox, each post would be refused. A deferred can be
+awaited by any number of bodies. Each mailbox message goes to one taker.
 
 Use `(sp/put! m v)` in a task to wait for room in a bounded mailbox.
 `sp/select!` chooses one take or put atomically. A direct `append!` in a

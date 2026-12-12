@@ -1409,7 +1409,7 @@
 
 (deftest stale-single-reads-park-before-their-continuation
   (doseq [kind [:one :track :take]]
-    (let [s (core/signal 0) ready (core/signal 17) mailbox (core/mailbox)
+    (let [s (core/signal 0) ready (core/signal 17) mailbox (core/mailbox {:capacity 1})
           _ (core/post! mailbox 17)
           deliveries (atom [])
           c (spin (let [n (iv/get-new (track s))]

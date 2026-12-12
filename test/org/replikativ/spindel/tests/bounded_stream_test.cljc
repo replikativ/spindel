@@ -136,6 +136,31 @@
   #?(:clj (run-scenario owner-closes nil)
      :cljs (async done (run-scenario owner-closes done))))
 
+(defn- released-producer [_]
+  (let [published (sp/deferred)
+        finish (sp/deferred)
+        owner (sp/task
+               (let [s (sp/stream)
+                     head (sp/position s)]
+                 (sp/append! s :first)
+                 (sp/deliver! published head)
+                 (sp/release! s)
+                 (sp/await finish)))]
+    (sp/task
+     (let [head (sp/await published)
+           [v tail] (sp/await head)]
+       (is (= :first v))
+       (sp/deliver! finish :finished)
+       (let [result (sp/await owner)
+             end (sp/await tail)]
+         (is (= :finished result))
+         (is (nil? end))))
+     :done)))
+
+(deftest releasing-the-producer-preserves-the-tail-for-scope-close
+  #?(:clj (run-scenario released-producer nil)
+     :cljs (async done (run-scenario released-producer done))))
+
 (defn- diff-positions [w]
   (let [stream (sp/stream {:capacity 1})
         head (sp/position stream)

@@ -93,7 +93,7 @@
   (checked
    (let [w (vworld)]
      (core/with-world w
-       (let [s (core/signal 1) d (core/deferred) m (core/mailbox) t (task 1)]
+       (let [s (core/signal 1) d (core/deferred) m (core/mailbox {:capacity 1}) t (task 1)]
          (is (= [:write :deliver :post :release]
                 [(invalid #(core/write! d 1)) (invalid #(core/deliver! s 1))
                  (invalid #(core/post! s 1)) (invalid #(core/release-permit! m))]))
@@ -118,7 +118,7 @@
    (let [w (vworld)]
      (core/with-world w
        (let [flag (core/signal false)
-             c (spin (if (iv/get-new (track flag)) (core/mailbox) (core/signal 1)))
+             c (spin (if (iv/get-new (track flag)) (core/mailbox {:capacity 1}) (core/signal 1)))
              stop (core/observe! c (fn [_ _]))
              h1 (core/value c 1000 ::timeout)]
          (is (= 1 (core/value h1 1000 ::timeout)))

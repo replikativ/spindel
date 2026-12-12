@@ -126,3 +126,23 @@
       (is (empty? (:divergences res)) (pr-str (first (:divergences res))))
       (is (some #(some (fn [d] (= :delivery (:field d))) (:diffs %))
                 (:divergences (replay wrong)))))))
+
+(deftest default-stream-refills-after-one-read
+  (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream)
+              head (sp/position s)]
+          (dotimes [i 32] (is (= :accepted (sp/offer! s i))))
+          (is (= :full (sp/offer! s :overflow)))
+          (let [writer (sp/task (sp/append! s 32))]
+            (is (= 0 (first (sp/value head 5000 ::timeout))))
+            (is (true? (sp/value writer 5000 ::timeout)))
+            (is (= :full (sp/offer! s :still-full))))))
+      (finally
+        (sp/release-world! w)
+        (is (true? (sp/await-complete w 5000 ::timeout)))))
+    (let [res (oracle/replay (verify/log w) :strict? true :logged-only? true)]
+      (is (empty? (:skipped res)))
+      (is (zero? (:resyncs res)))
+      (is (empty? (:divergences res)) (pr-str (first (:divergences res)))))))

@@ -7,7 +7,7 @@
 (use-fixtures :each checked-fixture)
 
 (deftest test-cancelled-anext-waiter-absorbs-and-loses-message
-  (let [m (core/mailbox) received (atom ::none)
+  (let [m (core/mailbox {:capacity 1}) received (atom ::none)
         cancelled (task (let [v (take! m)] (reset! received v)))]
     (core/cancel-task! cancelled)
     (doseq [v [:m1]] (m v))
@@ -18,7 +18,7 @@
                                (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
 
 (deftest test-cancelled-direct-waiter-preserves-message
-  (let [m (core/mailbox) received (atom ::none)
+  (let [m (core/mailbox {:capacity 1}) received (atom ::none)
         cancelled (task (let [v (take! m)] (reset! received v)))]
     (core/cancel-task! cancelled)
     (doseq [v [:m1]] (m v))
@@ -29,7 +29,7 @@
                                (if (pos? n) (recur (dec n) (conj acc (take! m))) acc))))))))
 
 (deftest test-wedge-shape-matches-production
-  (let [m (core/mailbox) received (atom ::none)
+  (let [m (core/mailbox {:capacity 4}) received (atom ::none)
         cancelled (task (let [v (take! m)] (reset! received v)))]
     (core/cancel-task! cancelled)
     (doseq [v [:lost :q1 :q2 :q3]] (m v))

@@ -41,7 +41,7 @@ See [engine source](../src/org/replikativ/spindel/impl/engine.cljc) and [Forking
 | `value`, `value-async`, `observe!` | Demand a result at the host boundary. On the JVM `@h` is `(value h)`. Both block. Use `(value h timeout-ms fallback)` for a timeout. `value-async` calls `(cb value err?)` once. `observe!` subscribes for updates with the same callback shape. Both callback APIs return withdrawal functions. Their callbacks run under the world's gate and must not block (engine spec §5.0, callback threads). |
 | `pin!`, `unpin!`, `release!` | Add or remove explicit retention for a row, or release a handle. |
 | `deferred`, `deliver!` | Settle a one-shot result that a body can await. |
-| `mailbox`, `post!`, `take!` | FIFO delivery to one receiver. `(mailbox {:capacity n})` bounds the buffer. Zero requires rendezvous. `post!` attempts once. `take!` is a body effect. |
+| `mailbox`, `post!`, `take!` | FIFO delivery to one receiver. `(mailbox {:capacity n})` bounds the buffer. Zero (the default) requires rendezvous. `post!` attempts once. `take!` is a body effect. |
 | `offer!`, `submit!`, `on-receipt` | Host writes to mailboxes or streams. `offer!` decides immediately or returns `:busy`. `submit!` returns a receipt for one attempt. Poll with `@receipt` or register `(on-receipt receipt (fn [outcome failed?] ...))`. See [Backpressure](backpressure.md). |
 | `semaphore`, `release-permit!`, `acquire!` | Manage permits. `acquire!` is a body effect. |
 | `atom` | Use Clojure atom operations on per-world application state. |
@@ -75,7 +75,7 @@ See [Effects](effects.md), [Custom effects](custom-effects.md) for `defeffect` a
 
 ## Sequences
 
-A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start). `(stream {:capacity n})` bounds the unread suffix beyond the furthest reader, with positive `n`. Omit capacity for an unbounded stream or mailbox.
+A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start). `(stream {:capacity n})` bounds the unread suffix beyond the furthest reader, with positive `n`. Streams default to 32. Use `{:capacity :unbounded}` on either constructor for unlimited buffering.
 
 | API in `sp` | Use |
 |---|---|

@@ -611,7 +611,7 @@
      :credit-positions (into (sorted-map)
                              (for [x (get by rw/T-SOURCE)
                                    :when (== rw/SRC-LINK (long (f x rw/X-KIND)))
-                                   :let [origin (id (f x rw/X-PUSH-ORIGIN))]
+                                   :let [origin (row-id (f x rw/X-PUSH-ORIGIN))]
                                    :when (and origin (hs/mget reg-map origin))]
                                [(id x) [origin (nth (f x rw/X-REALIZE) 4)]]))
      :stream-credit (into (sorted-map)
