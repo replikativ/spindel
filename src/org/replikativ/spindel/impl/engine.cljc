@@ -1897,7 +1897,7 @@
           ;; A partially filled await-all has already dropped its member
           ;; edge. Keep the result kind on the internal slot for projection.
           (if (and (first res) (not (second res)) (logging? (processing-world*)))
-            (with-meta res {::link-result true})
+            (with-meta res {:link-result true})
             res))
         ;; Observers must never receive the mutable deque shared at a fork.
         (and (mailbox? d) (g d rw/X-OPEN)) [(mailbox-buffer d) false]

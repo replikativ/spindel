@@ -682,7 +682,7 @@
                                           (when s
                                             (let [[v err?] s]
                                               [(if err? :err :ok)
-                                               (intern! w (if (::engine/link-result (meta s)) (first v) v))])))
+                                               (intern! w (if (:link-result (meta s)) (first v) v))])))
                                         (f a rw/A-SLOTS))
                            :remaining (f a rw/A-REMAINING)
                            :cont (intern! w (f a rw/A-R))})))
