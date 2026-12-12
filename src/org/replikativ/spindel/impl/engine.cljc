@@ -1138,11 +1138,8 @@
       (aset c rw/HREF nil))                     ; handles are per world (design v3 §5)
     (condp == t
       rw/T-COMP (do (copy-list! c rw/C-INS) (copy-list! c rw/C-BASIS) (copy-list! c rw/C-ADOPT) (copy-list! c rw/C-ADOPT-BASE))
-      rw/T-SOURCE (let [kind (gl c rw/X-KIND)]
-                    (when (== rw/SRC-MAILBOX kind)
-                      (aset c rw/X-VALUE (hs/dcopy (aget c rw/X-VALUE))))
-                    (when (<= rw/SRC-MAILBOX kind rw/SRC-SEMAPHORE)
-                      (when-let [q (aget c rw/X-WAITERS)] (aset c rw/X-WAITERS (hs/dcopy q)))))
+      rw/T-SOURCE (when (== rw/SRC-MAILBOX (gl c rw/X-KIND))
+                    (aset c rw/X-VALUE (hs/dcopy (aget c rw/X-VALUE))))
       rw/T-RUN (do (copy-list! c rw/R-RES) (copy-list! c rw/R-SCOPES)
                    (when-let [m (aget c rw/R-ORD)] (aset c rw/R-ORD (hs/mcopy m))))
       rw/T-SCOPE (do (aset c rw/S-TASKS (hs/oset-copy (aget c rw/S-TASKS)))
@@ -1806,9 +1803,12 @@
        (aput! outs i last-e)
        (s! last-e rw/E-IDX i))
      (when (demands? w e) (hot-dec! w debtor))
-     (when (and (== rw/EK-WAIT (gl e rw/E-KIND)) (g e rw/E-PUT))
-       (s! debtor rw/X-PUTTERS (dissoc (g debtor rw/X-PUTTERS) (id-of e)))
-       (s! e rw/E-PUT nil))
+     (when (== rw/EK-WAIT (gl e rw/E-KIND))
+       (if (g e rw/E-PUT)
+         (do (s! debtor rw/X-PUTTERS (dissoc (g debtor rw/X-PUTTERS) (id-of e)))
+             (s! e rw/E-PUT nil))
+         (when (and (source? debtor) (<= rw/SRC-MAILBOX (gl debtor rw/X-KIND) rw/SRC-SEMAPHORE))
+           (s! debtor rw/X-WAITERS (dissoc (g debtor rw/X-WAITERS) (id-of e))))))
      (s! e rw/E-ACT nil)
      (hs/mdel! (roots-map w) (id-of e))
      (some-> (g w rw/W-HOST-CBS) (hs/mdel! (id-of e)))
@@ -2378,13 +2378,7 @@
         (aset ms i nil)
         (if (== rw/EK-DEP (gl e rw/E-KIND))
           (s! e rw/E-ACT nil)
-          (when (linked? w e)
-            (when (and (== rw/EK-WAIT (gl e rw/E-KIND)) (nil? (g e rw/E-PUT)))
-              (let [d (rv w (g e rw/E-DEBTOR))]
-                (when (and (source? d) (<= rw/SRC-MAILBOX (gl d rw/X-KIND) rw/SRC-SEMAPHORE))
-                  (let [eid (id-of e)]
-                    (hs/dq-remove-if! (gm d rw/X-WAITERS) #(== eid (id-of %)))))))
-            (unlink! w e))))))
+          (when (linked? w e) (unlink! w e))))))
   (unregister! w a))
 
 (defn- drop-activation! [w r]
@@ -6535,7 +6529,7 @@
 (defn- require-row-kind [op x]
   (when (and x (= :deliver op) (source? x) (g x rw/X-REPLY)) (throw (reply-ex)))
   (when-not (and x (kind-ok? x op))
-    (throw (wrong-kind op (expected-kind op)
+    (throw (wrong-kind (if (= :close-stream op) :close op) (expected-kind op)
                        (cond (nil? x) :unbound (task? x) :task (comp? x) :computation
                              (source? x) (rw/kind-names (gl x rw/X-KIND))
                              :else (g x rw/TYPE)))))
@@ -6546,10 +6540,11 @@
    known (it is bound; kinds never change). An unbound handle (its creating
    item still queued) is checked in the item."
   [h op]
-  (when-not (instance? Handle h) (throw (wrong-kind op (expected-kind op) (input-kind h))))
-  (admit-family! op h)
-  (check-unreleased! h)
-  (when-let [x (aget ^objects (.-cell ^Handle h) 0)] (require-row-kind op x)))
+  (let [public-op (if (= :close-stream op) :close op)]
+    (when-not (instance? Handle h) (throw (wrong-kind public-op (expected-kind op) (input-kind h))))
+    (admit-family! public-op h)
+    (check-unreleased! h)
+    (when-let [x (aget ^objects (.-cell ^Handle h) 0)] (require-row-kind op x))))
 
 (defn- host-released?
   "C1 Q5/Q8 (model root-shut/host-shut): `w` was released and the operation
@@ -6853,7 +6848,6 @@
   [w x]
   (when (g x rw/X-OPEN)
     (when (stream? x) (end-stream! w x nil))
-    (when (consuming? x) (s! x rw/X-WAITERS (hs/deque)))
     (s! x rw/X-OPEN false)
     (settle! w x)))
 
@@ -6862,7 +6856,7 @@
    semaphore's permit count (Z#62) and the mailbox's optional capacity."
   [kind v]
   (cond (== kind rw/SRC-SEMAPHORE) v
-        (== kind rw/SRC-MAILBOX) (if (nil? v) [:opaque nil] v)
+        (== kind rw/SRC-MAILBOX) (if (nil? v) [:opaque nil] [:capacity v])
         :else [:opaque v]))
 
 (defn- create-source-in-run!
@@ -7009,7 +7003,7 @@
 
           :else
           (let [e (park-queue-wait! w x r at aid k ek)]
-            (hs/dq-push! (deque x rw/X-WAITERS) e)
+            (s! x rw/X-WAITERS (assoc (or (g x rw/X-WAITERS) (sorted-map)) (id-of e) e))
             (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
             (notify-blocked! (rv w (g r rw/R-OF)) 0)
             nil)))
@@ -7019,17 +7013,18 @@
   "The first waiter whose activation can still receive gets `v`. Waiters of
    stale or cancelled runs are skipped (§4.5.4)."
   [w x v]
-  (let [q (deque x rw/X-WAITERS)]
-    (loop []
-      (when-let [e (rv w (hs/dq-poll! q))]   ; this world's copy of an inherited waiter
-        (let [a (rv w (g e rw/E-CRED))
-              r (rv w (g a rw/A-RUN))]
-          (if (and (linked? w e) (identical? a (rv w (g r rw/R-ACTV))) (run-current? w r)
-                   (== rw/ACT-PARKED (gl r rw/R-ACT)))
-            (do (unlink! w e)
-                (slot-fill! w a e [v false])
-                true)
-            (recur)))))))
+  (loop []
+    (when-let [entry (first (g x rw/X-WAITERS))]
+      (let [e (rv w (val entry))
+            a (rv w (g e rw/E-CRED))
+            r (rv w (g a rw/A-RUN))]
+        (if (and (linked? w e) (identical? a (rv w (g r rw/R-ACTV))) (run-current? w r)
+                 (== rw/ACT-PARKED (gl r rw/R-ACT)))
+          (do (unlink! w e)
+              (slot-fill! w a e [v false])
+              true)
+          (do (s! x rw/X-WAITERS (dissoc (g x rw/X-WAITERS) (key entry)))
+              (recur)))))))
 
 (defn ^:no-doc mailbox
   "A FIFO mailbox in `w` (default `current-world`). With `:capacity n`, up
@@ -7046,7 +7041,6 @@
        (create-source-top! w rw/SRC-MAILBOX capacity
                            (fn [x]
                              (s! x rw/X-VALUE (hs/deque))
-                             (s! x rw/X-WAITERS (hs/deque))
                              (s! x rw/X-MAX capacity)))))))
 
 (defn- accept-message! [w x v]
@@ -7118,7 +7112,7 @@
                   (<= n #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))
      (throw (invalid-ex :semaphore "a semaphore needs a positive integer permit count within the host's exact range" {:value n})))
    (create-source-top! w rw/SRC-SEMAPHORE (long n)
-                       #(do (s! % rw/X-WAITERS (hs/deque)) (s! % rw/X-MAX (long n))))))
+                       #(s! % rw/X-MAX (long n)))))
 
 (defn ^:no-doc release-permit!
   "Gives the permit to the first armed waiter, or returns it (§4.3). A

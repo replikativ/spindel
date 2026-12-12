@@ -370,7 +370,7 @@
 (def ^:no-doc ^:const X-KIND 12)
 (def ^:no-doc ^:const X-VALUE 13)
 (def ^:no-doc ^:const X-OPEN 14)
-(def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: FIFO of waiting wait edges
+(def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: ordered map of waiting takers by edge id
 (def ^:no-doc ^:const X-MAX 16)       ; mailbox capacity (nil = unbounded) or semaphore maximum (Z#62)
 (def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox: ordered map of pending puts by edge id
 (def ^:no-doc ^:const X-DLOG 17)      ; signal/cell: [from deltas] covering versions (from, version], or nil (§4.4)
