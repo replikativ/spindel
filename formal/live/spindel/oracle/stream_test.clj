@@ -158,7 +158,7 @@
   (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify-rows? true}))]
     (try
       (sp/with-world w
-        (let [s (sp/stream {:capacity 2 :backpressure :all})
+        (let [s (sp/stream {:capacity 2 :backpressure :subscribers})
               a (sp/subscribe s)
               b (sp/subscribe s)
               readers [(model/->Subscriber 1 0) (model/->Subscriber 2 0)]
@@ -190,7 +190,7 @@
   (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)}))]
     (try
       (sp/with-world w
-        (let [s (sp/stream {:capacity 1 :backpressure :all})
+        (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
               a (sp/subscribe s)
               b (sp/subscribe s)]
           (is (= :accepted (offer! w s :one)))

@@ -237,7 +237,7 @@
      :cljs (async done (run-scenario bounded-fold done))))
 
 (defn- coordinated [w]
-  (let [s (sp/stream {:capacity 1 :backpressure :all})
+  (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
         p (sp/position s)
         a (sp/subscribe s)
         b (sp/subscribe s)]
@@ -276,7 +276,7 @@
      :cljs (async done (run-scenario coordinated done))))
 
 (defn- scoped-sub [_]
-  (let [s (sp/stream {:capacity 1 :backpressure :all})
+  (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
         a (sp/subscribe s)
         gate (sp/deferred)
         started (sp/deferred)
@@ -296,7 +296,7 @@
      :cljs (async done (run-scenario scoped-sub done))))
 
 (defn- fork-sub [w]
-  (let [s (sp/stream {:capacity 1 :backpressure :all})
+  (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
         a (sp/subscribe s)
         b (sp/subscribe s)
         _ (sp/host-call! w #(sp/offer! s :before))
@@ -324,7 +324,7 @@
   (let [ready (sp/deferred)
         exit (sp/deferred)
         owner (sp/task
-               (let [s (sp/stream {:capacity 1 :backpressure :all})
+               (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
                      a (sp/subscribe s)
                      b (sp/subscribe s)]
                  (sp/deliver! ready [s a b])
@@ -353,7 +353,7 @@
      (let [w (sp/world {:slice-ms 0})]
        (try
          (sp/with-world w
-           (let [s (sp/stream {:capacity 1 :backpressure :all})
+           (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
                  p (sp/position s)
                  result (promise)]
              (with-held-gate [w :turn]
@@ -375,7 +375,7 @@
          (finally (sp/release-world! w))))))
 
 (defn- finalizer-subscription [_]
-  (let [s (sp/stream {:backpressure :all})
+  (let [s (sp/stream {:backpressure :subscribers})
         join #(sp/subscribe s)
         reason (atom nil)
         owner (sp/task
@@ -399,7 +399,7 @@
        (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify-rows? true}))]
          (try
            (sp/with-world w
-             (let [s (sp/stream {:capacity 1 :backpressure :all})
+             (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
                    fast (sp/subscribe s)
                    ready (sp/deferred)
                    exit (sp/deferred)
@@ -427,3 +427,22 @@
                (is (= :accepted (sp/host-call! w #(sp/offer! s :next))))
                (is (= :next (first (read-now tail))))))
            (finally (sp/release-world! w)))))))
+
+(defn- passive-position [_]
+  (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
+        passive (sp/position s)
+        subscriber (sp/subscribe s)]
+    (sp/task
+     (sp/append! s :one)
+     (let [[v _] (sp/await subscriber)]
+       (is (= :one v))
+       (is (= :accepted (sp/offer! s :two)))
+       (let [[a next] (sp/await passive)
+             [b _] (sp/await next)]
+         (is (= [:one :two] [a b]))
+         (is (= :full (sp/offer! s :three)))))
+     :done)))
+
+(deftest passive-positions-neither-hold-nor-release-subscriber-credit
+  #?(:clj (run-scenario passive-position nil)
+     :cljs (async done (run-scenario passive-position done))))

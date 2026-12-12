@@ -7725,9 +7725,10 @@
    elements beyond the furthest successful read in this world. A read
    counts when the engine fills an await slot or queues a host delivery.
    Only the winner of await-any advances. Each filled await-all slot
-   counts immediately, even if the group later fails. With :backpressure
-   :all, active subscriptions constrain credit to the slowest subscription.
-   Without subscriptions, :all behaves like the default :any. Older positions
+   counts immediately, even if the group later fails. With `:backpressure :subscribers`,
+   the slowest active subscription limits writes. Use `subscribe` to join.
+   Ordinary positions can fall behind without blocking the producer.
+   With no active subscriptions the default `:any` rule applies. Older positions
    replay their suffix and may retain more history than capacity. Use
    `:capacity :unbounded` to remove the limit.
    In `w` (default `current-world`); the one-argument form takes a world or
@@ -7739,16 +7740,16 @@
          policy (get opts :backpressure :any)
          id (explicit-stream-id :stream (:id opts))
          capacity (source-capacity :stream opts 1 32)]
-     (when-not (and (#{:any :all} policy) (or capacity (= policy :any)))
-       (throw (invalid-ex :stream "backpressure must be :any or :all (bounded only)" opts)))
-     (create-source-top! w rw/SRC-STREAM (if (= policy :all) [capacity :all] capacity)
+     (when-not (and (#{:any :subscribers} policy) (or capacity (= policy :any)))
+       (throw (invalid-ex :stream "backpressure must be :any or :subscribers (bounded only)" opts)))
+     (create-source-top! w rw/SRC-STREAM (if (= policy :subscribers) [capacity :subscribers] capacity)
                          (fn [x]
                            (let [sid (id-of x)
                                  pw (processing-world*)
                                  head (new-link! pw [nil nil nil (if (nil? id) (stream-id pw sid) id) 0] nil (inc sid))]
                              (s! x rw/X-VALUE head)
                              (when capacity
-                               (s! x rw/X-READ (if (= policy :all) {:high 0 :members (sorted-map)} 0))
+                               (s! x rw/X-READ (if (= policy :subscribers) {:high 0 :members (sorted-map)} 0))
                                (s! x rw/X-MAX capacity)
                                (s! (row-of head) rw/X-PUSH-ORIGIN x))))))))
 
@@ -7953,7 +7954,9 @@
 
 (defn ^:no-doc position
   "The current tail of stream `h`: a reader there sees what is appended
-   after (and, once the stream ends, the end)."
+   after (and, once the stream ends, the end). Acquiring a position never
+   registers a subscriber. Use `subscribe` for a reader whose lag should
+   limit writes on a stream with `:backpressure :subscribers`."
   [h]
   (admit-kind! h :position)
   (admit-sync! :position h)
@@ -7985,9 +7988,10 @@
 (declare host-call-for!)
 
 (defn ^:no-doc subscribe
-  "Join a bounded :all stream at its current tail. The returned position and
-   all its successors share one subscription. The enclosing task scope owns
-   it. Host subscriptions last until unsubscribe!, stream close or world exit.
+  "Join a stream with `:backpressure :subscribers` at its current tail.
+   The returned position and its successors share a subscription owned by
+   the enclosing task scope. Host subscriptions last until unsubscribe!,
+   stream close or world exit.
    Joining skips earlier records and can unblock a full, unobserved stream.
    JVM interruption withdraws a queued subscription. Once it starts,
    the caller receives the result with its interrupt status restored."
@@ -8005,7 +8009,7 @@
              state (g x rw/X-READ)
              r (processing-run*)]
          (when-not (and (map? state) (not (stream-ended? w x)))
-           (throw (invalid-ex :subscribe "subscribe requires an open :all stream")))
+           (throw (invalid-ex :subscribe "subscribe requires an open stream with :backpressure :subscribers")))
          (when (and r (or (not (valid-run)) (comp? (peek-row w (g r rw/R-OF)))))
            (throw (invalid-ex :subscribe "subscribe requires a task or host")))
          (let [owner (when r (current-scope! w r))
