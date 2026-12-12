@@ -1,11 +1,10 @@
 (ns examples.portable-cart
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :refer [signal spin track task await]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+  (:require [org.replikativ.spindel.core :refer [signal spin track task await]]))
 
 (defn cart []
   (let [prices (signal [3 5])
-        subtotal (spin (reduce + (iv/get-new (track prices))))
+        subtotal (spin (reduce + (:new (track prices))))
         total (spin (+ 2 (await subtotal)))]
     {:prices prices :total total}))
 

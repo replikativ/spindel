@@ -196,7 +196,7 @@ means every adopted write has committed, while the terminal report of
 
 ### Commands return what they saw
 
-`write!`, `post!`, `deliver!`, `append!`, `close!`, `rerun!`,
+`write!`, `post!`, `deliver!`, host `append!`, `close!`, `rerun!`,
 `release-permit!`, `activate!` and `detach!` are commands
 ([§4.3](engine-spec.md#43-source-kinds-and-host-operations)). Some errors
 are found before anything is submitted: a released handle or world, a sealed
@@ -236,6 +236,22 @@ throws any refusal. An updater that throws aborts the command with no commit
 conditions they throw and the conditional writes `compare-and-set!` and
 `swap-await!`.
 
+### When a producer waits
+
+The command statuses above apply to host calls. Inside a task, `put!`
+and a direct `append!` wait for room. Acceptance means a receiver or
+buffer took the message, or a stream gained an element. The receiver
+may still have work to do. Closing first returns `false`.
+
+A mailbox take removes one message. A stream read leaves the position
+readable and advances the furthest read prefix in that world. An old
+position or a fork can therefore retain more history than the capacity.
+See the [examples](backpressure.md) and [source rules](engine-spec.md#bounded-communication).
+
+For either destination, `offer!` reports a decision immediately or
+returns `:busy` without queuing anything. `submit!` gives you a receipt
+for one attempt, which can still find the destination full.
+
 ### Handles before their creation commits
 
 A creation returns its handle at once. If the world is busy, the creating
@@ -246,7 +262,7 @@ Suppose another thread is running a long item in `w` when you call
 `(def s (sp/signal w 0))`. Then:
 - `(sp/write! s 1)` and `(sp/observe! s cb)` are queued behind the
   creation. Nothing runs inline.
-- `(sp/value s)` needs an answer now. On a free JVM thread it waits for the
+- `@s` on the JVM needs an answer now. On a free JVM thread it waits for the
   creation. On a thread that holds any world's gate it is refused with
   `::sp/invalid :host-call`. On CLJS it is refused with `:not-synchronous`
   unless an inline turn runs the creation.

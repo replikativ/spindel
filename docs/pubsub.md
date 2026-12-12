@@ -4,7 +4,11 @@ A Spindel stream is a chain of positions. A position is a value: reading it
 gives `[element next-position]`, and reading it again gives the same answer.
 So broadcasting needs no fan-out machinery: hand the same position to every
 reader, and each reads the whole stream from there at its own pace, without
-advancing anyone else.
+advancing anyone else's position.
+
+With `(stream {:capacity n})`, the furthest reader sets the producer's
+pace. Earlier positions remain readable and can retain history. See
+[Backpressure](backpressure.md) for how this differs from a mailbox.
 
 ## Set up
 
@@ -13,7 +17,7 @@ advancing anyone else.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
-                     task await value stream position append! close! pub sub]]))
+                     task await stream position append! close! pub sub]]))
 
 (def w (world))
 (set-default-world! w)
@@ -33,7 +37,7 @@ stream also ends when the scope that owns it closes.
   (append! s :one)
   (append! s nil)
   (close! s)
-  [(value a) (value b)])
+  [@a @b])
 ;; => [[:one nil] [:one nil]]
 ```
 
@@ -51,11 +55,11 @@ old one to read again, or pass it to another body:
   (append! s 1)
   (append! s 2)
   (close! s)
-  (value (task
-           (let [[x more] (await start)
-                 [y _]    (await more)
-                 [x-again _] (await start)]
-             [x y x-again]))))
+  @(task
+    (let [[x more] (await start)
+          [y _]    (await more)
+          [x-again _] (await start)]
+      [x y x-again])))
 ;; => [1 2 1]
 ```
 
@@ -85,11 +89,11 @@ when the router handles it and has no earlier history.
 ```clojure
 (let [input  (stream)
       router (pub (position input) :topic)
-      errors (value (sub router :error))]
+      errors @(sub router :error)]
   (append! input {:topic :info :message "Started"})
   (append! input {:topic :error :message "Failed"})
   (close! input)
-  (value (sp/into [] errors)))
+  @(sp/into [] errors))
 ;; => [{:topic :error, :message "Failed"}]
 ```
 

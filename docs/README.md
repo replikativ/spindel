@@ -1,14 +1,16 @@
 # Spindel documentation
 
-Start with [Getting started](getting-started.md) for a runnable JVM example. [Concepts](concepts.md) explains when a computation runs, what an edge retains, and how a fork sees its parent. The [API reference](api-reference.md) maps operations to their namespaces. Coming from 0.1? [Porting from 0.1](porting-from-0.1.md) walks through the changes.
+Looking up an operation? See the [API reference](api-reference.md).
+Upgrading an application? Start with [Porting from 0.1](porting-from-0.1.md).
 
-## Read the guides in order
+## First steps
 
 1. [Getting started](getting-started.md) builds a counter you can observe at the REPL.
 2. [Writing portable spins](portable-spins.md) composes a cart from two spins and a task in one JVM and ClojureScript namespace.
 3. [Concepts](concepts.md) follows a change through the dependency graph.
-4. [Forking](forking.md) asks what the same computation reads in two worlds.
-5. [Savepoints](savepoints.md) branches a running task at a choice.
+4. [Backpressure](backpressure.md) compares bounded mailboxes, rendezvous and shared streams.
+5. [Forking](forking.md) asks what the same computation reads in two worlds.
+6. [Savepoints](savepoints.md) branches a running task at a choice.
 
 ## Using the engine
 
@@ -20,6 +22,7 @@ Start with [Getting started](getting-started.md) for a runnable JVM example. [Co
 | Run speculative work and release it | [Forking](forking.md) |
 | Resume a computation from a published site | [Savepoints](savepoints.md) |
 | Supply application-specific effect handlers | [Custom effects](custom-effects.md) |
+| Bound producers or choose a mailbox operation | [Backpressure and selection](backpressure.md) |
 | Distribute values to subscribers | [Pub/sub](pubsub.md) |
 | Expose Spindel to interpreted Clojure | [SCI integration](sci-integration.md) |
 | Limit the lifetime of child tasks and worlds | [World scopes](world-scopes.md) |
@@ -34,4 +37,4 @@ The [formal model](../formal/README.md) describes the abstract transitions and t
 
 For measured JVM and Node comparisons with Missionary and commands to reproduce them, see [Performance](performance.md).
 
-The [0.1 engine formalism](engine-formalism.md) states the algebraic laws of `track`, `await` and deltas; the specification adopts its Parts 1–3 where it gives no rule of its own. The [design history](history/engine-design-history.md) and the [structural savepoint benchmark](history/perf-savepoints.md) record how the engine came about.
+The [0.1 engine formalism](history/engine-formalism.md) states the algebraic laws of `track`, `await` and deltas; the specification adopts its Parts 1–3 where it gives no rule of its own. The [design history](history/engine-design-history.md) and the [structural savepoint benchmark](history/perf-savepoints.md) record how the engine came about.

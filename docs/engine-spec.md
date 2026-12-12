@@ -62,7 +62,7 @@ Review tags such as `Z#66` identify changes in the
 the current contract.
 
 The algebraic and composition laws in Parts 1–3 of the [earlier
-formalism](engine-formalism.md) carry over wherever this specification
+formalism](history/engine-formalism.md) carry over wherever this specification
 does not give a different rule. This specification supersedes its Part 4
 and the earlier memory design. In particular, re-entry in forks and savepoints
 preserves the effect ordering of `track` and `await` given in §3.4 of that formalism.
@@ -798,11 +798,54 @@ They are never dependencies. All operations are atomic commits (D0).
 |---|---|
 | signal, cell | `write(X, v)` (T2), `track` (dep edge) |
 | deferred | `deliver(X, v)` once: fires all `wait` edges and finalizes the deferred; `await` in a computation is a dep edge that is consumed at once if the deferred is final |
-| mailbox | The default queue is unbounded. `post(X, v)` appends to the queue; `take(X)` is a wait edge; FIFO, each message is delivered to exactly one waiter atomically; cancelling a waiter removes it from the queue order; on a closed, empty mailbox `take` fails at once with `err ::closed` |
+| mailbox | The default queue is unbounded. `post(X, v)` attempts one delivery or enqueue (see [bounded communication](#bounded-communication)). `take(X)` is a wait edge; FIFO, each message is delivered to exactly one waiter atomically; cancelling a waiter removes it from the queue order; on a closed, empty mailbox `take` fails at once with `err ::closed` |
 | semaphore | `semaphore(n)` starts with `n` permits and has maximum `n`. A successful `acquire(X)` consumes a permit and delivers `:acquired`. `release(X)` at maximum is refused. Otherwise it serves the first armed waiter or increments the permit count; cancelling a waiter removes it; on a closed semaphore without permits `acquire` fails at once with `err ::closed` |
 | link | A once-cell of an async sequence (C0), owned by the root scope. Final once realized: with `[v next]` (`next` the next link's handle), `end` (nil) or a memoized error. Awaited like a deferred, never tracked. Created by `create-link` (a pull head: `[:create-link R L]` in a run, `[:create-link-top root L]` on the host; in a computation run a creation in its basis, adopted on re-entry with equal captures and initial state, the item then naming the adopted link). A pull link carries a realizer `[f s]`: demand on it while unrealized and without a realizer (T6, T22) creates and starts its realizer task in the root scope in one item `[:link-demand L K]`; at most one unfinished realizer per link. The realizer's completion (its T12 item) is followed by one item `[:link-realize L tag v N]`: `tag 1` creates the next pull link `N` with `[f s']` and realizes `L` with `[v N]`, `tag 0` realizes the end, `tag 2` memoizes the error `v` (`N = 0` for both). **Bounded retry (B3, 0.2):** once per link and world, a realizer that ends with the very `::forked` instance its own world injected into its run at that world's first turn (§8.1 dormant activation, recorded on the world's image of the run) realizes nothing: the link stays unrealized, the retry is marked with the world's id on that world's copy of the link, and, if `L` is demanded, a new `link-demand` follows in the same item, else at the next demand. The decision is taken at the realizer's T12 from the completing run before it retires, on the error path only. Every other error, including a `::forked` that was wrapped, forged, fork-local, inherited from another world's injection, or that of a fresh attempt, and a second injected one in the same world, is memoized with `tag 2`. A cancelled realizer (T21) realizes nothing (no item). A link that nothing reaches any more (no handle, no edge) is not realized. A push link has no realizer and is realized by its stream. **The end of `nil` (Q7):** coercing `nil` creates a fresh link of the current world realized as the end in its creation operation: `[:create-link R L]` (or `[:create-link-top root L]`) followed by `[:link-realize L 0 nil 0]`; no realizer ever starts (no T12). |
-| stream | A producer whose state is its tail link, owned per §5.2; its creation item also creates the first tail (ID = the stream's + 1). `append(X, v)` is one item `[:append X v T]`: it creates the new tail `T` and realizes the old one with `[v T]`; on a closed stream, or once the root scope is closed (a released world's cleanup finalizers), it is refused; no root-owned link is created after release. `close(X)` / `close(X, err)` is one item `[:close X tag v]` (tag 0 end, 2 error: any non-nil `err`, `false` included) that realizes the tail and closes `X`; on a closed stream it is refused. T16 (the owner's scope closes, Z#18) and, for a stream in a computation's basis, the computation's demotion (§3.3) realize the tail as `end` and close `X` inside that item. Not awaitable: readers hold positions (links). |
+| stream | A producer with a tail link and optional capacity and read progress, owned per §5.2; its creation item also creates the first tail (ID = the stream's + 1). `append(X, v)` is one item `[:append X v T]`: it creates the new tail `T` and realizes the old one with `[v T]`; on a closed stream, or once the root scope is closed (a released world's cleanup finalizers), it is refused; no root-owned link is created after release. `close(X)` / `close(X, err)` is one item `[:close X tag v]` (tag 0 end, 2 error: any non-nil `err`, `false` included) that realizes the tail and closes `X`; on a closed stream it is refused. T16 (the owner's scope closes, Z#18) and, for a stream in a computation's basis, the computation's demotion (§3.3) realize the tail as `end` and close `X` inside that item. Not awaitable: readers hold positions (links). |
 | router | `pub`'s row (§4.3 Routers): a control stream, topic streams made on demand, a FIFO of pending replies, a terminal push link `T`, and a worker task that owns the close obligation. Not awaitable and has no handle: the host holds `Router` values. `sub` returns a reply, a deferred only the router settles |
+
+#### Bounded communication
+
+**Mailbox.** Capacity is absent (unbounded) or a nonnegative integer.
+A send serves a waiting receiver or enters the FIFO buffer if space
+permits. Capacity zero permits only a direct handoff. With neither
+possibility a task `put!` waits. A take consumes the oldest message,
+admitting the next waiting sender if possible, or meets a sender directly.
+A pending put returns `true` on admission and `false` on close. Close
+leaves buffered messages available for takes. Cancelled waits leave the
+queue without transferring a message.
+
+**Selection.** A task `select!` supplies a nonempty vector of mailbox
+takes and puts. The first ready arm in input order wins at registration.
+Otherwise the arms wait together. A choice cannot rendezvous with itself.
+Committing a winner claims that choice once and withdraws its siblings
+atomically. The result is the zero-based arm index paired with the take
+payload or put boolean. A selected closed, empty take raises `::closed`
+with `:arm-index`. Cancellation withdraws the whole pending choice.
+
+**Push stream.** Capacity is absent (unbounded) or a positive integer.
+For a bounded stream let `n` count accepted appends and `r` count the
+furthest prefix read, both initially zero. An append needs `n - r < capacity`.
+When full, a direct task `append!` waits. An accepted append returns
+`true`. Closing refuses waiting appenders with `false`. A successful read
+of element `i` (zero-based) sets `r = max(r, i + 1)` and admits waiting
+appenders in order as space permits. Earlier links remain readable.
+Progress and waits follow the world's fork cut.
+
+The read counts at await-slot fill or enqueue of host delivery. Only
+the winning `await-any` slot counts. Each `await-all` fill counts even if
+the group fails later. Merely acquiring a position, end and error do not
+advance the prefix. A derived reader's own successful source reads count.
+
+**Host admission.** A host `post!` or `append!` attempts once. Full is a
+refusal. The usual command statuses apply. `offer!` instead reports
+`:accepted` or the refusal reason such as `:full` or `:closed`. When it
+cannot decide immediately it returns `:busy` without submitting work.
+`submit!` schedules one attempt and returns a host-local receipt. Deref
+polls it (`:pending` or the outcome, rethrowing unexpected errors).
+`on-receipt` calls its callback once outside the gate with the outcome
+and a failure flag for unexpected errors. Forking does not copy a receipt
+subscription. See [Backpressure](backpressure.md) for usage examples.
 
 #### Routers (`pub`, `sub`)
 

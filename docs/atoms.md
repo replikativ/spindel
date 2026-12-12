@@ -13,9 +13,8 @@ should re-run the computations that read it.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! with-world release-world! fork! in-world
-                     signal spin track value
-                     assoc-in-world! get-in-world world-state]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     signal spin track
+                     assoc-in-world! get-in-world world-state]]))
 
 (def root (world))
 (set-default-world! root)
@@ -69,7 +68,7 @@ the live quote:
 (defn quote-for [w item-count memo]
   (with-world w
     (spin
-      (let [n (iv/get-new (track item-count))
+      (let [n (:new (track item-count))
             unit-price (get-in-world w [:pricing :unit-price])]
         (swap! memo conj n)
         (* n unit-price)))))
@@ -79,13 +78,13 @@ the live quote:
 (let [n       (signal 2)
       memo    (sp/atom [])
       live    (quote-for root n memo)
-      initial (value live)]
+      initial @live]
   (reset! n 3)
-  (let [updated (value live)
+  (let [updated @live
         child   (fork! root)]
     (try
       (assoc-in-world! child [:pricing :unit-price] 8)
-      (let [hypothetical (value (quote-for child (in-world child n) memo))]
+      (let [hypothetical @(quote-for child (in-world child n) memo)]
         {:live [initial updated]
          :hypothetical hypothetical
          :live-memo @memo

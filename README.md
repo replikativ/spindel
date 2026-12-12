@@ -9,194 +9,195 @@
 
 **Reactive computations you can fork**, for Clojure and ClojureScript.
 
-Clojure gives you values for your data. Spindel gives you values for asynchronous and reactive computation as well:
-- A task's result is a value you can await from anywhere, any number of times.
-- A cached computation's result changes only when its inputs change.
-- A position in a stream reads the same element every time, and any number of readers can share it.
-- The state of the whole system is a snapshot you can keep, inspect or fork.
+What happens if you fork a program while a task is waiting for input?
+In Spindel you can give it two different answers and keep both results.
+Try this after the [REPL setup](#-getting-started).
 
-Because nothing hides in mutable state, a fork is just "take this value and continue differently". Spindel gives you that even if you never fork.
+```clojure
+(let [input  (deferred)
+      result (task (* 2 (await input)))
+      child  (fork! w)]
+  (try
+    (deliver! input 21)
+    (deliver! (in-world child input) 10)
+    [@result @(in-world child result)]
+    (finally (release-world! child))))
+;; => [42 20]
+```
 
-**What you get:**
-- ⏱️ **[Structured async](docs/combinators.md)**: tasks, `await`, `parallel`, `race`, `timeout` and scopes. A task's children are cancelled with it.
-- 🔁 **[Reactive and incremental computations](docs/concepts.md)**: signals hold inputs, and spins derive values from them. A spin re-runs only when what it read has changed, and [incremental collections](docs/incremental.md) pass on just the edits, down to [DOM rendering](examples/README.md) that keeps existing nodes.
-- 🌊 **[Streams as values](docs/pubsub.md)**: push streams and lazy pull sequences share one reader model, with Clojure-named sequence functions, transducers and pub/sub. You don't need channels or `mult`.
-- 🌿 **[Forks and savepoints](docs/forking.md)**: branch a running world, compare branches, merge one back. Savepoints let you resume a run with different values, which [Foerster](https://github.com/replikativ/foerster) uses for probabilistic inference.
-- 🌍 **[One codebase, two hosts](docs/portable-spins.md)**: the same `.cljc` runs on the JVM and in JavaScript.
-- 📐 **[Specified and checked](docs/engine-spec.md)**: a written contract, a kernel-checked [formal model](formal/README.md), and replay tests that compare the runtime with the model.
+```mermaid
+flowchart LR
+    W["Task waiting for input"] --> F{"fork!"}
+    F --> P["Parent receives 21"] --> A["Result 42"]
+    F --> C["Child receives 10"] --> B["Result 20"]
+```
 
-## A 60-second mental model
+A **world** holds the inputs, computations and suspended work of your program.
+`fork!` takes a snapshot. Each world continues independently from that point.
+`in-world` gives you the child's copy of a handle.
 
-Everything is under one namespace, `org.replikativ.spindel.core`. The examples refer its core vocabulary directly and alias the namespace as `sp` for the sequence functions that share names with `clojure.core`.
+## 🚀 Getting started
 
-- A **task** starts at once and runs once. Inside its body, `await` waits for another result without blocking a thread.
-- A **signal** holds an input. Change it with Clojure's `reset!` or `swap!`. A **spin** computes a value from signals. `track` reads a signal and records the dependency. On the JVM, read a result with `value`. On either host, receive it with `value-async` or follow it with `observe!`.
-- A **position** is a point in a stream. `(await p)` gives `[value next-position]`, or `nil` at the end. Reading consumes nothing.
-- A **world** holds all of this. A program with one world sets it once with `set-default-world!`. `fork!` branches a world, `in-world` selects a branch's copy of a handle, and `release-world!` or `merge!` ends the branch. With several worlds, `with-world` selects one for the code inside it.
-
-## Tasks
-
-Start a REPL with `clojure -M` in a checkout and evaluate the examples in order. They share one world, the default, released at the end:
+Add [Spindel from Clojars](https://clojars.org/org.replikativ/spindel) to
+`deps.edn`, or use `org.replikativ/spindel {:local/root "../spindel"}` for a
+local checkout. To try the examples on the JVM, start `clojure -M` in this
+repository and evaluate this setup first.
 
 ```clojure
 (ns example
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork! in-world
-                     task await sleep race timeout value
-                     signal spin track observe!
-                     stream position append! close!]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     deferred deliver! task await sleep
+                     signal spin track stream position append! close!
+                     mailbox put! take!]]))
 
 (def w (world))
 (set-default-world! w)
 ```
 
-`await` is Spindel's, so the namespace excludes `clojure.core/await` (for agents). Everything created at top level now lands in `w`.
+The default world owns what you create at the REPL. Spindel's `await`
+shares a name with Clojure's operation on agents, hence the exclusion.
 
-Tasks wait without blocking a thread, and their children are cancelled with them:
+## ⏱️ Structured concurrency
+
+A **task** starts immediately and runs once. Inside a task, `await` suspends
+the computation until its input arrives. The thread stays free.
 
 ```clojure
-(let [slow (task (sleep 200) :slow)
-      fast (task (sleep 10) :fast)]
-  (value (task [(await (race slow fast))
-                (await (timeout slow 50 :timed-out))])))
-;; => [:fast :timed-out]
+(let [a (task (sleep 10) 20)
+      b (task (sleep 20) 22)]
+  @(task (+ (await a) (await b))))
+;; => 42
 ```
 
-`race` settles with the first result, and `timeout` gives up on `slow` after 50 ms. A task's result is a value: await it from any number of tasks and each sees the same result.
+At the JVM REPL, `@result` waits on the calling thread, like dereferencing a
+future. Inside a task or spin, use `(await result)`. In ClojureScript,
+use `(sp/value-async result (fn [v error?] ...))` at the host boundary.
+See [Writing portable spins](docs/portable-spins.md) for a complete example.
 
-## Spins
+A task owns its children. Cancelling it also cancels them. The
+[combinators](docs/combinators.md) let you wait for several results,
+race alternatives or set a timeout.
 
-A spin is a cached computation, Spindel's core abstraction and the reason for its name. It re-runs only when a signal it tracked has changed. Follow it with `observe!`, which calls you back with each new result, like an effect in Solid or a watch in Reagent:
+## 🔄 Reactive computation
+
+A **signal** holds an input. A **spin** caches a computation.
+`track` reads the input and records the dependency, so a later read of
+`doubled` knows when to recompute.
 
 ```clojure
 (def counter (signal 3))
-(def doubled (spin (* 2 (iv/get-new (track counter)))))
+(def doubled (spin (* 2 (:new (track counter)))))
 
-(def seen (atom []))
-(def stop (observe! doubled (fn [v _] (swap! seen conj v))))
+@doubled
+;; => 6
 (reset! counter 4)
-(reset! counter 5)
-@seen
-;; => [6 8 10]
+@doubled
+;; => 8
 ```
 
-A spin nobody observes is lazy: a write only marks it stale, and it computes again when you next read it with `value`:
+Why `:new`? A tracked read gives you an **interval**. When you need the
+previous value and the edits too, destructure the same read.
 
 ```clojure
-(stop)
-(reset! counter 6)
-(value doubled)
-;; => 12
+(def changes
+  (spin
+    (let [{:keys [old new deltas]} (track counter)]
+      {:from old :to new :edits deltas})))
 ```
 
-A re-run does not start the body from the top. It resumes the body where it read the changed signal, so the work before that `track` is done once.
+Use [`observe!`](docs/getting-started.md#keep-the-result-under-observation)
+to follow a spin over time. [Incremental collections](docs/incremental.md)
+can use the edits to update just the affected results.
 
-`track` returns an interval: the old value, the new value and, when known, the edits between them. `iv/get-new` reads the new value. [Incremental collections](docs/incremental.md) such as `imap`, `ifilter` and `ireduce` use the edits to update their result instead of recomputing it, and the [browser examples](examples/README.md) render those edits as DOM updates.
+## 🌊 Streams as values
 
-## Streams and combinators
-
-A stream position is a value. Read it twice and you get the same elements. No reader takes anything away from another:
+Take a position at the current tail of a stream. Like the head of a lazy
+sequence, that position can be passed around and read again.
 
 ```clojure
 (let [events (stream)
       head   (position events)]
   (doseq [i (range 10)] (append! events i))
   (close! events)
-  [(value (sp/into [] (sp/take 3 (sp/filter even? head))))
-   (value (sp/reduce + 0 head))
-   (value (sp/into [] (sp/take 3 head)))])
+  [@(sp/into [] (sp/take 3 (sp/filter even? head)))
+   @(sp/reduce + 0 head)
+   @(sp/into [] (sp/take 3 head))])
 ;; => [[0 2 4] 45 [0 1 2]]
 ```
 
-The sequence functions have their Clojure names and also accept plain collections. Their one-argument forms are transducers, composed with `sp/comp`.
+Inside a task, `(await head)` waits for an element and gives you
+`[element next-position]`, or `nil` at the end. Every reader can follow
+the same chain. [Pub/sub](docs/pubsub.md) shows how to share it by topic.
 
-A stream is the producer: `append!` and `close!` change it. What it produces are positions. A position names one point of the stream, and once its element is there, every read of it gives the same element and the next position. Keep it in a map, pass it to other tasks, read it again:
+## 📬 Communication and backpressure
+
+Use a **mailbox** to give each job to one worker. Both `(mailbox)` and
+`(stream)` are unbounded by default. With `(mailbox {:capacity 1})`,
+one message can wait in the buffer. The next `put!` suspends the sender
+until a receiver takes that message. With capacity zero, every send
+needs a matching receive.
 
 ```clojure
-(let [events (stream)
-      start  (position events)]
-  (doseq [x [:a :b :c]] (append! events x))
-  (close! events)
-  (let [[x after-x] (value (task (await start)))
-        saved {:start start :after-first after-x}]
-    [x
-     (value (sp/into [] (:after-first saved)))
-     (value (sp/into [] (:start saved)))]))
-;; => [:a [:b :c] [:a :b :c]]
+(let [jobs   (mailbox {:capacity 0})
+      sender (task (put! jobs :build))
+      worker (task (take! jobs))]
+  [@sender @worker])
+;; => [true :build]
 ```
 
-Two handles of the same position in the same world are `=` and hash alike. A fork sees each stream as it was at the fork; from there each world's stream grows on its own, so a position that was still the tail at the fork can receive different elements in parent and child. Positions belong to their world: after `release-world!` they can no longer be read.
+Use a **stream** when several readers need the same values. With
+`(stream {:capacity 2})`, a producer can run two elements ahead of the
+furthest reader. A task calling `append!` then waits for a read to make
+room. Earlier positions still work.
 
-These operations are available in `org.replikativ.spindel.core`.
+See [Backpressure](docs/backpressure.md) for atomic mailbox selection,
+host-side writes with `offer!` and `submit!`, and what limits memory use.
 
-| Area | Operations |
-|---|---|
-| Tasks | `task`, `await`, `await-all`, `await-any`, `sleep`, `with-scope`, `deferred`/`deliver!`, `mailbox`/`post!`/`take!`, `semaphore`/`acquire!` |
-| Concurrency ([guide](docs/combinators.md)) | `parallel`, `race`, `timeout`, `timer`, `attempt`/`absolve`, `blocking` |
-| State and derivation | `signal`, `spin`, `track`, `accumulate`, `atom`, `observe!`, `value`, `value-async` |
-| Sequences | `aseq`, `stream`/`append!`/`close!`/`position`, `from-coll`, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe`, `reductions`, `concat`, `merge`, `latest`, `take-latest`, `reduce`, `into`, `sequence`, `transduce`, `comp`, `cat` |
-| Pub/sub ([guide](docs/pubsub.md)) | `pub`, `sub` |
-| Incremental ([guide](docs/incremental.md), `spindel.incremental`) | `imap`, `ifilter`, `ireduce`, `islice`, deltaable vector, map and set |
-| Worlds ([guide](docs/forking.md)) | `world`, `set-default-world!`, `with-world`, `fork!`, `in-world`, `merge!`, `release-world!`, savepoints ([guide](docs/savepoints.md)) |
+## 🌿 Forking running computations
 
-## Forks
-
-The input is a counter, and the derived value is twice the counter. Predict the two numbers before you evaluate it:
+Suppose you want to preview a change to the counter without disturbing
+the live result. Fork the world and change only the child's input.
 
 ```clojure
-(let [counter (signal 3)
-      doubled (spin (* 2 (iv/get-new (track counter))))
-      child   (fork! w)]
+(let [child (fork! w)]
   (try
-    (reset! counter 4)
-    [(value doubled) (value (in-world child doubled))]
+    (reset! (in-world child counter) 9)
+    [@doubled @(in-world child doubled)]
     (finally (release-world! child))))
-;; => [8 6]
+;; => [8 18]
 ```
 
-The parent has moved on to four. The child still sees three, even though its first read comes *after* the parent write.
+The child inherits the inputs and dependencies at the fork. You can
+[merge selected changes](docs/forking.md) or release the child.
+[Savepoints](docs/savepoints.md) let you resume a running task at a
+particular choice.
 
-When you are done, `(release-world! w)` ends everything the world still runs. Code that uses several worlds at once selects one with `(with-world w …)`; the default only applies where nothing else selects a world, so a callback of a fork still creates in that fork.
+When you're done with the examples, release the parent too.
 
-### Forks in practice
-
-Suppose an editor shows a document and its word count. You want to preview a change, keep editing the original, and compare the two. Copying the document is easy. But what happens to the computation that derives the word count? Which edits should invalidate its cached result? And who owns the work if you close the preview?
-
-Spindel puts the inputs, computations and their dependencies in a world. Fork the world, and the preview starts from a committed snapshot. Each branch can then change its inputs, recompute what it needs, and release the work it owns.
+```clojure
+(release-world! w)
+(set-default-world! nil)
+```
 
 [![Recorded JVM benchmark showing completed candidates per second, live children, used heap, and GC activity](bench/multiverse/sample/showcase.gif)](bench/multiverse/README.md#adopt-one-candidate)
 
 In this run, each round forked 256 five-signal worlds, evaluated a gate schedule in each, adopted one schedule, and waited for all children to close. The JVM settled 768,000 candidates in 57.6 seconds. See [Multiverse Bench](bench/multiverse/README.md#adopt-one-candidate) for the workload, the recording and how to reproduce it.
 
-### How do we know the fork saw three?
+## 📐 How it works
 
-- **The contract.** The [specification](docs/engine-spec.md#what-a-caller-can-observe) defines the cut a fork may see.
-- **The proof.** The [formal model](formal/README.md#runtime-linearizability) proves the two possible orders of a fork racing a write to one signal.
-- **The runtime.** It implements that contract with shared versioned rows, and its history tests and replay checks compare observations with the model.
-- **What's open.** A proof covering arbitrary concurrent runtime histories is still open.
+A world has an identity. Its state changes through a sequence of commits.
+A fork starts a new sequence at one of those committed states. If a write
+races a fork, the child inherits whichever value was current at the cut,
+even if it reads much later.
 
-The [fork guide](docs/forking.md) follows the example down to the test and the theorem.
-
-## Why values?
-
-Clojure's async libraries each pick a different model:
-- **core.async** gives you *places*. A channel is a queue: taking from it consumes, and readers compete for elements. Fan-out takes a `mult` and its buffers.
-- **Missionary** gives you *descriptions*. A task or a flow is an immutable recipe for a process. Running it starts a process, and sharing one run between consumers is something you set up explicitly.
-- **Spindel** gives you *values of the computation itself*:
-  - a task's result can be awaited by anyone;
-  - a spin's result is cached and tracked;
-  - a stream position can be shared and re-read;
-  - the world's state is a snapshot.
-
-This is Rich Hickey's model of identity, state and value, applied to asynchrony. A world is the identity, its committed states are values, and time is the succession of those values. Forking follows from it: take a value and continue differently.
-
-[Performance](docs/performance.md) compares reactive updates and task waits with Missionary on the JVM and Node.
-
-## Use it
-
-Add the latest version from [Clojars](https://clojars.org/org.replikativ/spindel) (see the badge above) to your `deps.edn`. To work against a local checkout, use `org.replikativ/spindel {:local/root "../spindel"}`.
+The [guarantees](docs/guarantees.md) explain what callers can observe.
+The [specification](docs/engine-spec.md) defines the rules.
+The [formal model](formal/README.md) proves properties such as the two
+possible orders of a fork racing a single signal write. Replay tests check
+recorded runtime transitions against the model. A general proof for
+arbitrary concurrent runtime histories remains open.
 
 ## Built with Spindel
 
@@ -208,12 +209,9 @@ Add the latest version from [Clojars](https://clojars.org/org.replikativ/spindel
 
 ## Documentation
 
-- **Find a recipe:** the [guide index](docs/README.md). Start with [Getting started](docs/getting-started.md), then [Concepts](docs/concepts.md).
-- **Look up an operation:** the [API reference](docs/api-reference.md).
-- **Trace the implementation:** the [engine overview](docs/engine.md).
-- **Run tests and a REPL:** [Contributing](CLAUDE.md).
-
-Porting from 0.1? The [porting guide](docs/porting-from-0.1.md) walks through the changes with examples. The [previous runtime guides](https://github.com/replikativ/spindel/blob/2339ef307eb0a7ebd833fa52870c9cd105369644/docs/README.md#previous-runtime-guides) are available at a fixed revision.
+- [Getting started](docs/getting-started.md) · [Concepts](docs/concepts.md) · [Guide index](docs/README.md)
+- [API reference](docs/api-reference.md) · [Porting from 0.1](docs/porting-from-0.1.md)
+- [Engine overview](docs/engine.md) · [Performance](docs/performance.md) · [Contributing](CLAUDE.md)
 
 ## License
 

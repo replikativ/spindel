@@ -9,7 +9,7 @@ resume it later, possibly on another thread.
 Write effects directly in the body. A function you pass to `map` or `filter`
 is not part of the body, so an effect inside it cannot suspend anything: use
 `loop`/`recur`, or give each item its own `spin` or `task`. Host code outside
-any body asks for results with `value` (JVM), `value-async` or `observe!`.
+any body asks for results with `@handle` (JVM), `value-async` or `observe!`.
 
 For a worked example that runs on both hosts, see
 [Writing portable spins](portable-spins.md).
@@ -22,10 +22,9 @@ For a worked example that runs on both hosts, see
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
                      spin task aseq await await-all await-any track sleep
-                     signal value value-async
+                     signal value-async
                      deferred deliver! mailbox post! take! semaphore acquire! release-permit!
-                     stream position append! close! from-coll]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     stream position append! close! from-coll]]))
 
 (def w (world))
 (set-default-world! w)
@@ -41,8 +40,8 @@ themselves, like `await`:
 ```clojure
 (let [slow (task (sleep 30) :slow)
       fast (task (sleep 5) :fast)]
-  (value (task [(await-any [slow fast])
-                (await-all [slow fast])])))
+  @(task [(await-any [slow fast])
+          (await-all [slow fast])]))
 ;; => [:fast [:slow :fast]]
 ```
 
@@ -57,15 +56,15 @@ that result changes.
 ## Track
 
 `(track s)` reads a signal and makes the spin depend on it. It returns an
-[interval](incremental.md#intervals); `iv/get-new` (or `:new`) is the current
+[interval](incremental.md#intervals); `:new` is the current
 value:
 
 ```clojure
 (let [celsius    (signal 21)
-      fahrenheit (spin (+ 32 (/ (* 9 (iv/get-new (track celsius))) 5)))
-      before     (value fahrenheit)]
+      fahrenheit (spin (+ 32 (/ (* 9 (:new (track celsius))) 5)))
+      before     @fahrenheit]
   (reset! celsius 25)
-  [before (value fahrenheit)])
+  [before @fahrenheit])
 ;; => [349/5 77]
 ```
 
@@ -77,10 +76,10 @@ In a task, `track` reads the current value once and subscribes to nothing.
 effects and returns `[value next-state]`, or nil to end:
 
 ```clojure
-(value (sp/into [] (aseq [n 0]
-                     (when (< n 3)
-                       (sleep 1)
-                       [n (inc n)]))))
+@(sp/into [] (aseq [n 0]
+               (when (< n 3)
+                 (sleep 1)
+                 [n (inc n)])))
 ;; => [0 1 2]
 ```
 
@@ -115,7 +114,7 @@ works the same over a push stream, a pull sequence or a collection:
   (doseq [f [50 68 77 86]]
     (append! source {:fahrenheit f}))
   (close! source)
-  (value result))
+  @result)
 ;; => [{:fahrenheit 68, :celsius 20} {:fahrenheit 77, :celsius 25}]
 ```
 
@@ -140,12 +139,17 @@ Three sources let bodies hand values to each other:
   (post! inbox :first)
   (post! inbox :second)
   (deliver! ready :go)
-  (value consumer))
+  @consumer)
 ;; => [:go :first :second]
 ```
 
 A deferred can be awaited by any number of bodies; each mailbox message goes
 to exactly one taker.
+
+Use `(sp/put! m v)` in a task to wait for room in a bounded mailbox.
+`sp/select!` chooses one take or put atomically. A direct `append!` in a
+task can likewise wait for stream capacity. See [Backpressure](backpressure.md)
+for host writes, receipts and examples.
 
 ## Bound work at ingress
 
@@ -168,7 +172,7 @@ With a world selected, this JVM example offloads jobs to the world's executor:
                      (fn [job] (sp/task (sp/offload #(inc job)))))]
   (work/offer! p 41)
   (work/close! p)
-  (sp/value (work/completion p))
+  @(work/completion p)
   (select-keys (work/snapshot p) [:phase :completed :failed]))
 ;; => {:phase :closed, :completed 1, :failed 0}
 ```
@@ -199,7 +203,8 @@ and `(sp/await-op op)` one that takes success and error callbacks. See
 
 ## Read a result from host code
 
-On the JVM, `value` blocks: `(value h)`, or `(value h timeout-ms fallback)`.
+On the JVM, `@h` blocks just like `(value h)`. For a timeout use
+`(sp/value h timeout-ms fallback)`.
 In a browser or Node, ask with `value-async`. Its callback takes the value and
 an error flag; it may run at once if the result is ready:
 
