@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.testing.verify :as verify]
+            [org.replikativ.spindel.incremental.interval :as iv]
             [spindel.oracle :as oracle]))
 
 (defn- value [h] (sp/value h 5000 ::timeout))
@@ -79,3 +80,107 @@
 (defn check []
   (let [{:keys [fail error] :as result} (clojure.test/run-tests 'spindel.oracle.mailbox-test)]
     (assoc result :status (if (zero? (+ fail error)) :pass :divergence))))
+
+(defn- recorded [scenario]
+  (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})]
+    (try (sp/with-world w (scenario w))
+         (finally
+           (sp/release-world! w)
+           (is (true? (sp/await-complete w 5000 ::timeout)))))
+    (verify/log w)))
+
+(defn- replay [log] (oracle/replay log :strict? true :logged-only? true))
+
+(defn- check-history [log]
+  (let [r (replay log)]
+    (is (empty? (:skipped r)))
+    (is (zero? (:resyncs r)))
+    (is (empty? (:divergences r)) (pr-str (first (:divergences r))))))
+
+(deftest stale-take-fires-without-resuming
+  (doseq [prune? [false true]]
+    (check-history
+     (recorded
+      (fn [w]
+        (let [s (sp/signal 0)
+              m (sp/mailbox {:capacity 0})
+              c (sp/spin
+                 (if (zero? (iv/get-new (sp/track s)))
+                   (do (sp/write! s 1)
+                       (sp/send-world! w (fn []
+                                           (when prune? (is (= :full (sp/offer! m :stale))))
+                                           (sp/close! m)))
+                       (sp/take! m))
+                   :current))]
+          (is (= :current (value (sp/task (sp/await c)))))))))))
+
+(deftest readoption-preserves-capacity
+  (let [log (recorded
+             (fn [_]
+               (let [s (sp/signal 1)
+                     c (sp/spin [(iv/get-new (sp/track s)) (sp/mailbox {:capacity 1})])
+                     stop (sp/observe! c (fn [_ _]))]
+                 (sp/write! s 2)
+                 (sp/write! s 3)
+                 (stop))))
+        ids (keep-indexed #(when (= :create-source (first (:item %2))) %1) log)
+        i (last ids)]
+    (is (< 1 (count ids)))
+    (is (apply = (map #(get-in log [% :item 4]) ids)))
+    (check-history log)
+    (is (some #(= i (:commit %)) (:divergences (replay (assoc-in log [i :item 3] [:capacity 777])))))))
+
+(deftest implicit-close-checks-delivery
+  (let [log (recorded
+             (fn [_]
+               (let [published (sp/deferred)
+                     gate (sp/deferred)
+                     owner (sp/task (sp/deliver! published (sp/mailbox {:capacity 0})) (sp/await gate))
+                     m (value published)
+                     choice (sp/task (sp/select! [[:put m :w] [:take m]]))]
+                 (sp/deliver! gate :done)
+                 (is (= :done (value owner)))
+                 (is (= [0 false] (value choice))))))
+        i (first (keep-indexed #(when (:mail-deliveries %2) %1) log))]
+    (check-history log)
+    (is (= :complete (get-in log [i :item 0])))
+    (doseq [bad [(assoc-in log [i :mail-deliveries 0 1] 9999)
+                 (assoc-in log [i :mail-deliveries 0 2] :accepted)
+                 (update log i dissoc :mail-deliveries)
+                 (update log i dissoc :mail-closures)
+                 (update log i dissoc :mail-closures :mail-deliveries)]]
+      (is (some #(= i (:commit %)) (:divergences (replay bad)))))))
+
+(deftest nested-scope-close-order
+  (doseq [action [:finish :cancel :release]]
+    (let [log (recorded
+               (fn [_]
+                 (let [p (sp/deferred) q (sp/deferred)
+                       hold (sp/deferred) never (sp/deferred)
+                       owner (sp/task
+                              (sp/deliver! p (sp/mailbox {:capacity 0}))
+                              (sp/task (sp/deliver! q (sp/mailbox {:capacity 0})) (sp/await never))
+                              (sp/await hold))
+                       a (value p) b (value q)
+                       choice (sp/task (sp/select! [[:put a 1] [:put b 2]]))]
+                   (case action
+                     :finish (sp/deliver! hold true)
+                     :cancel (sp/cancel-task! owner)
+                     :release nil)
+                   (when-not (= :release action)
+                     (is (= [1 false] (value choice)))))))]
+      (check-history log))))
+
+(deftest close-can-wake-and-cancel-a-child-in-one-commit
+  (check-history
+   (recorded
+    (fn [_]
+      (let [gate (sp/deferred) ready (sp/deferred)
+            parent (sp/task
+                    (sp/with-scope
+                      (let [m (sp/mailbox {:capacity 0})]
+                        (sp/task (sp/deliver! ready true) (sp/put! m :pending))
+                        (sp/await gate))))]
+        (is (true? (value ready)))
+        (sp/deliver! gate :end)
+        (is (= :end (value parent))))))))
