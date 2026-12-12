@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.testing.verify :as verify]
+            [spindel.stream :as model]
             [spindel.oracle :as oracle]))
 
 (defn- offer! [w s v]
@@ -152,3 +153,34 @@
       (is (empty? (:skipped res)))
       (is (zero? (:resyncs res)))
       (is (empty? (:divergences res)) (pr-str (first (:divergences res)))))))
+
+(deftest coordinated-stream-credit
+  (let [w (verify/check-rule-r! (sp/world {:slice-ms 0 :verify-rows? true}))]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream {:capacity 2 :backpressure :all})
+              a (sp/subscribe s)
+              b (sp/subscribe s)
+              readers [(model/->Subscriber 1 0) (model/->Subscriber 2 0)]
+              attempt (fn [tail high members]
+                        (is (= (if (model/subscriber-room 2 tail high members) :accepted :full)
+                               (offer! w s tail))))]
+          (attempt 0 0 readers)
+          (attempt 1 0 readers)
+          (let [[_ a1] (sp/value a 5000 ::timeout)
+                _ (sp/value a1 5000 ::timeout)
+                ahead (model/subscriber-update 1 2 false readers)]
+            (attempt 2 2 ahead)
+            (sp/value b 5000 ::timeout)
+            (let [both (model/subscriber-update 2 1 false ahead)]
+              (attempt 2 2 both)
+              (sp/value a 5000 ::timeout)
+              (attempt 3 2 (model/subscriber-update 1 1 false both))
+              (is (true? (sp/unsubscribe! b)))
+              (attempt 3 2 (model/subscriber-update 2 0 true both))
+              (is (true? (sp/unsubscribe! a)))
+              (attempt 4 2 [])
+              (sp/subscribe s)
+              (attempt 4 4 [(model/->Subscriber 3 4)])))))
+      (finally (sp/release-world! w)
+               (is (true? (sp/await-complete w 5000 ::timeout)))))))

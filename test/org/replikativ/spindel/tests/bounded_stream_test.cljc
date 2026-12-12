@@ -234,3 +234,87 @@
 (deftest a-lazy-fold-drives-a-bounded-producer-through-close
   #?(:clj (run-scenario bounded-fold nil)
      :cljs (async done (run-scenario bounded-fold done))))
+
+(defn- coordinated [w]
+  (let [s (sp/stream {:capacity 1 :backpressure :all})
+        p (sp/position s)
+        a (sp/subscribe s)
+        b (sp/subscribe s)]
+    (is (= (sp/position-id p) (sp/position-id a) (sp/position-id b)))
+    (is (= :accepted (sp/host-call! w #(sp/offer! s 1))))
+    (is (= 1 (first (read-now p))))
+    (is (= :full (sp/host-call! w #(sp/offer! s 2))))
+    (let [writer (sp/task (sp/append! s 2))]
+      (sp/task
+       (let [[x a1] (sp/await a)
+             [y _] (sp/await a)]
+         (is (= 1 x y))
+         (is (not (sp/ready? a1)))
+         (let [[z b1] (sp/await b) ok (sp/await writer)]
+           (is (= 1 z))
+           (is (true? ok))
+           (let [[v a2] (sp/await a1)]
+             (is (= 2 v))
+             (is (= :full (sp/offer! s 3)))
+             (is (true? (sp/unsubscribe! b1)))
+             (is (false? (sp/unsubscribe! b)))
+             (is (= :accepted (sp/offer! s 3)))
+             (sp/close! s)
+             (let [[b2 end] (sp/await b1)
+                   last-b (sp/await end)
+                   [a3 end-a] (sp/await a2)
+                   last-a (sp/await end-a)]
+               (is (= 2 b2))
+               (is (= 3 a3))
+               (is (nil? last-a))
+               (is (nil? last-b))))))
+       :done))))
+
+(deftest slowest-subscription-sets-credit
+  #?(:clj (run-scenario coordinated nil)
+     :cljs (async done (run-scenario coordinated done))))
+
+(defn- scoped-sub [_]
+  (let [s (sp/stream {:capacity 1 :backpressure :all})
+        a (sp/subscribe s)
+        gate (sp/deferred)
+        started (sp/deferred)
+        owner (sp/task (sp/subscribe s) (sp/deliver! started true) (sp/await gate))]
+    (sp/task
+     (sp/await started)
+     (sp/append! s :one)
+     (sp/await a)
+     (is (= :full (sp/offer! s :two)))
+     (let [sender (sp/task (sp/append! s :two))]
+       (sp/cancel-task! owner)
+       (let [v (sp/await sender)] (is (true? v))))
+     :done)))
+
+(deftest scope-retirement-releases-parked-writer
+  #?(:clj (run-scenario scoped-sub nil)
+     :cljs (async done (run-scenario scoped-sub done))))
+
+(defn- fork-sub [w]
+  (let [s (sp/stream {:capacity 1 :backpressure :all})
+        a (sp/subscribe s)
+        b (sp/subscribe s)
+        _ (sp/host-call! w #(sp/offer! s :before))
+        c (sp/fork! w)]
+    (try
+      (sp/with-world c
+        (is (true? (sp/unsubscribe! (sp/in-world c b))))
+        (let [[v next] (read-now (sp/in-world c a))]
+          (is (= :before v))
+          (is (= :accepted (sp/host-call! c #(sp/offer! (sp/in-world c s) :child))))
+          (is (= :child (first (read-now next))))))
+      (finally (sp/release-world! c)))
+    (read-now a)
+    (is (= :full (sp/host-call! w #(sp/offer! s :parent))))
+    (let [[_ tail] (read-now b)]
+      (is (= :accepted (sp/host-call! w #(sp/offer! s :parent))))
+      (is (= :parent (first (read-now tail)))))
+    (sp/task :done)))
+
+(deftest subscription-progress-is-world-local
+  #?(:clj (run-scenario fork-sub nil)
+     :cljs (async done (run-scenario fork-sub done))))

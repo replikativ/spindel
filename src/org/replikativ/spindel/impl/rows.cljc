@@ -302,7 +302,8 @@
 (def ^:no-doc ^:const S-RUN 14)       ; a run scope's run (set when materialized): the reverse of run -> run scope
 (def ^:no-doc ^:const S-DEAD 15)      ; found outside live by Rule R's search, which then queued its parent (once)
 (def ^:no-doc ^:const S-OBLIG 16)     ; pending close obligations: router id -> router row, strong and counted (§4.3)
-(def ^:no-doc ^:const S-SIZE 17)
+(def ^:no-doc ^:const S-SUBSCRIPTIONS 17) ; subscription id -> weak stream origin
+(def ^:no-doc ^:const S-SIZE 18)
 
 ;; Debtor rows (computation, source, task)
 (def ^:no-doc ^:const REMOVED 2)       ; set when Rule R removes the row (every mode): handles refuse it
@@ -373,7 +374,7 @@
 (def ^:no-doc ^:const X-KIND 12)
 (def ^:no-doc ^:const X-VALUE 13)
 (def ^:no-doc ^:const X-OPEN 14)
-(def ^:no-doc ^:const X-READ 15)       ; bounded stream: furthest read prefix length
+(def ^:no-doc ^:const X-READ 15)       ; bounded stream: read prefix, or coordinated reader state
 (def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: ordered map of waiting takers by edge id
 (def ^:no-doc ^:const X-MAX 16)       ; mailbox/stream capacity (nil = unbounded) or semaphore maximum (Z#62)
 (def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox/stream: ordered map of parked sends by edge id
