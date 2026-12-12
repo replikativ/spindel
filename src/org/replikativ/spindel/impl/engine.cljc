@@ -1186,8 +1186,9 @@
                  (nil? (get mb (aget c rw/ID))))
         ;; A fresh image can become the writable row itself. Freeze its
         ;; mailbox now, before the first write changes the fork-time queue.
-        (let [base (if (== rw/SRC-MAILBOX (gl v rw/X-KIND)) (mailbox-buffer v) (aget v rw/X-VALUE))]
-          (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) base])))))
+        (let [base (if (== rw/SRC-MAILBOX (gl v rw/X-KIND)) (mailbox-buffer v) (aget v rw/X-VALUE))
+              ack (when (== rw/SRC-STREAM (gl v rw/X-KIND)) (g v rw/X-ACK))]
+          (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) base ack])))))
     (when-let [reg (aget ^objects w rw/W-REG)]
       (when (some? (hs/mget reg (aget c rw/ID))) (hs/mput! reg (aget c rw/ID) c)))
     c))
@@ -7777,13 +7778,14 @@
            (if (shut-reason w false)
              false
              (let [link (unremoved-row w (peek-row w (handle-row w next-position)))
-                   x (unremoved-row w (peek-row w (handle-row w h)))]
+                   origin (handle-row w h)
+                   x (unremoved-row w (peek-row w origin))]
                (when-not (and (some? (g x rw/X-MAX)) (same-id? (id-of x) (g link rw/X-PUSH-ORIGIN)))
                  (throw (invalid-ex :ack "ack! requires a position from this bounded stream")))
                (let [index (nth (g link rw/X-REALIZE) 4)]
                  (if (or (stream-ended? w x) (<= index (gl x rw/X-ACK)))
                    false
-                   (let [x (rv w x)]
+                   (let [x (rv w origin)]
                      (s! x rw/X-ACK index)
                      (let [appends (refill-stream! w x)]
                        (commit! w [:stream-ack (id-of x) (id-of link) index appends]))
@@ -11688,6 +11690,13 @@
   (not (or (g parent rw/W-RELEASED) (g parent rw/W-SHUT) (g parent rw/W-CLOSE)
            (hs/flag? (g parent rw/W-SEALED)))))
 
+(defn- unchanged-source? [cx ^long base base-ack]
+  ;; Stream VERSION counts appends. An acknowledgment can change credit
+  ;; without appending a link, so compare its prefix separately.
+  (or (nil? cx)
+      (and (== base (gl cx rw/VERSION))
+           (or (nil? base-ack) (= base-ack (g cx rw/X-ACK))))))
+
 (defn- merge-entries
   "L12 under both gates: [[parent-row value] ...] for every inherited source
    `child` changed, or nil when the merge is refused: the child is not a
@@ -11705,9 +11714,9 @@
              (quiescent* child))
     (let [cfwd (g child rw/W-FWD)]
       (reduce-kv
-       (fn [acc id [ident ^long base base-v]]
+       (fn [acc id [ident ^long base base-v base-ack]]
          (let [cx (get cfwd id)]
-           (if (or (nil? cx) (== base (gl cx rw/VERSION)))
+           (if (unchanged-source? cx base base-ack)
              acc
              ;; the parent's current state, without copying (it owns the row,
              ;; or reads it through its own lineage)
@@ -11823,20 +11832,23 @@
 (defn ^:no-doc diff
   "C2 (§9): the inherited sources the mergeable fork `w` changed, as
    {source-handle {:base base-value :value value}} (in the parent's terms,
-   a handle of `w`). Sources created in `w` are not listed. nil for a fork
-   that is not mergeable."
+   a handle of `w`). Bounded streams also report :base-ack and :ack,
+   the acknowledged prefix lengths at the fork and now. Sources created
+   in `w` are not listed. nil for a fork that is not mergeable."
   [w]
   (host-call-for! :diff w (fn []
                             (when-let [mb (g w rw/W-MBASE)]
                               (let [fwd (g w rw/W-FWD)]
-                                (reduce-kv (fn [acc id [ident ^long base base-v]]
+                                (reduce-kv (fn [acc id [ident ^long base base-v base-ack]]
                                              (let [cx (get fwd id)]
-                                               (if (or (nil? cx) (== base (gl cx rw/VERSION)))
+                                               (if (unchanged-source? cx base base-ack)
                                                  acc
                                                  (assoc acc (alias! w (rw/origin ident))
                                                         (cond
-                                                          (stream? cx) {:base (public-position w base-v)
-                                                                        :value (public-position w (g cx rw/X-VALUE))}
+                                                          (stream? cx)
+                                                          (cond-> {:base (public-position w base-v)
+                                                                   :value (public-position w (g cx rw/X-VALUE))}
+                                                            (some? base-ack) (assoc :base-ack base-ack :ack (g cx rw/X-ACK)))
                                                           (mailbox? cx) {:base base-v :value (mailbox-buffer cx)}
                                                           :else {:base base-v :value (g cx rw/X-VALUE)})))))
                                            {} (into (sorted-map) mb)))))))

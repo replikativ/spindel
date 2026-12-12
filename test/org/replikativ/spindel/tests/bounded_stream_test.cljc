@@ -2,6 +2,7 @@
   (:require #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [async deftest is]])
             [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.testing.verify :as verify]))
 
 (defn- run-scenario [scenario done]
@@ -133,11 +134,38 @@
           (is (= :accepted (sp/offer! s :later)))
           (is (true? (sp/close! s)))))
       (finally (sp/release-world! child)))
-    (is (= :accepted (sp/offer! stream :parent)))
     (sp/task
+     (let [ok (sp/append! stream :parent)] (is (true? ok)))
      (let [[v _] (sp/await head)] (is (= :parent v)))
      :done)))
 
 (deftest releasing-diff-positions-preserves-engine-owned-tails
   #?(:clj (run-scenario diff-positions nil)
      :cljs (async done (run-scenario diff-positions done))))
+
+(defn- ack-only-diff [w]
+  (let [stream (sp/stream {:capacity 1})
+        _ (sp/offer! stream :first)
+        signal (sp/signal 0)
+        child (sp/fork! w {:mergeable? true})]
+    (try
+      (sp/with-world child
+        (let [s (sp/in-world child stream)
+              tail (sp/position s)]
+          (is (empty? (sp/diff child)))
+          (is (true? (sp/ack! s tail)))
+          (let [d (get (sp/diff child) s)]
+            (is (= [0 1] [(:base-ack d) (:ack d)]))
+            (is (and (= tail (:base d)) (= tail (:value d)))))
+          (sp/write! (sp/in-world child signal) 1)
+          (sp/seal! child)))
+      (is (false? (sp/merge! w child)))
+      (is (= :full (sp/offer! stream :second)))
+      (finally (sp/release-world! child)))
+    (sp/task
+     (let [v (sp/await (sp/spin (iv/get-new (sp/track signal))))] (is (= 0 v)))
+     :done)))
+
+(deftest acknowledged-prefix-is-an-inherited-stream-change
+  #?(:clj (run-scenario ack-only-diff nil)
+     :cljs (async done (run-scenario ack-only-diff done))))
