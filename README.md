@@ -133,9 +133,11 @@ the same chain. [Pub/sub](docs/pubsub.md) shows how to share it by topic.
 
 ## 📬 Communication and backpressure
 
-Use a **mailbox** to give each job to one worker. A bounded mailbox
-suspends a sending task when the buffer fills. With capacity zero, the
-sender waits for a receiver.
+Use a **mailbox** to give each job to one worker. Both `(mailbox)` and
+`(stream)` are unbounded by default. With `(mailbox {:capacity 1})`,
+one message can wait in the buffer. The next `put!` suspends the sender
+until a receiver takes that message. With capacity zero, every send
+needs a matching receive.
 
 ```clojure
 (let [jobs   (mailbox {:capacity 0})
