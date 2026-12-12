@@ -264,3 +264,51 @@
   (let [msg (fn [x] (try (sp/sequence x) nil (catch Exception e (ex-message e))))]
     (is (re-find #"take from a channel" (msg (async/chan))))
     (is (not (re-find #"channel" (msg (Object.)))))))
+
+(deftest live-fold-releases-consumed-input
+  (doseq [fold [(fn [f p] (sp/reduce f 0 p))
+                (fn [f p] (sp/transduce (sp/map identity) (completing f) 0 p))]]
+    (let [w (sp/world {:slice-ms 0})]
+      (try
+        (sp/with-world w
+          (let [s (sp/stream)
+                seen (atom 0)
+                c (fold (fn [n _] (swap! seen inc) (inc n)) (sp/position s))
+                ref (let [x (byte-array 8192)]
+                      (sp/append! s x)
+                      (java.lang.ref.WeakReference. x))]
+            (is (zero? @seen))
+            (let [stop (sp/observe! c (fn [_ _]))]
+              (dotimes [i 127] (sp/append! s i))
+              (is (wait-until #(= 128 @seen)))
+              (is (collected? ref) "old payload dies while the fold is suspended")
+              (stop))
+            (sp/append! s :last)
+            (sp/close! s)
+            (is (= 129 (sp/value c 5000 ::timeout)))
+            (sp/rerun! c)
+            (is (= 129 (sp/value c 5000 ::timeout)))
+            (is (= 129 @seen) "renewed demand reuses the consumed prefix")))
+        (finally (sp/release-world! w))))))
+
+(deftest interrupted-fold-resumes-independently-across-a-fork
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream)
+              c (sp/reduce + 0 (sp/position s))
+              stop (sp/observe! c (fn [_ _]))]
+          (sp/append! s 10)
+          (stop)
+          (let [child (sp/fork! w)]
+            (try
+              (sp/with-world child
+                (let [stream (sp/in-world child s)]
+                  (sp/append! stream 2)
+                  (sp/close! stream)
+                  (is (= 12 (sp/value (sp/in-world child c) 5000 ::timeout)))))
+              (sp/append! s 1)
+              (sp/close! s)
+              (is (= 11 (sp/value c 5000 ::timeout)))
+              (finally (sp/release-world! child))))))
+      (finally (sp/release-world! w)))))

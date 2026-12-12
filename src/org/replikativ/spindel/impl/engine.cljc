@@ -4898,9 +4898,10 @@
     (s! x rw/AT at)
     x))
 
-(defn- new-comp! [w owner key at inputs body handles]
+(defn- new-comp! [w owner key at inputs body handles cursor]
   (let [c (debtor-row w (alloc-id! w) rw/T-COMP rw/C-SIZE owner key at handles)]
     (s! c rw/C-INPUTS inputs)
+    (s! c rw/C-FOLD cursor)
     (s! c rw/C-BODY body)
     (s! c rw/C-EPOCH 1)
     (s! c rw/C-PENDING 0)
@@ -5069,9 +5070,30 @@
   []
   (when (g (processing-world*) rw/W-RELEASED) (throw (released-ex))))
 
-(defn ^:no-doc create-comp!
+(defn ^:no-doc fold-key
+  "Identity for T3 readoption without retaining a position or its suffix."
+  [^Handle p]
+  (let [^objects cell (.-cell p)]
+    (lt/locked #(or (:fold-key (aget cell 2))
+                    (let [key (object-array 0)]
+                      (aset cell 2 (assoc (aget cell 2) :fold-key key))
+                      key)))))
+
+(defn ^:no-doc fold-state []
+  (g (rv (processing-world*) (g (valid-run) rw/R-OF)) rw/C-FOLD))
+
+(defn ^:no-doc advance-fold!
+  "Only immutable link reads and pure steps precede this checkpoint.
+   A cancelled run can restart here. Never advance a replacement's cursor."
+  [state]
+  (let [r (valid-run)
+        c (rv (processing-world*) (g r rw/R-OF))]
+    (when (current? c r) (s! c rw/C-FOLD state)))
+  state)
+
+(defn ^:no-doc create-comp-with-state!
   "T3. `site` is a macro-time int, `inputs` the captured values."
-  [site inputs body]
+  [site inputs body cursor]
   (require-body!)
   (if-let [r (processing-run*)]
     (when (valid-run)
@@ -5084,7 +5106,7 @@
         (if-not (comp? c)
           ;; Created by a task run: owned by the run scope, retained by demand.
           (let [at (next-at! r)
-                child (set-origin! (new-comp! w (run-scope! w r) 0 at inputs body 0)
+                child (set-origin! (new-comp! w (run-scope! w r) 0 at inputs body 0 cursor)
                                    (conj (frame-of c) key) r)]
             (aadd! (g w rw/W-RQ) child)
             (let [h (handle! w child)]
@@ -5101,6 +5123,7 @@
                 (when-not same?
                   ;; W#5: like a write to the rerun source; §8.2 P4 a new path
                   (s! child rw/C-INPUTS inputs)
+                  (s! child rw/C-FOLD cursor)
                   (s! child rw/C-PATH (g r rw/R-PATH))
                   (s! child rw/C-BODY body)
                   (if (g child rw/C-IDLE)
@@ -5118,7 +5141,7 @@
                 (handle! w child))
               ;; A body creation gets the body's weak handle (Z#13): +1 in handle!
               ;; The creator's identity is model data, not a retention edge.
-              (let [child (set-origin! (new-comp! w (g c rw/ID) key at inputs body 0) (conj (frame-of c) key) r)]
+              (let [child (set-origin! (new-comp! w (g c rw/ID) key at inputs body 0 cursor) (conj (frame-of c) key) r)]
                 (aadd! (gm c rw/C-BASIS) child)
                 (ref-inc! child)
                 (set-creator! child c)
@@ -5136,12 +5159,15 @@
                          (if (host-released? w)
                            (do (top-refused! w h)
                                (refuse! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) 0 [:identity-seq inputs] [:opaque body]]))
-                           (let [c (new-comp! w (rv w (g w rw/W-ROOT)) 0 0 inputs body 1)]
+                           (let [c (new-comp! w (rv w (g w rw/W-ROOT)) 0 0 inputs body 1 cursor)]
                              (s! c rw/C-BIND fr)
                              (bind-handle! h c)
                              (aadd! (g w rw/W-RQ) c)   ; outside live: Rule R makes it idle (§3.4)
                              (commit! w [:create-comp-top (g (rv w (g w rw/W-ROOT)) rw/ID) (g c rw/ID) [:identity-seq inputs] [:opaque body]])))))
       h)))
+
+(defn ^:no-doc create-comp! [site inputs body]
+  (create-comp-with-state! site inputs body nil))
 
 (defn- new-task! [w owner key at inputs body handles]
   (let [k (debtor-row w (alloc-ids! w 3) rw/T-TASK rw/K-SIZE owner key at handles)]
@@ -13036,6 +13062,12 @@
        [& body]
        (let [frees (vec (sort-by str (filter symbol? (ms/free-variables-or-all &env (cons 'do body)))))]
          `(create-comp! ~(site-of &form) ~(inputs-form frees) ~(body-fn &env body))))
+     (defmacro ^:no-doc fold-spin
+       "A spin whose initial source can be released as the fold progresses."
+       [[source inputs state] & body]
+       `(create-comp-with-state! ~(site-of &form)
+                                 ~(inputs-form (cons `(fold-key ~source) inputs))
+                                 ~(body-fn &env body) ~state))
      (defmacro ^:no-doc with-scope
        "An explicit scope (T16): tasks spawned inside are owned by it and are
         cancelled when it closes, at normal exit, on error or on cancel."

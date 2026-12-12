@@ -347,7 +347,8 @@
 (def ^:no-doc ^:const C-DOOMED 40)   ; demoted by Rule R with nothing to keep: removed (when REFS reaches 0)
 (def ^:no-doc ^:const C-OWNED 41)    ; weak refs to rows it still owns after they left its lists (a persistent vector): detached when it is removed (§3.3 step 2)
 (def ^:no-doc ^:const C-OWNED-PRUNE 42) ; prune threshold for C-OWNED (as S-PRUNE)
-(def ^:no-doc ^:const C-SIZE 43)
+(def ^:no-doc ^:const C-FOLD 43) ; immutable continuation state of a terminal sequence fold
+(def ^:no-doc ^:const C-SIZE 44)
 
 ;; Task
 (def ^:no-doc ^:const K-BODY 12)

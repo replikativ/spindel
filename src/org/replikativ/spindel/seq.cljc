@@ -32,10 +32,10 @@
   (:refer-clojure :exclude [await map filter keep mapcat take drop take-while concat merge reduce into
                             dedupe partition-all reductions sequence transduce cat comp])
   (:require [clojure.core :as cc]
-            [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any spin]]
+            [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any fold-spin spin]]
             [is.simm.partial-cps.sequence :as pseq])
   ;; public keywords are spelled out (see impl.engine's ns form)
-  #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [aseq spin]])))
+  #?(:cljs (:require-macros [org.replikativ.spindel.impl.engine :refer [aseq fold-spin spin]])))
 
 ;; markers no element can equal
 (def ^:private end #?(:clj (Object.) :cljs #js {}))
@@ -483,24 +483,25 @@
                       [(ring-vec ring) nx]))
                   [(ring-vec ring) nx])))))))
 
+(defn- reduce-source [f init src]
+  (fold-spin [src [f init] [init src]]
+    (loop [[acc p] (engine/fold-state)]
+      (if p
+        (if-let [[v nx] (await p)]
+          (let [first? (identical? acc none)
+                a (if first? v (f acc v))]
+            (recur (engine/advance-fold!
+                    (if (and (not first?) (reduced? a)) [@a nil] [a nx]))))
+          (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
+        acc))))
+
 (defn ^:no-doc reduce
-  "A computation of reducing the elements of `src` with `f`, as Clojure's
-   `reduce`: from `init`, or from the first element (`(f)` when there is
-   none); a `reduced` accumulator ends it, unwrapped."
-  ([f src]
-   (let [src (user-source :reduce src)]
-     (spin (if-let [[v nx] (await src)]
-             (loop [acc v p nx]
-               (if-let [[v nx] (await p)]
-                 (let [acc (f acc v)] (if (reduced? acc) @acc (recur acc nx)))
-                 acc))
-             (f)))))
-  ([f init src]
-   (let [src (user-source :reduce src)]
-     (spin (loop [acc init p src]
-             (if-let [[v nx] (await p)]
-               (let [acc (f acc v)] (if (reduced? acc) @acc (recur acc nx)))
-               acc))))))
+  "A lazy, memoized computation reducing an immutable sequence. A pure
+   reducer starts from init or the first element (calling (f) for an empty
+   source without init). A reduced accumulator ends the fold, unwrapped.
+   A rerun reuses completed steps and resumes at the next unread position."
+  ([f src] (reduce-source f none (user-source :reduce src)))
+  ([f init src] (reduce-source f init (user-source :reduce src))))
 
 ;; ---------------------------------------------------------------------------
 ;; The staged driver: `sequence`, `transduce`, `into` with a Stage.
@@ -596,14 +597,17 @@
   [xf f seed? init src]
   (let [ops (stage-ops xf)
         p0 (user-source :transduce src)]
-    (spin (loop [st (staged ops p0 (if seed? init (f)))]
-            (let [r (drive ops f st)]
-              (case (nth r 0)
-                :end (f (:acc (nth r 1)))
-                :need (let [st (nth r 1)]
-                        (if-let [[v nx] (await (:src st))]
-                          (recur (fed st v nx))
-                          (recur (source-ended st))))))))))
+    (fold-spin [p0 [xf f seed? init] {:start p0}]
+      (let [saved (engine/fold-state)]
+        (loop [st (if-let [p (:start saved)] (staged ops p (if seed? init (f))) saved)]
+          (if (contains? st :result)
+            (:result st)
+            (let [[tag next-st] (drive ops f st)]
+              (case tag
+                :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
+                :need (if-let [[v nx] (await (:src next-st))]
+                        (recur (engine/advance-fold! (fed next-st v nx)))
+                        (recur (engine/advance-fold! (source-ended next-st))))))))))))
 
 (defn ^:no-doc transduce
   "A computation of reducing `src` through the Stage `xf` with `f`, as
@@ -616,9 +620,5 @@
   "A computation of `to` with every element of `src` added (`conj`), or
    every element transformed by the Stage `xf`."
   ([to src]
-   (let [src (user-source :into src)]
-     (spin (loop [acc to p src]          ; persistent: a re-entered run resumes with it
-             (if-let [[v nx] (await p)]
-               (recur (conj acc v) nx)
-               acc)))))
+   (reduce-source conj to (user-source :into src)))
   ([to xf src] (fold xf conj true to src)))
