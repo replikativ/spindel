@@ -1,8 +1,8 @@
 # Backpressure
 
 A producer can outrun its consumers. Where should it wait? For a queue of
-jobs, count messages waiting for a worker. For a shared stream, count the
-elements beyond the furthest reader. For a limit that includes jobs already
+jobs, count messages waiting for a worker. For a shared stream, count elements beyond
+the furthest reader by default or the [slowest subscriber](#let-the-slowest-subscriber-set-the-pace) by request. For a limit that includes jobs already
 running, use a [worker](effects.md#bound-work-at-ingress).
 
 | | Mailbox | Push stream |
@@ -10,7 +10,7 @@ running, use a [worker](effects.md#bound-work-at-ingress).
 | Who sees a value? | One receiver | Anyone holding the position |
 | Write from a task | `(sp/put! m v)` | `(sp/append! s v)` |
 | Read in a task | `(sp/take! m)` | `(sp/await p)` |
-| What makes room? | Taking a buffered message | Reading beyond the previous furthest read |
+| What makes room? | Taking a buffered message | Advancing the read prefix for the selected policy |
 | `:capacity` | Nonnegative integer, default 0 (rendezvous) | Positive integer, default 32 |
 
 A plain `(sp/mailbox)` needs a matching receiver. A plain `(sp/stream)`
@@ -117,7 +117,7 @@ sequenceDiagram
     Note over S,L: B and C still count
 ```
 
-The **backlog** is the number of appended elements minus the length of
+By default, the **backlog** is the number of appended elements minus the length of
 the prefix reached by the furthest successful read in this world.
 
 | After | Read prefix length | Unread suffix | Producer |
@@ -141,6 +141,43 @@ example while filtering out elements.
 A task's `append!` returns `true` on acceptance or `false` if the stream
 closes first. Closing preserves the readable prefix. At its end readers
 get `nil` for a normal close or the supplied error for an error close.
+
+### Let the slowest subscriber set the pace
+
+Use `:backpressure :subscribers` when several independent consumers must
+keep up. Choose how each reader joins at the current tail.
+
+| Start with | Effect on the producer |
+|---|---|
+| `(sp/position s)` | A passive reader can fall behind or catch up without changing the pace set by active subscribers. |
+| `(sp/subscribe s)` | This reader counts toward the limit until it leaves. Its successor positions share the same subscription. |
+
+```clojure
+(let [s (sp/stream {:capacity 1 :backpressure :subscribers})
+      preview (sp/position s)
+      alice (sp/subscribe s)
+      bob (sp/subscribe s)
+      first-write (sp/task (sp/append! s :a))
+      _ @first-write
+      second-write (sp/task (sp/append! s :b))]
+  (first @alice)                ; :a, still waiting for Bob
+  (sp/unsubscribe! bob)         ; frees the slot
+  [@second-write (first @preview) (first @bob)])
+;; => [true :a :a]
+```
+
+A subscription starts at the tail, skipping any earlier backlog. With no
+subscribers the default `:any` rule applies. Joining a full stream can
+therefore unblock a writer. Create each subscription before starting the
+producer if everyone needs the first element. Sharing one subscription
+between tasks counts them as one reader.
+
+A task's enclosing scope retires its subscriptions automatically. From the
+host, call `unsubscribe!` on any position in the subscription when finished.
+It returns `true` on the first removal and `false` thereafter. Already
+published values remain readable up to the point of departure. Closing
+the stream ends all subscriptions. Forks inherit membership and progress,
+then update each independently.
 
 ## Writing from outside a task
 

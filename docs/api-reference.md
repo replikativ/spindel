@@ -75,10 +75,13 @@ See [Effects](effects.md), [Custom effects](custom-effects.md) for `defeffect` a
 
 ## Sequences
 
-A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start). `(stream {:capacity n})` bounds the unread suffix beyond the furthest reader, with positive `n`. Streams default to 32. Use `{:capacity :unbounded}` on either constructor for unlimited buffering.
+A position is a value: `(await p)` in a body returns `[v next-position]`, or nil at the end, and every reader of a position sees the same elements. `aseq` makes a pull sequence realized on demand, `stream` one driven by `append!` (`position` gives a reader its start). `(stream {:capacity n})` by default bounds the unread suffix beyond the furthest reader, with positive `n`. Streams default to 32. Use `{:capacity :unbounded}` on either constructor for unlimited buffering.
 
 | API in `sp` | Use |
 |---|---|
+| `position` | Get the current tail without registering a subscriber. |
+| `subscribe` | Join a bounded stream with `:backpressure :subscribers` at the tail. The slowest subscriber limits writes. With no subscribers, the default `:any` rule applies. |
+| `unsubscribe!` | Retire a subscription via any of its positions in this world. Task scope exit does this automatically. See [subscriber lifetimes](backpressure.md#let-the-slowest-subscriber-set-the-pace). |
 | `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all`, `dedupe` | Transform a sequence, as in Clojure. A multi-source `map` (and `mapcat`) reads its sources in lockstep, in argument order: the first end or error in that order ends or fails the result. |
 | `concat`, `merge`, `reductions` | Read sources in turn, interleave them by readiness, or emit the intermediate values of a reduction (`init` first, as in Clojure). |
 | `latest`, `take-latest` | Read the newest realized element, or a sliding window of them. |
