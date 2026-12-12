@@ -807,6 +807,10 @@
           (#{:finalizer-enter :await-finalization :cleanup-complete :finalizer-exit} tag)) {:lexical tag}
       (= tag :owned-done) {:owned-done (vec args)}
       (= tag :normalize) {:normalize true}
+      ;; Application state is opaque. Check the full engine projection at
+      ;; each write against the unchanged model world, without re-syncing.
+      (and (= fmt :table) (= tag :world-state) (= 3 (count args)) (:post ctx))
+      {:marker :world-state}
       ;; §4.4: a command refused for a handle-local reason (released handle, unbound, lineage) is a projected
       ;; diagnostic: no model item, no re-sync; `check-handle-evidence` checks its stamped evidence
       (= tag :refused-local) {:diagnostic tag}
@@ -1571,7 +1575,9 @@
                 ;; committing concurrently). Only the recorded relatives' ids are skipped (`skip-relatives`); `align`
                 ;; is the same before the item.
                 n1 (:next-id w1)
-                w1 (if (and family? main (nil? allocator-before) proj) (skip-relatives w1 (:next-id proj) ev) w1)
+                w1 (if (and family? (or main (= :world-state (:marker a))) (nil? allocator-before) proj)
+                     (skip-relatives w1 (:next-id proj) ev)
+                     w1)
                 m-acc (if main (:accepted s1) true)
                 issues (refusal-state-issues w0 refusal-state? entry)
                 acc (cond-> acc (seq issues) (assoc-in [:refusal-state-issues i] issues))

@@ -198,7 +198,10 @@
   Return nil to publish or a decision with an optional updated `:state`.
   An inline decision is recorded in the current slice and waives the anchor
   for that occurrence. The callback must be synchronous and free of effects.
-  Use ordinary publication when the effect depends on after-gate ordering.
+  A queued host command or pending close can cause refusal even after the
+  callback returns. Only the committed decision changes the trace. No
+  savepoint is armed on acceptance, so a callback waiting for gate release
+  may run after the suffix. Effects requiring that handoff must publish.
   A replay with `:until` always publishes.
   Returns a CPS operation resolving the new trace."
   ([trace address policy] (replay trace address policy nil))

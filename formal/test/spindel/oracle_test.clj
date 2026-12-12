@@ -60,6 +60,13 @@
 (defn- cells [d] (set (map (juxt :table :id :field) (:diffs-all d))))
 (defn- by-commit [res] (into (sorted-map) (map (juxt :commit cells)) (:divergences res)))
 
+(deftest application-state-writes-preserve-the-scheduler-projection
+  (let [entry {:item [:world-state nil [:opaque 1] [:opaque 2]]
+               :accepted true :proj (o/world->proj s/empty-world)}
+        replay #(o/replay [%] :format :table :strict? true :logged-only? true)]
+    (is (= [1 0 0 {}] ((juxt :markers :resyncs :n-divergences :skipped) (replay entry))))
+    (is (= 1 (:n-divergences (replay (assoc-in entry [:proj :released] true)))))))
+
 (deftest projection-roundtrip
   (testing "adapter self-check: every projection survives proj->world -> world->proj"
     (doseq [n [1 2 3 4 5 6 7 8 9 10 11]] (is (= [] (o/roundtrip (log n))) (str "sample " n))))
@@ -1153,7 +1160,7 @@
 ;; whose initializer throws leaves only its child id unused (an allocator gap) and logs nothing; the ordinary
 ;; allocation and the fork after it align with the family allocator across the gap; `:held` is a host fork of the root from inside a host item of the
 ;; root (H1), committed in that item after the item's spawn. The initial world state is outside the model (the
-;; oracle skips `[:world-state]`), so the successful `[:fork-host c]` trace is unchanged.
+;; oracle checks `[:world-state]` as a projection marker), so the successful `[:fork-host c]` trace is unchanged.
 (deftest fork-init-sample
   (let [r (log "66-root")
         [i j] (keep-indexed (fn [i c] (when (= :fork-host (first (:item c))) i)) r)

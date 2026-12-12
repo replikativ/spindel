@@ -5,6 +5,7 @@
    clojure -M:oracle '{:pool :cycle :count 32}'
    clojure -M:oracle '{:await-allocator? true}'
    clojure -M:oracle '{:fork-write? true}'
+   clojure -M:oracle '{:inline-replay? true}'
    `:pool` picks the program generator's fragment pool: :default
    (`program/fragments`), :cycle (`program/cycle-fragments`) or :savepoint
    (`program/savepoint-fragments`, also in the default pool), :router
@@ -494,6 +495,9 @@
         summary (cond
                   (:fork-write? options)
                   ((requiring-resolve 'spindel.oracle.fork-write/check))
+
+                  (:inline-replay? options)
+                  ((requiring-resolve 'spindel.oracle.inline-replay/check))
 
                   (:journals options)
                   (let [runs (edn/read-string (slurp (:journals options)))

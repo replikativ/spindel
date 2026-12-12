@@ -245,6 +245,7 @@ jobs:
           command: >-
             cd formal && timeout 50m clojure -M:oracle
             '{:fork-write? true}'
+            '{:inline-replay? true}'
             '{:count 32 :seconds 300}'
             '{:determinism? true :count 32 :seconds 300}'
             '{:pool :cycle :count 16 :seconds 300}'
