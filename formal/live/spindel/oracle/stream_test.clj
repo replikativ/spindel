@@ -4,16 +4,21 @@
             [org.replikativ.spindel.testing.verify :as verify]
             [spindel.oracle :as oracle]))
 
+(defn- offer! [w s v]
+  ;; Test capacity at the commit point. Outside a world turn, even GC
+  ;; ingress can make an offer return :busy without attempting the write.
+  (sp/host-call! w #(sp/offer! s v)))
+
 (defn- history []
   (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})]
     (try
       (sp/with-world w
         (let [s (sp/stream {:capacity 2})
               head (sp/position s)]
-          (is (= :accepted (sp/offer! s nil)))
+          (is (= :accepted (offer! w s nil)))
           (let [second-pos (sp/position s)]
-            (is (= :accepted (sp/offer! s :second)))
-            (is (= :full (sp/offer! s :full)))
+            (is (= :accepted (offer! w s :second)))
+            (is (= :full (offer! w s :full)))
             (let [a (sp/task (sp/append! s :third))
                   b (sp/task (sp/append! s :fourth))
                   c (sp/task (sp/append! s :closed))]
@@ -21,7 +26,7 @@
               (is (= :second (first (sp/value second-pos 5000 ::timeout))))
               (is (true? (sp/value a 5000 ::timeout)))
               (is (true? (sp/value b 5000 ::timeout)))
-              (is (true? (sp/close! s)))
+              (is (true? (sp/host-call! w #(sp/close! s))))
               (is (false? (sp/value c 5000 ::timeout)))
               (is (= [nil :second :third :fourth]
                      (sp/value (sp/task (loop [p head acc []]
@@ -66,19 +71,19 @@
     (try
       (sp/with-world w
         (let [s (sp/stream {:capacity 10})
-              _ (dotimes [i 9] (is (= :accepted (sp/offer! s i))))
+              _ (dotimes [i 9] (is (= :accepted (offer! w s i))))
               last-pos (sp/position s)
-              _ (is (= :accepted (sp/offer! s 9)))
+              _ (is (= :accepted (offer! w s 9)))
               writers (mapv (fn [i] (sp/task (sp/append! s i))) (range 11))
               fork (vreset! child (sp/fork! w))]
           (sp/with-world fork
             (sp/cancel-task! (sp/in-world fork (first writers)))
             (is (= 9 (first (sp/value (sp/in-world fork last-pos) 5000 ::timeout))))
             (is (true? (sp/value (sp/in-world fork (last writers)) 5000 ::timeout))))
-          (is (= :full (sp/offer! s :still-full)))
+          (is (= :full (offer! w s :still-full)))
           (is (= 9 (first (sp/value last-pos 5000 ::timeout))))
           (is (true? (sp/value (first writers) 5000 ::timeout)))
-          (sp/close! s)
+          (sp/host-call! w #(sp/close! s))
           (is (false? (sp/value (last writers) 5000 ::timeout)))))
       (finally
         (doseq [world [@child w] :when world]
@@ -104,15 +109,16 @@
               b (sp/stream {:capacity 1})
               p (sp/position a)
               q (sp/position b)]
-          (sp/offer! a :a)
-          (sp/offer! b :b)
-          (is (= :a (first (sp/value (sp/task (sp/await-any [p q])) 5000 ::timeout))))
-          (is (= :full (sp/offer! b :loser)))
+          (is (= :accepted (offer! w a :a)))
+          (is (= :accepted (offer! w b :b)))
           (let [tail (sp/position a)
-                both (sp/task (sp/await-all [q tail]))]
-            (is (= :accepted (sp/offer! b :next)))
-            (is (= :accepted (sp/offer! a :a2)))
-            (is (= [:b :a2] (mapv first (sp/value both 5000 ::timeout)))))))
+                b-tail (sp/position b)]
+            (is (= [:a tail] (sp/value (sp/task (sp/await-any [p q])) 5000 ::timeout)))
+            (is (= :full (offer! w b :loser)))
+            (let [both (sp/task (sp/await-all [q tail]))]
+              (is (= :accepted (offer! w b :next)))
+              (is (= :accepted (offer! w a :a2)))
+              (is (= [[:b b-tail] [:a2 (sp/position a)]] (sp/value both 5000 ::timeout)))))))
       (finally
         (sp/release-world! w)
         (is (true? (sp/await-complete w 5000 ::timeout)))))
@@ -133,12 +139,12 @@
       (sp/with-world w
         (let [s (sp/stream)
               head (sp/position s)]
-          (dotimes [i 32] (is (= :accepted (sp/offer! s i))))
-          (is (= :full (sp/offer! s :overflow)))
+          (dotimes [i 32] (is (= :accepted (offer! w s i))))
+          (is (= :full (offer! w s :overflow)))
           (let [writer (sp/task (sp/append! s 32))]
             (is (= 0 (first (sp/value head 5000 ::timeout))))
             (is (true? (sp/value writer 5000 ::timeout)))
-            (is (= :full (sp/offer! s :still-full))))))
+            (is (= :full (offer! w s :still-full))))))
       (finally
         (sp/release-world! w)
         (is (true? (sp/await-complete w 5000 ::timeout)))))
