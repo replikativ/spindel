@@ -1629,7 +1629,7 @@
     (case [false] (simp only [t1-create-nonstream ht ho hg refuse]) (exact h))
     (case [true] (simp only [t1-create-nonstream ht ho hg accept]) (exact (well-formed-create-source-in-run w r kind v h))))
   (case [some x]
-    (cases hk (Nat.beq (:kind x) kind))
+    (cases hk (source-compatible x kind v))
     (case [false] (simp only [t1-create-nonstream ht ho hk refuse]) (exact h))
     (case [true]
       (simp only [t1-create-nonstream ht ho hk accept respawn-raw])
@@ -1647,7 +1647,7 @@
     (case [false] (simp only [t1-create-nonstream ht ho hg refuse]))
     (case [true] (simp [t1-create-nonstream ht ho hg accept] at ha)))
   (case [some x]
-    (cases hk (Nat.beq (:kind x) kind))
+    (cases hk (source-compatible x kind v))
     (case [false] (simp only [t1-create-nonstream ht ho hk refuse]))
     (case [true] (simp [t1-create-nonstream ht ho hk accept] at ha))))
 
