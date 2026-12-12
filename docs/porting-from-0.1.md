@@ -18,8 +18,7 @@ runs on 0.2; evaluate the blocks in order.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! with-world
-                     signal spin task track await value release!]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     signal spin task track await release!]]))
 ```
 
 ## The context becomes a world
@@ -42,8 +41,8 @@ nothing needs a binding:
 (set-default-world! w)
 
 (def counter (signal 3))
-(def doubled (spin (* 2 (iv/get-new (track counter)))))
-(value doubled)
+(def doubled (spin (* 2 (:new (track counter)))))
+@doubled
 ;; => 6
 ```
 
@@ -65,17 +64,17 @@ so the background drain had caught up:
 (deref doubled 5000 ::timeout)
 ```
 
-In 0.2 `value` demands the result and waits for it. There is no background
+In 0.2 `@doubled` demands the result and waits for it. There is no background
 drain to wait for: a read after a write sees the write.
 
 ```clojure
 (reset! counter 5)
-(value doubled)
+@doubled
 ;; => 10
 ```
 
-`value` takes the same timeout and default as `deref`:
-`(value h 5000 ::timeout)`. On the JVM `@h` still works outside bodies; on
+`sp/value` takes the same timeout and default as `deref`:
+`(sp/value h 5000 ::timeout)`. On the JVM `@h` still works outside bodies; on
 ClojureScript use `sp/value-async` or `sp/observe!`. Inside a body, read with
 `await` (a spin or task) or `track` (a signal), as in 0.1.
 
@@ -92,7 +91,7 @@ another task belongs to that task and is cancelled with it.
 
 ```clojure
 (def report (task (str "report for " (await doubled))))
-(value report)
+@report
 ;; => "report for 10"
 ```
 
@@ -109,14 +108,14 @@ every handle to it lets the engine reclaim it (see
 [Guarantees](guarantees.md)).
 
 ```clojure
-(def tripled (spin (* 3 (iv/get-new (track counter)))))
-(value tripled)
+(def tripled (spin (* 3 (:new (track counter)))))
+@tripled
 ;; => 15
 ```
 
 ```clojure
 (release! tripled)
-(try (value tripled) (catch Exception e (:type (ex-data e))))
+(try @tripled (catch Exception e (:type (ex-data e))))
 ;; => :org.replikativ.spindel.core/released
 ```
 
@@ -140,7 +139,7 @@ handles in your own map, keyed by whatever name you used as the id:
 
 (set-cell! "A1" 1)
 (set-cell! "A1" 2)
-(value (spin (iv/get-new (track (get @cells "A1")))))
+@(spin (:new (track (get @cells "A1"))))
 ;; => 2
 ```
 
@@ -161,7 +160,7 @@ its parent's map.
 
 ```clojure
 (sp/assoc-in-world! w [:registry] (atom {:x 41}))
-(value (spin (inc (:x @(sp/get-in-world w [:registry])))))
+@(spin (inc (:x @(sp/get-in-world w [:registry]))))
 ;; => 42
 ```
 
@@ -175,7 +174,7 @@ worked around it with a fresh constant spin for the second read. 0.2 needs no
 workaround:
 
 ```clojure
-(value (spin (+ (await doubled) (await doubled))))
+@(spin (+ (await doubled) (await doubled)))
 ;; => 20
 ```
 
@@ -193,7 +192,7 @@ handle's copy in it with `in-world`, and release the fork when you are done.
 ```clojure
 (def child (sp/fork! w))
 (reset! (sp/in-world child counter) 7)
-[(value doubled) (value (sp/in-world child doubled))]
+[@doubled @(sp/in-world child doubled)]
 ;; => [10 14]
 ```
 
@@ -217,7 +216,7 @@ at the end. The body may await.
 ```
 
 ```clojure
-(value (sp/into [] (sp/aseq [i 0] (when (< i 3) [i (inc i)]))))
+@(sp/into [] (sp/aseq [i 0] (when (< i 3) [i (inc i)])))
 ;; => [0 1 2]
 ```
 

@@ -50,14 +50,14 @@
       world-state swap-world! reset-world! get-in-world assoc-in-world! update-in-world!
       ;; sources and handles
       signal write! rerun! swap-deltas! swap-changed! mailbox post! semaphore
-      release-permit! permits deferred deliver! atom stream append! close! position
+      release-permit! permits deferred deliver! atom stream append! offer! submit! on-receipt close! position subscribe unsubscribe!
       ready? position-id handle? value value-async observe! pin! unpin!
       release! cancel-task! fork-local? owned-task? detach! on-joined await-joined
       ;; errors
       cancelled?
       ;; bodies, regions and effects
       spin task task-with aseq with-scope with-path with-key convey defeffect
-      await await-all await-any track take! acquire! sleep offload external
+      await await-all await-any track take! put! select! acquire! sleep offload external
       await-op await-finalization fork savepoint on-cancel! can-register-cancel-hook?
       register-effect!
       ;; savepoint publications
@@ -94,7 +94,7 @@
 (def ^:private engine-breakpoints
   (into {} (map (fn [[effect handler]] [(engine effect) (engine handler)]))
         '{track bp-track await bp-await await-all bp-await-all await-any bp-await-any
-          take! bp-consume acquire! bp-consume offload bp-offload external bp-external
+          take! bp-consume put! bp-put select! bp-select acquire! bp-consume offload bp-offload external bp-external
           await-finalization bp-await-finalization finalizer-clause bp-finalizer
           await-op bp-await-op fork bp-fork savepoint bp-savepoint sleep bp-sleep}))
 
@@ -334,7 +334,7 @@
   "Expand in the caller's execution scope, then lower lexical try forms.
    Each nested spin/closure owns its body. An inline synchronous try inside
    cleanup has ordinary language semantics when it contains no engine call."
-  [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic]}]
+  [env form {:keys [opaque? resolve-head expand region-call? binding-form check-domain guard catch-type enter intrinsic rewrite-head]}]
   (letfn [(walk-body [env forms obligations]
             (mapv #(walk env % obligations) forms))
           (walk [env x obligations]
@@ -412,7 +412,9 @@
                     :else
                     (if-let [[expanded] (expand env x)]
                       (rf expanded)
-                      (with-meta (apply list (map rf x)) (meta x)))))
+                      (if-let [rewritten (when (and rewrite-head (nil? obligations)) (rewrite-head resolved))]
+                        (with-meta (cons rewritten (mapv rf args)) (meta x))
+                        (with-meta (apply list (map rf x)) (meta x))))))
                 (record? x) x
                 (vector? x) (with-meta (mapv rf x) (meta x))
                 (map? x) (with-meta (into (empty x) (map (fn [[k v]] [(rf k) (rf v)]) x)) (meta x))

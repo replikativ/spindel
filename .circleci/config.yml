@@ -244,6 +244,8 @@ jobs:
           name: Fork/write schedules and generated engine oracle smokes (default and retention-cycle pools, two families, with determinism)
           command: >-
             cd formal && timeout 50m clojure -M:oracle
+            '{:mailbox? true}'
+            '{:stream-credit? true}'
             '{:fork-write? true}'
             '{:inline-replay? true}'
             '{:count 32 :seconds 300}'

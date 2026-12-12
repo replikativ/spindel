@@ -13,7 +13,7 @@ A computation can then update its own result from those edits.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world!
-                     signal spin track value]]
+                     signal spin track]]
             [org.replikativ.spindel.incremental :as i]
             [org.replikativ.spindel.incremental.interval :as iv]))
 
@@ -28,12 +28,12 @@ between them.
 
 ```clojure
 (let [items (signal [1 2])
-      seen  (spin (let [v (track items)]
-                    [(iv/baseline? v) (iv/get-new v) (iv/get-deltas v)]))
+      seen  (spin (let [{:keys [new deltas] :as v} (track items)]
+                    [(iv/baseline? v) new deltas]))
       stop  (sp/observe! seen (fn [_value _error?]))
-      first-read (value seen)]
+      first-read @seen]
   (i/swap-recording-deltas! items conj 3)
-  (let [second-read (value seen)]
+  (let [second-read @seen]
     (stop)
     [first-read second-read]))
 ;; => [[false [1 2] nil] [true [1 2 3] [{:delta :add, :path [2], :value 3}]]]
@@ -65,9 +65,9 @@ A consumer applying deltas against cached state needs a matching old endpoint, m
 ```clojure
 (let [items   (signal [1 2])
       doubled (spin (i/imap #(* 2 %) (track items)))
-      before  (iv/get-new (value doubled))]
+      before  (:new @doubled)]
   (i/swap-recording-deltas! items conj 3)
-  [before (iv/get-new (value doubled))])
+  [before (:new @doubled)])
 ;; => [[2 4] [2 4 6]]
 ```
 
@@ -119,9 +119,9 @@ Use `for-keyed` inside a computation to run one child computation per item. The 
 (let [items (signal [{:id :a :n 2} {:id :b :n 3}])
       sums  (spin (i/for-keyed [item (track items) :key :id]
                     (* 10 (:n item))))
-      before (value sums)]
+      before @sums]
   (reset! items [{:id :b :n 3} {:id :a :n 4}])
-  [before (value sums)])
+  [before @sums])
 ;; => [[20 30] [30 40]]
 ```
 

@@ -13,7 +13,7 @@ owner unless you hand it to a longer-lived scope (`sp/detach!`).
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork!
-                     task sleep value with-scope
+                     task sleep with-scope
                      assoc-in-world! update-in-world! get-in-world]]))
 
 (def root (world))
@@ -32,8 +32,8 @@ cancelled, cancels every task it still owns:
       outer   (task (with-scope
                       (deliver started (task (sleep 10000) :late))
                       :done))]
-  [(value outer)
-   (try (value @started)
+  [@outer
+   (try (deref @started)
         (catch Exception e (:type (ex-data e))))])
 ;; => [:done :org.replikativ.spindel.core/cancelled]
 ```

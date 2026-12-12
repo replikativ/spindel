@@ -31,7 +31,7 @@
   (checked
    (let [w (vworld)]
      (core/with-world w
-       (let [mb (core/mailbox)
+       (let [mb (core/mailbox {:capacity 1})
              got (atom [])
              a (task (swap! got conj [:a (take! mb)]))
              b (task (swap! got conj [:b (take! mb)]))]
@@ -257,7 +257,7 @@
    (let [w (vworld)]
      (core/with-world w
        (let [src (promise) gk (core/deferred)
-             k (task (let [m (core/mailbox) s (core/semaphore 1)]
+             k (task (let [m (core/mailbox {:capacity 1}) s (core/semaphore 1)]
                        (core/post! m :left)
                        (deliver src [m s])
                        (await gk)))

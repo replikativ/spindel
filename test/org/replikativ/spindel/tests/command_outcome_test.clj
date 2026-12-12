@@ -53,7 +53,7 @@
 (deftest commands-return-what-the-call-observed
   (let [w (vworld)]
     (core/with-world w
-      (let [s (core/signal 0) d (core/deferred) mb (core/mailbox) st (core/stream)
+      (let [s (core/signal 0) d (core/deferred) mb (core/mailbox {:capacity 1}) st (core/stream)
             sem (core/semaphore 1) c (spin 1) t (task (await (core/deferred)))]
         (is (true? (core/write! s 1)))
         (is (true? (core/post! mb :m)))

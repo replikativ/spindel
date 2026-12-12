@@ -35,6 +35,50 @@
        (is (nil? (ev w ctx (str "(resolve '" `unexposed ")")))))
      (core/release-world! w))))
 
+(deftest rendezvous-put-from-sci
+  (checked
+   (let [w (s/vworld)
+         mb (core/mailbox w {:capacity 0})
+         ctx (s/interpreter {:bindings {'mb mb}})]
+     (try
+       (let [sender (ev w ctx "(require '[org.replikativ.spindel.core :refer [put!]])
+                               (task (put! mb :message))")]
+         (is (false? (core/post! mb :bypass)))
+         (is (= :message (v (core/with-world w (core/task (core/take! mb))))))
+         (is (= true (v sender))))
+       (finally (core/release-world! w))))))
+
+(deftest bounded-stream-append-from-sci
+  (checked
+   (let [w (s/vworld)
+         stream (core/stream w {:capacity 1})
+         head (core/position stream)
+         ctx (s/interpreter {:bindings {'stream stream}})]
+     (try
+       (is (= :accepted (core/offer! stream :first)))
+       (let [tail (core/position stream)
+             writer (ev w ctx "(require '[org.replikativ.spindel.core :refer [append!]])
+                               (task (append! stream :second))")]
+         (is (= :full (core/offer! stream :bypass)))
+         (is (= :first (first (v head))))
+         (is (true? (v writer)))
+         (is (= :second (first (v (core/with-world w (core/task (core/await tail))))))))
+       (finally (core/release-world! w))))))
+
+(deftest mailbox-select-from-sci
+  (checked
+   (let [w (s/vworld)
+         a (core/mailbox w {:capacity 0})
+         b (core/mailbox w {:capacity 0})
+         ctx (s/interpreter {:bindings {'a a 'b b}})]
+     (try
+       (let [choice (ev w ctx "(require '[org.replikativ.spindel.core :refer [select!]])
+                               (task (select! [[:take a] [:take b]]))")]
+         (is (true? (core/post! b :message)))
+         (is (= [1 :message] (v choice)))
+         (is (false? (core/post! a :loser))))
+       (finally (core/release-world! w))))))
+
 (deftest bodies-compiled-before-exposure-do-not-see-the-effect
   ;; R3: the breakpoint is fixed when the body is compiled
   (checked

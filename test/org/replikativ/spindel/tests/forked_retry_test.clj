@@ -107,6 +107,8 @@
          (is (= [:ok :value] (outcome reader)) "the parent is unaffected")
          (is (= 1 (get @starts (core/world-id w))))
          (is (= 1 (get @starts (core/world-id child))) "one retry")
+         (is (empty? (core/host-call! child #(:credit-positions (verify/projection child))))
+             "a pull retry marker is not a push stream origin")
          (let [l (link-id xs)]
            (is (= 1 (demands child l)) "one replacement link-demand in the child")
            (is (= 1 (count (realizations child l))))

@@ -98,7 +98,7 @@
 (deftest commands-return-nil-and-apply-in-fifo-order
   (checked
    (let [w (vworld)
-         [mb s d] (core/with-world w [(core/mailbox) (core/signal 0) (core/deferred)])
+         [mb s d] (core/with-world w [(core/mailbox {:capacity 50}) (core/signal 0) (core/deferred)])
          seen (atom [])]
      (core/with-world w
        (core/observe! s (fn [v _] (swap! seen conj v)))

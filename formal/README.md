@@ -5,6 +5,16 @@ that observation in a model, give rules for how the model takes a step, and
 ask whether the rules allow an outcome the specification forbids. A forked
 signal gives us a small example that reaches all the way to a runtime test.
 
+```mermaid
+flowchart TD
+    S["Specification"] --> M["Ansatz transition model"]
+    S --> R["Spindel runtime"]
+    M --> P["Kernel-checked proofs and certificates"]
+    R --> H["Recorded commits and observations"]
+    H --> V["Replay against the model"]
+    M --> V
+```
+
 ## From a forked signal to a proof
 
 Take the [signal initially holding 10](../docs/engine-spec.md#which-value-does-a-fork-inherit).
@@ -279,6 +289,26 @@ Fuel with no sufficiency theorem (fuel is a parameter, convergence a checked fla
 converges (`blocked-converged-all`, `progress.measures`); its completeness against `Derive`
 (`blocked-complete`, `engine`) still takes a closure premise (every non-leaf member debtor of a candidate
 is a candidate), which is not proved for reachable worlds and which no headline theorem uses.
+
+## Checking backpressure
+
+Take the [capacity-two example](../docs/backpressure.md#let-several-readers-share-a-stream).
+After A and B, a producer trying to append C waits. Reading A advances
+the prefix and admits C. Replaying A cannot admit another element.
+Checking only the final values would miss an implementation that released
+the producer too early.
+
+The [stream extension](src/spindel/stream.clj) models offers, waiting
+appenders and prefix advances with refills. The [mailbox extension](src/spindel/mailbox.clj)
+models offers, closure, takes, puts and choices. For a choice, the winning
+arm and withdrawal of the losing arms belong to the same transition.
+
+These extensions have their own item types, `StreamItem` and `MailItem`.
+Theorems quantified over the base `Item` do not automatically cover them.
+Kernel checking of concrete transitions and replay of recorded histories
+provide evidence for the cases exercised. See the runtime tests for
+[stream progress across forks and group waits](live/spindel/oracle/stream_test.clj)
+and [mailbox choices and closure](live/spindel/oracle/mailbox_test.clj).
 
 ## Trust boundary
 

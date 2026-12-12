@@ -163,6 +163,7 @@
 (defn ^:no-doc deque [] #?(:clj (java.util.ArrayDeque.) :cljs (array)))
 (defn ^:no-doc dq-push! [q x] #?(:clj (.addLast ^java.util.ArrayDeque q x) :cljs (.push q x)) nil)
 (defn ^:no-doc dq-poll! [q] #?(:clj (.pollFirst ^java.util.ArrayDeque q) :cljs (.shift q)))
+(defn ^:no-doc dq-count [q] #?(:clj (.size ^java.util.ArrayDeque q) :cljs (.-length q)))
 (defn ^:no-doc dq-empty? [q] #?(:clj (.isEmpty ^java.util.ArrayDeque q) :cljs (zero? (.-length q))))
 (defn ^:no-doc dq-remove-if!
   "Removes the elements `x` of deque `q` with `(pred x)`."

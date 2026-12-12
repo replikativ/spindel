@@ -11,7 +11,7 @@ calls it like a function, and the engine treats the call like `await`.
 (ns custom-effects
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
-             :refer [world set-default-world! release-world! task value defeffect]]))
+             :refer [world set-default-world! release-world! task defeffect]]))
 
 (def w (world))
 (set-default-world! w)
@@ -29,11 +29,11 @@ tells the engine how to continue:
     [:error (ex-info "Denominator cannot be zero" {:denominator denominator})]
     [:value (/ numerator denominator)]))
 
-(value (task [(checked-divide 12 3)
-              (try
-                (checked-divide 12 0)
-                (catch clojure.lang.ExceptionInfo e
-                  (:denominator (ex-data e))))]))
+@(task [(checked-divide 12 3)
+        (try
+          (checked-divide 12 0)
+          (catch clojure.lang.ExceptionInfo e
+            (:denominator (ex-data e))))])
 ;; => [4 0]
 ```
 
@@ -77,7 +77,7 @@ failure, and may return a function that cancels the work.
                (fetch-price! sku complete!)
                nil)])
 
-(value (task (+ (price-of :apple) (price-of :pear))))
+@(task (+ (price-of :apple) (price-of :pear)))
 ;; => 7
 ```
 

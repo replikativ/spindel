@@ -166,7 +166,7 @@
                    (comp 6 1 1 1 11 true [(s/->Valid 3 8 0 0 4)])]
            :runs [(s/->RunRow 7 4 7 2 2 s/act-parked s/mode-normal false 1 [] [])]
            :acts [(s/->ActRow 8 7 s/am-one [(s/->Member 9 0)] [none] 1 77 [])]
-           :edges [(s/->EdgeRow 9 s/ek-dep 4 10 77 0 s/ph-armed false false 0 false 0 0)])))
+           :edges [(s/->EdgeRow 9 s/ek-dep 4 10 77 0 s/ph-armed false false 0 false 0 0 0)])))
 
 (defn check-world [w]
   (is (true? (edits/well-formed w)))
