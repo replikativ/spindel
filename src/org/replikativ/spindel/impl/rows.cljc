@@ -371,7 +371,8 @@
 (def ^:no-doc ^:const X-VALUE 13)
 (def ^:no-doc ^:const X-OPEN 14)
 (def ^:no-doc ^:const X-WAITERS 15)   ; mailbox/semaphore: FIFO of waiting wait edges
-(def ^:no-doc ^:const X-MAX 16)       ; semaphore: its maximum permit count (Z#62)
+(def ^:no-doc ^:const X-MAX 16)       ; mailbox capacity (nil = unbounded) or semaphore maximum (Z#62)
+(def ^:no-doc ^:const X-PUTTERS 17)   ; mailbox: ordered map of pending puts by edge id
 (def ^:no-doc ^:const X-DLOG 17)      ; signal/cell: [from deltas] covering versions (from, version], or nil (§4.4)
 (def ^:no-doc ^:const X-REPLY 15)     ; deferred: true for a router's reply, read-only to callers (§4.2)
 (def ^:no-doc ^:const X-SIZE 18)
@@ -449,6 +450,7 @@
 (def ^:no-doc ^:const E-ARMED 8)
 (def ^:no-doc ^:const E-MARKED 9)
 (def ^:no-doc ^:const E-SEEN 10)      ; debtor version last consumed, or nil
+(def ^:no-doc ^:const E-PUT 11)      ; a mailbox put wait edge: [payload], including nil
 (def ^:no-doc ^:const E-BASE 11)      ; track baseline value
 (def ^:no-doc ^:const E-IDX 12)       ; position in the debtor's OUTS
 (def ^:no-doc ^:const E-ACT 13)       ; activation while an unfilled member

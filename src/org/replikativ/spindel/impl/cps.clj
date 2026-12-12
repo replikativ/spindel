@@ -57,7 +57,7 @@
       cancelled?
       ;; bodies, regions and effects
       spin task task-with aseq with-scope with-path with-key convey defeffect
-      await await-all await-any track take! acquire! sleep offload external
+      await await-all await-any track take! put! acquire! sleep offload external
       await-op await-finalization fork savepoint on-cancel! can-register-cancel-hook?
       register-effect!
       ;; savepoint publications
@@ -94,7 +94,7 @@
 (def ^:private engine-breakpoints
   (into {} (map (fn [[effect handler]] [(engine effect) (engine handler)]))
         '{track bp-track await bp-await await-all bp-await-all await-any bp-await-any
-          take! bp-consume acquire! bp-consume offload bp-offload external bp-external
+          take! bp-consume put! bp-put acquire! bp-consume offload bp-offload external bp-external
           await-finalization bp-await-finalization finalizer-clause bp-finalizer
           await-op bp-await-op fork bp-fork savepoint bp-savepoint sleep bp-sleep}))
 

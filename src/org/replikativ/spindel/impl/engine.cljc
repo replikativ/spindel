@@ -1394,6 +1394,7 @@
   [d]
   (and (source? d) (let [k (gl d rw/X-KIND)] (or (== k rw/SRC-DEFERRED) (== k rw/SRC-LINK)))))
 (defn- link? [d] (and (source? d) (== rw/SRC-LINK (gl d rw/X-KIND))))
+(defn- mailbox? [d] (and (source? d) (== rw/SRC-MAILBOX (gl d rw/X-KIND))))
 (defn- stream? [d] (and (source? d) (== rw/SRC-STREAM (gl d rw/X-KIND))))
 
 ;; A link's memoized error (C0 Q1): every reader of the position gets it.
@@ -1805,6 +1806,9 @@
        (aput! outs i last-e)
        (s! last-e rw/E-IDX i))
      (when (demands? w e) (hot-dec! w debtor))
+     (when (and (== rw/EK-WAIT (gl e rw/E-KIND)) (g e rw/E-PUT))
+       (s! debtor rw/X-PUTTERS (dissoc (g debtor rw/X-PUTTERS) (id-of e)))
+       (s! e rw/E-PUT nil))
      (s! e rw/E-ACT nil)
      (hs/mdel! (roots-map w) (id-of e))
      (some-> (g w rw/W-HOST-CBS) (hs/mdel! (id-of e)))
@@ -1933,7 +1937,9 @@
   "T9 on a wait edge: fills its activation's slot, or resolves the host
    promise; the edge is consumed (D2). `res`: the debtor's result unless
    given."
-  ([w e] (fire-wait! w e (debtor-result (rv w (g e rw/E-DEBTOR)))))
+  ([w e] (fire-wait! w e (if (g e rw/E-PUT)
+                           [false false]     ; the mailbox closed before this put committed
+                           (debtor-result (rv w (g e rw/E-DEBTOR))))))
   ([w e res]
    (let [cred (rv w (g e rw/E-CRED))
          cb (when (host-cred? cred) (host-cb w e))]
@@ -2372,7 +2378,13 @@
         (aset ms i nil)
         (if (== rw/EK-DEP (gl e rw/E-KIND))
           (s! e rw/E-ACT nil)
-          (when (linked? w e) (unlink! w e))))))
+          (when (linked? w e)
+            (when (and (== rw/EK-WAIT (gl e rw/E-KIND)) (nil? (g e rw/E-PUT)))
+              (let [d (rv w (g e rw/E-DEBTOR))]
+                (when (and (source? d) (<= rw/SRC-MAILBOX (gl d rw/X-KIND) rw/SRC-SEMAPHORE))
+                  (let [eid (id-of e)]
+                    (hs/dq-remove-if! (gm d rw/X-WAITERS) #(== eid (id-of %)))))))
+            (unlink! w e))))))
   (unregister! w a))
 
 (defn- drop-activation! [w r]
@@ -3171,12 +3183,13 @@
     (:cancel-task :fork-local? :join :detach) (task? x)
     :rerun (comp? x)
     :permits (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
-    (:position :append :close) (stream? x)
+    (:position :append :close-stream) (stream? x)
+    :close (or (stream? x) (mailbox? x))
     (:ready? :position-id) (link? x)
     (:write :swap :swap-deltas :swap-changed! :swap-await) (and (source? x) (<= (gl x rw/X-KIND) rw/SRC-CELL))
     ;; a router's reply is settled by its router only (§4.2)
     :deliver (and (source? x) (== rw/SRC-DEFERRED (gl x rw/X-KIND)) (not (g x rw/X-REPLY)))
-    :post (and (source? x) (== rw/SRC-MAILBOX (gl x rw/X-KIND)))
+    (:post :put) (mailbox? x)
     :release (and (source? x) (== rw/SRC-SEMAPHORE (gl x rw/X-KIND)))
     :take (and (source? x) (<= rw/SRC-MAILBOX (gl x rw/X-KIND) rw/SRC-SEMAPHORE))
     ;; tasks too (a pin keeps a task's row and result, e.g. tooling); the
@@ -6513,7 +6526,7 @@
    :deliver :deferred :post :mailbox :release :semaphore
    :take #{:mailbox :semaphore} :pin #{:computation :task :source}
    :cancel-task :task :fork-local? :task :join :task :detach :task :rerun :computation
-   :permits :semaphore :position :stream :append :stream :close :stream
+   :permits :semaphore :position :stream :append :stream :close #{:stream :mailbox} :close-stream :stream
    :ready? :link :position-id :link})
 
 (defn- reply-ex []
@@ -6840,16 +6853,16 @@
   [w x]
   (when (g x rw/X-OPEN)
     (when (stream? x) (end-stream! w x nil))
+    (when (consuming? x) (s! x rw/X-WAITERS (hs/deque)))
     (s! x rw/X-OPEN false)
     (settle! w x)))
 
 (defn- source-item-value
   "A creation item's initial value: opaque (interned in the log), except a
-   semaphore's permit count, which the model compares against its maximum
-   (Z#62), and a mailbox's, which is not a value (nil)."
+   semaphore's permit count (Z#62) and the mailbox's optional capacity."
   [kind v]
   (cond (== kind rw/SRC-SEMAPHORE) v
-        (== kind rw/SRC-MAILBOX) [:opaque nil]
+        (== kind rw/SRC-MAILBOX) (if (nil? v) [:opaque nil] v)
         :else [:opaque v]))
 
 (defn- create-source-in-run!
@@ -6863,10 +6876,10 @@
         ;; §5.2: first, a rejected creation changes nothing
         key (when (comp? x) (creation-key! r -1))]
     (if (comp? x)
-      ;; readoption by creation key needs the same kind (a run that creates a
-      ;; signal where the last one created a mailbox makes a new source; the
-      ;; other stays in the adoption basis)
-      (let [old (adopt! w r x key #(and (source? %) (== (long kind) (gl % rw/X-KIND))))
+      ;; Readoption preserves the source's kind and a mailbox's capacity.
+      (let [old (adopt! w r x key #(and (source? %)
+                                        (== (long kind) (gl % rw/X-KIND))
+                                        (or (not (mailbox? %)) (= v (g % rw/X-MAX)))))
             at (next-at! r)]
         (if old
           (do (s! old rw/AT at)
@@ -6926,54 +6939,81 @@
   ([v] (signal (current-world) v))
   ([w v] (create-source-top! w rw/SRC-SIGNAL v nil)))
 
-(defn- mailbox? [x] (== rw/SRC-MAILBOX (gl x rw/X-KIND)))
-
 (defn- deque [x i] (gm x i))   ; every use mutates or polls
+
+;; A JVM deque cannot hold nil. The marker stays internal to the buffer.
+(def ^:private mailbox-nil #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- buffer-message! [x v]
+  (hs/dq-push! (deque x rw/X-VALUE) (if (nil? v) mailbox-nil v)))
+
+(defn- poll-message! [x]
+  (let [v (hs/dq-poll! (deque x rw/X-VALUE))]
+    (when-not (identical? v mailbox-nil) v)))
+
+(defn- buffer-room? [x]
+  (let [capacity (g x rw/X-MAX)]
+    (or (nil? capacity) (< (hs/dq-count (g x rw/X-VALUE)) (long capacity)))))
 
 (defn- available? [x]
   (if (mailbox? x)
-    (not (hs/dq-empty? (deque x rw/X-VALUE)))
+    (or (not (hs/dq-empty? (g x rw/X-VALUE))) (seq (g x rw/X-PUTTERS)))
     (pos? (gl x rw/X-VALUE))))
 
-(defn- take-one! [x]
+(defn- take-one! [w x]
   (if (mailbox? x)
-    (hs/dq-poll! (deque x rw/X-VALUE))
+    (let [buffered? (not (hs/dq-empty? (g x rw/X-VALUE)))
+          buffered (when buffered? (poll-message! x))
+          sender (when-let [entry (first (g x rw/X-PUTTERS))] (rv w (val entry)))
+          message (when sender (nth (g sender rw/E-PUT) 0))]
+      (when sender
+        ;; A buffered take frees one slot. A rendezvous delivers straight
+        ;; to this take. Both accept the put before either run resumes.
+        (when buffered? (buffer-message! x message))
+        (fire-wait! w sender [true false]))
+      (if buffered? buffered message))
     (do (s! x rw/X-VALUE (dec (gl x rw/X-VALUE))) :acquired)))
+
+(defn- park-queue-wait! [w x r at aid k ek]
+  (let [members (object-array 1)
+        a (new-activation! w aid r :one k ek members (object-array 1) 1)
+        e (link-id! w (inc aid) rw/EK-WAIT a x at)]
+    (aset members 0 e)
+    (park! r a)
+    (s! a rw/A-INLINE false)
+    e))
 
 (defn ^:no-doc consume-effect!
   "`take!` (mailbox) or `acquire!` (semaphore): a consuming operation, always
    a wait edge, never a dependency (§4.3). Waiters are served FIFO."
   [x k ek]
   (if-let [refusal (or (when-not (kind-ok? (row-of x) :take) (invalid-ex :take (kind-msg :take)))
-                       (finalizer-refusal))] (ek refusal)
-          (if-let [r (valid-run)]
-            (let [w (processing-world*)
-                  at (next-at! r)
-                  aid (alloc-ids! w 2)
-                  deliver? (run-current? w r)]
-              (cond
-                (and deliver? (available? x))
-                (let [v (take-one! x)]
-                  (s! x rw/VERSION (inc (gl x rw/VERSION)))
-                  (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
-                  (k v))
-        ;; Z#57: closed and empty, nothing can arrive: fail at once, like a
-        ;; waiter woken by the close (Z#53)
-                (and deliver? (closed? x))
-                (do (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
-                    (ek (closed-ex)))
-                :else
-                (let [members (object-array 1)
-                      a (new-activation! w aid r :one k ek members (object-array 1) 1)
-                      e (link-id! w (inc aid) rw/EK-WAIT a x at)]
-                  (aset members 0 e)
-                  (hs/dq-push! (deque x rw/X-WAITERS) e)
-                  (park! r a)
-                  (s! a rw/A-INLINE false)
-                  (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
-                  (notify-blocked! (rv w (g r rw/R-OF)) 0)
-                  nil)))
-            (unwind! ek))))
+                       (finalizer-refusal))]
+    (ek refusal)
+    (if-let [r (valid-run)]
+      (let [w (processing-world*)
+            at (next-at! r)
+            aid (alloc-ids! w 2)
+            deliver? (run-current? w r)]
+        (cond
+          (and deliver? (available? x))
+          (let [v (take-one! w x)]
+            (s! x rw/VERSION (inc (gl x rw/VERSION)))
+            (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
+            (k v))
+
+          ;; Z#57: closed and empty, nothing can arrive (Z#53).
+          (and deliver? (closed? x))
+          (do (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
+              (ek (closed-ex)))
+
+          :else
+          (let [e (park-queue-wait! w x r at aid k ek)]
+            (hs/dq-push! (deque x rw/X-WAITERS) e)
+            (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
+            (notify-blocked! (rv w (g r rw/R-OF)) 0)
+            nil)))
+      (unwind! ek))))
 
 (defn- serve-waiter!
   "The first waiter whose activation can still receive gets `v`. Waiters of
@@ -6992,10 +7032,58 @@
             (recur)))))))
 
 (defn ^:no-doc mailbox
-  "T1 at top level: a FIFO mailbox (§4.3) in `w` (default `current-world`)."
-  ([] (mailbox (current-world)))
-  ([w] (create-source-top! w rw/SRC-MAILBOX (hs/deque)
-                           #(s! % rw/X-WAITERS (hs/deque)))))
+  "A FIFO mailbox in `w` (default `current-world`). With `:capacity n`, up
+   to `n` messages can wait in its buffer. Zero requires a sender and a
+   receiver to meet. Omitting capacity gives an unbounded mailbox."
+  ([] (mailbox (current-world) nil))
+  ([w-or-opts] (if (world? w-or-opts) (mailbox w-or-opts nil) (mailbox (current-world) w-or-opts)))
+  ([w opts]
+   (let [{:keys [capacity]} (options :mailbox #{:capacity} opts)]
+     (when (and (some? capacity)
+                (not (and (integer? capacity) (<= 0 capacity #?(:clj Long/MAX_VALUE :cljs js/Number.MAX_SAFE_INTEGER)))))
+       (throw (invalid-ex :mailbox "capacity must be a nonnegative integer within the host's exact range" {:capacity capacity})))
+     (let [capacity (some-> capacity long)]
+       (create-source-top! w rw/SRC-MAILBOX capacity
+                           (fn [x]
+                             (s! x rw/X-VALUE (hs/deque))
+                             (s! x rw/X-WAITERS (hs/deque))
+                             (s! x rw/X-MAX capacity)))))))
+
+(defn- accept-message! [w x v]
+  (when (or (serve-waiter! w x v)
+            (when (buffer-room? x)
+              (buffer-message! x v)
+              true))
+    (s! x rw/VERSION (inc (gl x rw/VERSION)))
+    true))
+
+(defn ^:no-doc put-effect!
+  "Park a task until its message is buffered, handed to a taker, or refused
+   by close. Parked puts are wait edges, ordered by admission in the world."
+  [x v k ek]
+  (if-let [refusal (or (when-not (mailbox? x) (invalid-ex :put "put! is for mailboxes"))
+                       (finalizer-refusal))]
+    (ek refusal)
+    (if-let [r (valid-run)]
+      (let [w (processing-world*)
+            owner (rv w (g r rw/R-OF))]
+        (if-not (task? owner)
+          (ek (invalid-ex :put "put! is a task effect"))
+          (let [at (next-at! r)
+                aid (alloc-ids! w 2)
+                status (cond (closed? x) false
+                             (accept-message! w x v) true
+                             :else
+                             (let [e (park-queue-wait! w x r at aid k ek)
+                                   pending (or (g x rw/X-PUTTERS) (sorted-map))]
+                               (s! e rw/E-PUT [v])
+                               (s! x rw/X-PUTTERS (assoc pending (id-of e) e))
+                               nil))]
+            (commit! w [:put (id-of r) (id-of x) [:opaque v] [:opaque k] aid])
+            (if (nil? status)
+              (do (notify-blocked! owner 0) nil)
+              (k status)))))
+      (unwind! ek))))
 
 (defn- post-item!
   "The item of `post!` (§4.4): true committed, false refused."
@@ -7007,16 +7095,15 @@
       (closed? (peek-row w o)) (refuse-command! w :closed ev #(vector :post % [:opaque v]) o)
       :else
       (let [x (rv w o)]
-        (s! x rw/VERSION (inc (gl x rw/VERSION)))
-        (when-not (serve-waiter! w x v)
-          (hs/dq-push! (deque x rw/X-VALUE) v))
-        (probed! w (when-not (gone? w x) (receipt-commit! w [:post (g x rw/ID) [:opaque v]])) ev)
-        true))))
+        (if (accept-message! w x v)
+          (do (probed! w (when-not (gone? w x) (receipt-commit! w [:post (g x rw/ID) [:opaque v]])) ev)
+              true)
+          (refuse-command! w :full ev #(vector :post % [:opaque v]) o))))))
 
 (defn ^:no-doc post!
-  "Appends `v` to mailbox `h`, or hands it to the first waiter, atomically
-   (§4.3). A command (§4.4): true committed, false refused (closed, or the
-   world shut), nil queued and not decided during this call."
+  "Offers `v` to a mailbox, handing it to a waiter or buffering it when
+   space is available. A command (§4.4): true committed, false refused
+   (full, closed or shut), nil queued and not decided during this call."
   [h v]
   (admit-change! (command-world :post h))
   (hgate :post h (world-of h) (post-item! (processing-world*) h v)))
@@ -7421,27 +7508,29 @@
                true)))))
 
 (defn ^:no-doc close!
-  "Ends stream `h`: its readers reach the end, or the error `err` (any
-   non-nil value, false too). One item [:close s tag v] (tag 0 end, 2
-   error). A command (§4.4): true committed, false refused (already closed,
-   or the world shut), nil queued and not decided during this call."
+  "Closes a stream or mailbox. Stream readers reach the end, or the error
+   `err` (any non-nil value, false too). A closed mailbox rejects pending
+   and future puts and lets takers drain its buffered messages.
+   A command (§4.4): true committed, false refused (already closed or
+   shut), nil queued and not decided during this call."
   ([h] (close! h nil))
   ([h err]
-   (admit-change! (command-world :close h))
-   (hgate :close h (world-of h)
-          (let [w (processing-world*)
-                ev (command-evidence w)
-                o (or (shut-reason w true) (probe w h :close ev))
-                tag (if (some? err) 2 0)]
-            (cond
-              (keyword? o) (refuse-command! w o ev #(vector :close % tag [:opaque err]) h)
-              (not (g (peek-row w o) rw/X-OPEN)) (refuse-command! w :closed ev #(vector :close % tag [:opaque err]) o)
-              :else
-              (let [x (rv w o)]
-                (end-stream! w x err)
-                (close-source! w x)
-                (probed! w (when-not (gone? w x) (receipt-commit! w [:close (g x rw/ID) tag [:opaque err]])) ev)
-                true))))))
+   (let [op (if (some? err) :close-stream :close)]
+     (admit-change! (command-world op h))
+     (hgate :close h (world-of h)
+            (let [w (processing-world*)
+                  ev (command-evidence w)
+                  o (or (shut-reason w true) (probe w h op ev))
+                  tag (if (some? err) 2 0)]
+              (cond
+                (keyword? o) (refuse-command! w o ev #(vector :close % tag [:opaque err]) h)
+                (not (g (peek-row w o) rw/X-OPEN)) (refuse-command! w :closed ev #(vector :close % tag [:opaque err]) o)
+                :else
+                (let [x (rv w o)]
+                  (when (stream? x) (end-stream! w x err))
+                  (close-source! w x)
+                  (probed! w (when-not (gone? w x) (receipt-commit! w [:close (g x rw/ID) tag [:opaque err]])) ev)
+                  true)))))))
 
 (defn ^:no-doc position
   "The current tail of stream `h`: a reader there sees what is appended
@@ -9425,17 +9514,6 @@
     ;; its activation goes (wait members unlinked), its resources with their
     ;; outstanding/dormant/discharge entries, its finalizers and slice
     (doseq [r rs]
-      ;; a consuming wait (take!/acquire!) also leaves its source's FIFO
-      (when-let [a (rv w (g r rw/R-ACTV))]
-        (let [^objects ms (g a rw/A-MEMBERS)]
-          (dotimes [i (alength ms)]
-            (when-let [e (rv w (aget ms i))]
-              (when (== rw/EK-WAIT (gl e rw/E-KIND))
-                (let [d (rv w (g e rw/E-DEBTOR))]
-                  (when (and (source? d) (<= rw/SRC-MAILBOX (gl d rw/X-KIND) rw/SRC-SEMAPHORE)
-                             (g d rw/X-WAITERS))
-                    (let [eid (id-of e)]
-                      (hs/dq-remove-if! (deque d rw/X-WAITERS) #(== eid (id-of %)))))))))))
       (drop-activation! w r)
       (when-let [zs (g r rw/R-RES)]
         (dotimes [i (acount zs)]
@@ -12328,6 +12406,10 @@
 (defn ^:no-doc await [_] (throw (invalid-ex :outside-body "await outside a body")))
 (defn ^:no-doc await-all [_] (throw (invalid-ex :outside-body "await-all outside a body")))
 (defn ^:no-doc take! [_] (throw (invalid-ex :outside-body "take! outside a body")))
+(defn ^:no-doc put!
+  "Sends a value from a task. Returns true when accepted, false if the
+   mailbox closed first. Suspends the task while capacity is exhausted."
+  [_ _] (throw (invalid-ex :outside-body "put! outside a task body")))
 (defn ^:no-doc acquire! [_] (throw (invalid-ex :outside-body "acquire! outside a body")))
 (defn ^:no-doc await-any [_] (throw (invalid-ex :outside-body "await-any outside a body")))
 
@@ -12426,7 +12508,7 @@
        "The argument counts of each built-in effect, [least most]. The native
         emitters below and the SCI emitter refuse any other count when they
         expand the call, so an extra argument is never dropped."
-       '{track [1 1] await [1 1] await-all [1 1] await-any [1 1] take! [1 1] acquire! [1 1]
+       '{track [1 1] await [1 1] await-all [1 1] await-any [1 1] take! [1 1] put! [2 2] acquire! [1 1]
          offload [1 2] external [1 1] await-finalization [1 1] await-op [1 2] fork [0 0]
          savepoint [2 2] sleep [1 1]})
      (defn ^:no-doc check-effect-arity!
@@ -12479,6 +12561,8 @@
        (fn [args] (let [[ms] (arity! ctx 'sleep args)] `(sleep-effect! ~ms ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [ctx r e]
        (fn [args] (let [[x] (arity! ctx 'take! args)] `(consume-effect! (row-of :take ~x) ~r ~e))))
+     (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-put [ctx r e]
+       (fn [args] (let [[x v] (arity! ctx 'put! args)] `(put-effect! (row-of :put ~x) ~v ~r ~e))))
      (defn- opaque-head? [env h]
        (or (#{'quote 'var 'fn 'fn* 'reify 'deftype 'proxy 'reify* 'deftype*} h)
            (contains? #{'clojure.core/fn 'cljs.core/fn}

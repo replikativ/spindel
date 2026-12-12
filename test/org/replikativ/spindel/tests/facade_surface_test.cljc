@@ -31,7 +31,7 @@
      ;; errors
      cancelled?
      ;; effects
-     await await-all await-any track take! acquire! sleep offload external await-op
+     await await-all await-any track take! put! acquire! sleep offload external await-op
      await-finalization fork savepoint on-cancel! can-register-cancel-hook? register-effect!
      ;; savepoint publications
      install-handlers! resume! abandon! instantiate consume! dispose! activate!
@@ -76,7 +76,7 @@
     close! [org.replikativ.spindel.savepoint close-op]})
 
 (deftest the-table-counts
-  (is (= 127 (count functions)))
+  (is (= 128 (count functions)))
   (is (= 10 (count macros)))
   (is (= 18 (count hidden)))
   (is (every? functions jvm-only)))
@@ -84,7 +84,7 @@
 #?(:clj
    (deftest the-jvm-facade-is-exactly-the-table
      (let [publics (ns-publics 'org.replikativ.spindel.core)]
-       (is (= 137 (count publics)))
+       (is (= 138 (count publics)))
        (is (= (into macros functions) (set (keys publics))))
        (is (= macros (set (keep (fn [[n v]] (when (:macro (meta v)) n)) publics)))))))
 
@@ -122,7 +122,7 @@
 #?(:cljs
    (deftest the-cljs-facade-is-exactly-the-table
      (let [publics (set (keys (ns-publics 'org.replikativ.spindel.core)))]
-       (is (= 123 (count publics)))
+       (is (= 124 (count publics)))
        (is (= (reduce disj functions jvm-only) publics))
        (is (not (contains? publics 'value)))
        (is (not-any? publics (keys hidden)))
