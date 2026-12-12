@@ -15,8 +15,8 @@
         (let [q (sp/mailbox {:capacity 1})
               a (sp/mailbox)
               b (sp/mailbox {:capacity 0})]
-          (is (true? (sp/post! q nil)))
-          (is (= :full (sp/offer! q :refused)))
+          (is (true? (sp/host-call! w #(sp/post! q nil))))
+          (is (= :full (sp/host-call! w #(sp/offer! q :refused))))
           (let [put (sp/task (sp/put! q :second))]
             (is (nil? (value (sp/task (sp/take! q)))))
             (is (true? (value put)))
@@ -25,16 +25,16 @@
                 fork (vreset! child (sp/fork! w))]
             (sp/with-world fork
               (let [fb (sp/in-world fork b) fc (sp/in-world fork choice)]
-                (is (true? (sp/post! fb :child)))
+                (is (true? (sp/host-call! fork #(sp/post! fb :child))))
                 (is (= [2 :child] (value fc)))))
             (is (= [0 :hello] (value (sp/task (sp/select! [[:take a] [:take b]])))))
             (is (= [0 true] (value choice))))
           (let [loser (sp/task (sp/select! [[:put a :cancelled] [:take b]]))]
             (sp/cancel-task! loser)
             (is (true? (sp/await-joined loser 5000 ::timeout)))
-            (is (false? (sp/post! b :no-waiter))))
+            (is (false? (sp/host-call! w #(sp/post! b :no-waiter)))))
           (let [choice (sp/task (sp/select! [[:take a] [:put b :closing]]))]
-            (is (true? (sp/close! b)))
+            (is (true? (sp/host-call! w #(sp/close! b))))
             (is (= [1 false] (value choice))))))
       (finally
         (when-let [fork @child]
