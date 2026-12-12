@@ -389,15 +389,15 @@
 ;; Z#15: `seen : Nat?` is the pair (has-seen, seen); none = (false, 0)
 (a/defn edge-set-phase [p :- Nat, e :- EdgeRow] EdgeRow
   (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) (:cont e) (:at e) p
-              (:marked e) (:has-seen e) (:seen e) (:has-base e) (:base-value e) (:base-version e)))
+              (:marked e) (:has-seen e) (:seen e) (:has-base e) (:base-value e) (:base-version e) (:send-code e)))
 ;; a delivered dep edge returns to armed with its new baseline (§4.2); it consumed version
 ;; `ver`, which is its `seen` (Z#24)
 (a/defn edge-rearm [v :- Nat, ver :- Nat, e :- EdgeRow] EdgeRow
   (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) (:cont e) (:at e) ph-armed
-              (:marked e) true ver true v ver))
+              (:marked e) true ver true v ver (:send-code e)))
 (a/defn edge-set-seen [n :- Nat, e :- EdgeRow] EdgeRow
   (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) (:cont e) (:at e) (:phase e)
-              (:marked e) true n (:has-base e) (:base-value e) (:base-version e)))
+              (:marked e) true n (:has-base e) (:base-value e) (:base-version e) (:send-code e)))
 
 ;; ---- activation slots (Z#7): a fire of edge x fills every slot index listed with x
 (a/defn slot-set [k :- Nat, i :- Nat, v :- RunResult, xs :- (List RunResult)] (List RunResult)
@@ -492,7 +492,7 @@
 ;; Fill the slots of edge x in activation a with v (T6, T9, Z#7). `one`/`all` resume when
 ;; remaining reaches 0, `any` on its first fill, `all` also on its first err (Z#61: `act-fill`
 ;; sets remaining to 0); otherwise the activation is updated.
-(a/defn act-ready [a :- ActRow] Bool (Bool.or (Nat.beq (:mode a) am-any) (Nat.beq (:remaining a) 0)))
+(a/defn act-ready [a :- ActRow] Bool (Bool.or (Nat.beq (:mode a) am-select) (Bool.or (Nat.beq (:mode a) am-any) (Nat.beq (:remaining a) 0))))
 (a/defn fill-slot [w :- World, a :- ActRow, x :- Nat, v :- RunResult] World
   (if (act-ready (act-fill x v a)) (resume w a) (act-upd w (:id a) (act-fill x v))))
 
@@ -656,12 +656,12 @@
 ;; adopted site's is <adopted baseline, value>; either way the baseline then is the current state
 (a/defn track-edge [r :- RunRow, x :- Nat, s :- SourceRow, k :- Nat] EdgeRow
   (EdgeRow.mk 0 ek-dep (:of r) x (track-cont r k) (:effect-index r) ph-armed false true (:version s)
-              true (:state s) (:version s)))
+              true (:state s) (:version s) 0))
 ;; re-reading a site whose edge exists (a prefix edge kept by T11, or E re-armed with its old
 ;; baseline on restart, Z#22): the edge is reused; the baseline advances to the current state
 (a/defn edge-reread [c :- Nat, s :- SourceRow, e :- EdgeRow] EdgeRow
   (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) c (:at e) ph-armed (:marked e) true (:version s)
-              true (:state s) (:version s)))
+              true (:state s) (:version s) (:send-code e)))
 ;; the dep edge of computation c at site `at` on debtor d
 (a/defn site-edge-p [c :- Nat, at :- Nat, d :- Nat, e :- EdgeRow] Bool
   (Bool.and (Nat.beq (:kind e) ek-dep)
@@ -721,7 +721,7 @@
     (some s) (Bool.or (Bool.not (once-kind (:kind s))) (Bool.or (Bool.not (:open s)) (Nat.blt 0 (:version s))))))
 (a/defn observe-edge [w :- World, d :- Nat, cb :- Nat] EdgeRow
   (EdgeRow.mk 0 ek-observe 0 d cb 0 ph-armed false (observe-ready w d) (if (observe-ready w d) (deb-version w d) 0)
-              false 0 0))
+              false 0 0 0))
 
 (a/defn t8-unobserve [w :- World, x :- Nat] Outcome
   (match (edge-find w x)

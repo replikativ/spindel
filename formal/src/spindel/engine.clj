@@ -315,7 +315,7 @@
               (:prefix-creations c) (:prefix-reads c) (:started c)))
 (a/defn valid-edge [w :- World, c :- Nat, v :- Valid] EdgeRow
   (EdgeRow.mk 0 ek-dep c (:debtor v) cont-restart (:at v) ph-armed false true (:version v)
-              true (deb-value w (:debtor v)) (:version v)))
+              true (deb-value w (:debtor v)) (:version v) 0))
 ;; each reactivation edge is followed by the I12 raise; if the raise fails (a cycle, not
 ;; reachable from a well-formed world: an edge onto C keeps it from being idle), the edge and
 ;; the raise are dropped
@@ -1030,12 +1030,12 @@
 (a/defn await-edge [w :- World, r :- RunRow, a :- Nat, mode :- Nat, k :- Nat, d :- Nat] EdgeRow
   (if (as-dep w r d)
       (EdgeRow.mk 0 ek-dep (:of r) d (await-cont r mode k) (:effect-index r) ph-armed false false 0
-                  (sig-cell w d) (if (sig-cell w d) (deb-value w d) 0) (if (sig-cell w d) (deb-version w d) 0))
-      (EdgeRow.mk 0 ek-wait a d cont-restart (:effect-index r) ph-armed false false 0 false 0 0)))
+                  (sig-cell w d) (if (sig-cell w d) (deb-value w d) 0) (if (sig-cell w d) (deb-version w d) 0) 0)
+      (EdgeRow.mk 0 ek-wait a d cont-restart (:effect-index r) ph-armed false false 0 false 0 0 0)))
 ;; re-await of an existing site edge: re-armed with the new cont (its baseline stays)
 (a/defn edge-reawait [c :- Nat, e :- EdgeRow] EdgeRow
   (EdgeRow.mk (:id e) (:kind e) (:creditor e) (:debtor e) c (:at e) ph-armed (:marked e) false 0
-              (:has-base e) (:base-value e) (:base-version e)))
+              (:has-base e) (:base-value e) (:base-version e) (:send-code e)))
 
 (a/structure DE [] (deb Nat) (edge Nat))
 (a/structure AwAcc [] (world World) (pairs (List DE)) (ok Bool))
@@ -1158,7 +1158,7 @@
 ;; a live or valid idle computation, a completed task, a closed source, a fired resource).
 ;; An invalid idle or dirty d is demanded by the T5/T11 item that follows (reading B1).
 (a/defn host-wait-edge [d :- Nat] EdgeRow
-  (EdgeRow.mk 0 ek-wait 0 d cont-restart 0 ph-armed false false 0 false 0 0))
+  (EdgeRow.mk 0 ek-wait 0 d cont-restart 0 ph-armed false false 0 false 0 0 0))
 ;; the edge (fresh), then the demand (Z#33: an idle d leaves idle; a valid one is reactivated)
 (a/defn host-await-dem [w :- World, d :- Nat] World (demand-reactive (insert-edge-checked w (host-wait-edge d)) d))
 (a/defn host-await-raw [w :- World, d :- Nat] World
@@ -1354,7 +1354,7 @@
   (ActRow.mk (:next-id w) (:id r) am-one (List.cons Member (Member.mk (+ (:next-id w) 1) 0) (List.nil Member))
              (List.cons RunResult none-result (List.nil RunResult)) 1 k (List.nil Nat)))
 (a/defn take-edge [r :- RunRow, a :- Nat, x :- Nat] EdgeRow
-  (EdgeRow.mk 0 ek-wait a x cont-restart (:effect-index r) ph-armed false false 0 false 0 0))
+  (EdgeRow.mk 0 ek-wait a x cont-restart (:effect-index r) ph-armed false false 0 false 0 0 0))
 (a/defn take-park [w :- World, r :- RunRow, x :- Nat, k :- Nat] World
   (run-upd (insert-edge-checked (bump (act-ins w (take-act w r k))) (take-edge r (:next-id w) x)) (:id r) run-tick-park))
 (a/defn take-now [w :- World, r :- RunRow, x :- Nat] World
@@ -1700,13 +1700,16 @@
 (a/defn create-source-in-run [w :- World, r :- RunRow, kind :- Nat, v :- Nat] World
   (run-upd (record-basis (bump (source-ins w (new-source (:next-id w) (source-owner-in-run w r) kind v))) r (:next-id w))
            (:id r) run-tick))
+(a/defn source-compatible [x :- SourceRow, kind :- Nat, v :- Nat] Bool
+  (Bool.and (Nat.beq (:kind x) kind)
+            (Bool.or (Bool.not (Nat.beq kind sk-mailbox)) (Nat.beq (:max x) v))))
 (a/defn t1-create-nonstream [w :- World, st :- Nat, kind :- Nat, v :- Nat, fresh :- Nat] Outcome
   (match (tok-run w st)
     none (refuse w)
     (some r) (match (readopt-source w r fresh)
                none (if (Bool.and (Nat.beq fresh (:next-id w)) (source-kind-ok kind))
                         (accept (create-source-in-run w r kind v)) (refuse w))
-               (some x) (if (Nat.beq (:kind x) kind) (accept (respawn-raw w r fresh)) (refuse w)))))
+               (some x) (if (source-compatible x kind v) (accept (respawn-raw w r fresh)) (refuse w)))))
 
 ;; ---- B8 for spawn and create-comp: refused in a cleanup slice (a valid token of an
 ;; unwinding run)

@@ -344,7 +344,7 @@
                (flush! root))))))))
 
 (defn check-consume-initializers [run]
-  (doseq [op [:cancel :dispose :close] stage [:factory :initializer]]
+  (doseq [op [:cancel :dispose :close :offer :submit :on-receipt] stage [:factory :initializer]]
     (with-turns
       (fn [flush!]
         (let [w (v/world {:slice-ms 0})
@@ -352,8 +352,14 @@
               _ (flush! pub some?)
               p @pub basis (engine/publication-basis p)
               answer (result target)
+              m (v/mailbox w {:capacity 1})
+              receipt (when (= :on-receipt op) (v/submit! (v/mailbox w) :test))
+              callback (atom nil)
               reenter (case op :cancel #(v/cancel-task! target)
                             :dispose #(v/dispose! p)
+                            :offer #(v/offer! m :escaped)
+                            :submit #(v/submit! m :escaped)
+                            :on-receipt #(v/on-receipt receipt (fn [status _] (reset! callback status)))
                             :close #(v/release-world! w))
               init-of (if (= stage :factory) (fn [_] (reenter) identity)
                           (fn [_] (fn [initial] (reenter) initial)))]
@@ -366,6 +372,8 @@
             (v/resume! p :resumed)
             (flush! answer some?)
             (is (= [:resumed false] @answer) [op stage])
+            (is (nil? @callback) [op stage])
+            (is (= :accepted (v/offer! m :after)) [op stage])
             (finally (v/release-world! w) (flush! w))))))))
 
 (deftest consume-initializers-cannot-enter-the-engine

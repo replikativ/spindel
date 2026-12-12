@@ -372,8 +372,8 @@
        (is (not-any? #(in-child? c %) @log) "NEGATIVE")))))
 
 (defn- waiters [c h]
-  (core/host-call! c #(.size ^java.util.ArrayDeque
-                       (aget ^objects (engine/row-of (core/in-world c h)) org.replikativ.spindel.impl.rows/X-WAITERS))))
+  (core/host-call! c #(count (aget ^objects (engine/row-of (core/in-world c h))
+                                   org.replikativ.spindel.impl.rows/X-WAITERS))))
 
 (deftest a-retired-consuming-waiter-leaves-the-fifo
   (checked

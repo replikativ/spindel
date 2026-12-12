@@ -58,7 +58,7 @@
 (defn add-run [w of scope & {:keys [slice act epoch] :or {slice false act s/act-active epoch 1}}]
   (add-row w s/run-ins #(s/->RunRow % of (+ 1000 %) epoch scope act s/mode-normal slice 0 [] [])))
 (defn add-act [w run] (add-row w s/act-ins #(s/->ActRow % run s/am-one [] [(s/->RunResult s/res-none 0)] 1 77 [])))
-(defn edge-row [kind creditor debtor] (s/->EdgeRow 0 kind creditor debtor s/cont-restart 0 s/ph-armed false false 0 false 0 0))
+(defn edge-row [kind creditor debtor] (s/->EdgeRow 0 kind creditor debtor s/cont-restart 0 s/ph-armed false false 0 false 0 0 0))
 (defn add-edge [w kind creditor debtor]
   (let [id (:next-id w)] [id (e/insert-edge-fresh w (edge-row kind creditor debtor))]))
 (defn add-source [w owner] (let [x (:next-id w)] [x (:world (en/transition w [1 owner s/sk-signal 0 x]))]))
