@@ -824,13 +824,28 @@ payload or put boolean. A selected closed, empty take raises `::closed`
 with `:arm-index`. Cancellation withdraws the whole pending choice.
 
 **Push stream.** Capacity is a positive integer (default 32) or `:unbounded`.
-For a bounded stream let `n` count accepted appends and `r` count the
+For the default `:backpressure :any` let `n` count accepted appends and `r` count the
 furthest prefix read, both initially zero. An append needs `n - r < capacity`.
 When full, a direct task `append!` waits. An accepted append returns
 `true`. Closing refuses waiting appenders with `false`. A successful read
 of element `i` (zero-based) sets `r = max(r, i + 1)` and admits waiting
 appenders in order as space permits. Earlier links remain readable.
 Progress and waits follow the world's fork cut.
+
+With `:backpressure :subscribers` capacity must be finite. Keep a
+high-water mark `h` and a read prefix `r_j` per active subscription.
+Use `r = min(h, r_1, …, r_k)` in the admission rule. A join sets `h`
+and the new prefix to `n`. Each successful delivery advances `h` by
+maximum and, for a live subscription, its own prefix by maximum.
+Replaying a retired subscription has no effect. A passive `position`
+does not join. A subscriber and a passive reader at the same index share
+a portable position name but have distinct links.
+
+Retirement ends the subscriber's tail and removes its prefix. Scope
+closure closes owned sources first. Refill follows the transition so
+cancelled sibling writes cannot win. Membership follows the fork cut.
+The executable credit model checks these prefixes separately. Full
+World replay currently covers single-tail streams only.
 
 The read counts at await-slot fill or enqueue of host delivery. Only
 the winning `await-any` slot counts. Each `await-all` fill counts even if

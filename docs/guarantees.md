@@ -244,7 +244,9 @@ buffer took the message, or a stream gained an element. The receiver
 may still have work to do. Closing first returns `false`.
 
 A mailbox take removes one message. A stream read leaves the position
-readable and advances the furthest read prefix in that world. An old
+readable. By default the furthest read in that world limits the producer.
+With `:backpressure :subscribers`, the slowest active subscription sets
+the limit. Each fork manages its own progress and membership. An old
 position or a fork can therefore retain more history than the capacity.
 See the [examples](backpressure.md) and [source rules](engine-spec.md#bounded-communication).
 

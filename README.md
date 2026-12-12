@@ -148,7 +148,10 @@ is ready. Use `(mailbox {:capacity 1})` to let one job wait in a buffer.
 Use a **stream** when several readers need the same values. By default a
 producer can run 32 elements ahead of the furthest reader. A task calling
 `append!` then waits for a read to make room. Earlier positions still work.
-Use `(stream {:capacity 1})` for tighter pacing.
+Use `(stream {:capacity 1})` for tighter pacing. To let the slowest
+subscriber set the pace, use `(stream {:backpressure :subscribers})`.
+Start each participating reader with `(subscribe s)`. A passive reader
+can still use `(position s)` for a preview or replay.
 
 See [Backpressure](docs/backpressure.md) for atomic mailbox selection,
 host-side writes with `offer!` and `submit!`, and what limits memory use.
