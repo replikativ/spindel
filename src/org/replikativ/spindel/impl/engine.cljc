@@ -1154,6 +1154,8 @@
       nil)
     c))
 
+(declare mailbox-buffer)
+
 (defn- own-copy!
   "Copies version `v` of the inherited row `r` into world `w`: stamps the
    epoch, keeps the creator's own row as its origin (S1: a handle of the copy
@@ -1182,7 +1184,10 @@
                  (not= rw/SRC-LINK (long (aget c rw/X-KIND)))   ; a fork realizes its own (C0)
                  (< (long (aget c rw/ID)) (long (aget ^objects w rw/ID)))
                  (nil? (get mb (aget c rw/ID))))
-        (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) (aget v rw/X-VALUE)]))))
+        ;; A fresh image can become the writable row itself. Freeze its
+        ;; mailbox now, before the first write changes the fork-time queue.
+        (let [base (if (== rw/SRC-MAILBOX (gl v rw/X-KIND)) (mailbox-buffer v) (aget v rw/X-VALUE))]
+          (aset ^objects w rw/W-MBASE (assoc mb (aget c rw/ID) [r (gl v rw/VERSION) base])))))
     (when-let [reg (aget ^objects w rw/W-REG)]
       (when (some? (hs/mget reg (aget c rw/ID))) (hs/mput! reg (aget c rw/ID) c)))
     c))
@@ -1872,7 +1877,7 @@
     (mark-from! w c)
     (maybe-schedule! w c)))
 
-(declare public-link-result mailbox-buffer)
+(declare public-link-result)
 
 (defn- debtor-result
   "[value err?] of a settled debtor. A link's next position is delivered as
@@ -11719,7 +11724,9 @@
                                              (let [cx (get fwd id)]
                                                (if (or (nil? cx) (== base (gl cx rw/VERSION)))
                                                  acc
-                                                 (assoc acc (alias! w (rw/origin ident)) {:base base-v :value (g cx rw/X-VALUE)}))))
+                                                 (assoc acc (alias! w (rw/origin ident))
+                                                        {:base base-v
+                                                         :value (if (mailbox? cx) (mailbox-buffer cx) (g cx rw/X-VALUE))}))))
                                            {} (into (sorted-map) mb)))))))
 
 (defn- owner-world
