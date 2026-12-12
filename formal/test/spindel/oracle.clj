@@ -57,7 +57,7 @@
 (def run-modes [:normal :unwinding])
 (def edge-kinds {0 :wait 1 :dep 2 :observe 3 :savepoint})
 (def edge-phases [:armed :fired])
-(def act-modes [:one :all :any])
+(def act-modes [:one :all :any :select])
 (def res-phases [:armed :fired :cancelling])
 ;; model codes (state.clj): 5 = rerun (never created), C0's link/stream are 6/7 (the engine's
 ;; SRC-LINK 5 / SRC-STREAM 6 are mapped through their keywords)
@@ -132,10 +132,10 @@
                          :effect-index (:effect-index x) :finalizers (mapv :generation (filter en/fin-region (:finalizers x)))
                          :resources (vec (:resources x))})))
      :mailboxes (tbl (filter #(= s/sk-mailbox (:kind %)) (:sources w))
-                     (fn [x] {:capacity (mb/capacity x) :queue (vec (:queue x))}))
+                     (fn [x] {:capacity (when (pos? (:max x)) (dec (:max x))) :queue (vec (:queue x))}))
      :pending-puts (into (sorted-map)
-                         (map (juxt :id :base-value))
-                         (filter mb/pending-put? (:edges w)))
+                         (map (juxt :id (comp dec :send-code)))
+                         (filter #(pos? (:send-code %)) (:edges w)))
      :sources (tbl (:sources w)
                    (fn [x] (let [k (kw-of source-kinds (:kind x))]
                              (cond-> {:owner (opt0 (:owner x)) :kind k
@@ -321,12 +321,13 @@
                                :cont (if (= :restart (:cont e)) 0 (nil0 (:cont e))) :at (:at e)
                                :phase (code-of edge-phases (:phase e)) :marked (boolean (:marked e))
                                :has-seen (some? seen) :seen (nil0 seen)
-                               :has-base (or (some? (:baseline e)) (contains? (:pending-puts p) id))
-                               :base-value (get (:pending-puts p) id (nil0 bv)) :base-version (nil0 seen)}))))
+                               :has-base (some? (:baseline e))
+                               :send-code (if-some [v (get (:pending-puts p) id)] (inc v) 0)
+                               :base-value (nil0 bv) :base-version (nil0 seen)}))))
             :acts (rows :acts
                         (fn [id x]
                           (s/map->ActRow
-                           {:id id :run (:run x) :mode (code-of act-modes (if (= :select (:mode x)) :any (:mode x)))
+                           {:id id :run (:run x) :mode (code-of act-modes (:mode x))
                             :members (mapv (fn [[e i]] (s/->Member e i)) (:members x))
                             :slots (mapv edn->result (:slots x)) :remaining (:remaining x)
                             :cont (nil0 (:cont x)) :spawned []})))
@@ -464,7 +465,7 @@
      ;; task's completion in its own K.VERSION, which an observe edge on a completed task records
      :edges (rows :edges #(cond-> % (and (:wait-at *deviations*) (not= :dep (:kind %))) (dissoc :at)
                             (and (= :observe (:kind %)) (some? (:seen %)) (contains? (:tasks p) (:debtor %))) (assoc :seen 0)))
-     :acts (rows :acts #(-> % (update :mode (fn [mode] (if (= :select mode) :any (kw-of act-modes mode)))) (update :members (comp vec (partial sort-by second)))))
+     :acts (rows :acts #(-> % (update :mode (partial kw-of act-modes)) (update :members (comp vec (partial sort-by second)))))
      :res (rows :res #(-> % (update :kind (partial kw-of res-kinds)) (update :phase (partial kw-of res-phases))))
      :routers (rows :routers #(-> % (update :state (partial kw-of router-states)) (update :streams vec) (update :pending vec)))
      :cleanup (into (sorted-set) (keys (:cleanup p)))
@@ -789,6 +790,7 @@
   try the step.clj table (constructor name, aliased, and arity)."
   [fmt ctx [tag & args]]
   (let [mailbox? (fn [x] (= s/sk-mailbox (:kind (s/source-find (:w ctx) x))))
+        bounded? (fn [x] (and (:mail-format? ctx) (mailbox? x) (pos? (:max (s/source-find (:w ctx) x)))))
         mtag (if (= fmt :table) (get table-aliases tag tag) tag)
         c (get @ctors mtag)
         args (vec args)
@@ -805,9 +807,9 @@
         {:item [:select run arms (payload k) fresh winner]})
       (and (= tag :close) (mailbox? (first args)))
       {:item [:mailbox-close (first args)]}
-      (and (= tag :post) (mailbox? (first args)))
+      (and (= tag :post) (bounded? (first args)))
       (let [[x v] args] {:item [:mailbox-post x (payload v)]})
-      (and (= tag :take) (mailbox? (second args)))
+      (and (= tag :take) (bounded? (second args)))
       (let [[run x k fresh] args] {:item [:mailbox-take run [[:take x]] (payload k) fresh]})
       ;; an item ending in a recorded outcome (§11.4), before the arity match: a marked re-spawn
       ;; has the arity of a fork-local one
@@ -930,8 +932,22 @@
   [w n ev]
   (loop [w w] (if (and n (< (:next-id w) n) (contains? ev (:next-id w))) (recur (s/bump w)) w)))
 
+(def mail-ctors (delay (item-ctors "MailItem")))
+
+(defn mail-item [[op run arms k fresh winner]]
+  (let [ctor (fn [tag & args] (into [(:idx (get @mail-ctors tag))] args))
+        [_ x v] (when (vector? arms) (first arms))]
+    (case op
+      :mailbox-close (ctor :shut run)
+      :mailbox-post (ctor :offer run arms)
+      :mailbox-take (ctor :consume run x k fresh)
+      :put (ctor :put run x v k fresh)
+      :select (ctor :select run (mapv (fn [[kind id value]]
+                                       (mb/->MailArm id (if (= :put kind) (inc value) 0))) arms)
+                    k fresh (if (nil? winner) 0 (inc winner))))))
+
 (defn- raw-step [w it]
-  (if (keyword? (first it)) (mb/raw w it) (en/raw w it)))
+  (if (keyword? (first it)) (mb/mail-raw w (mail-item it)) (en/raw w it)))
 
 (defn align
   "Family logs: the allocator before `it`, from the committed projection: the largest value at
@@ -1069,6 +1085,56 @@
 (defn- failed-flags [raw final]
   (when (:accepted raw)
     (vec (keep (fn [[flag ok]] (when-not (true? ok) flag)) (flags (:world raw) final)))))
+
+;; The activation disappears on resume. Compare the delivery against the
+;; pre-commit queue and winning wait edge, independently of opaque task results.
+(defn- peer-delivery [w edge result]
+  (let [a (s/act-find w (:creditor edge))]
+    [(:run a) (when (= s/am-select (:mode a))
+                (some #(when (= (:id edge) (:edge %)) (:idx %)) (:members a)))
+     result]))
+
+(defn- expected-mail-deliveries [w [tag r operand :as item]]
+  (let [idx (when (= tag :select) (peek item))
+        [op x v] (case tag
+                   :select (get operand idx)
+                   :post [:put r operand]
+                   :close [:close r]
+                   :put [:put operand (nth item 3)]
+                   :take [:take operand])
+        source (when x (s/source-find w x))]
+    (when (= s/sk-mailbox (:kind source))
+      (case op
+        :close (->> (:edges w)
+                    (filter #(en/waiter-ok w x %))
+                    (sort-by :id)
+                    (map #(peer-delivery w % (if (pos? (:send-code %)) :refused :closed)))
+                    (reduce (fn [seen [run :as result]]
+                              (if (contains? seen run) seen (assoc seen run result))) (sorted-map))
+                    vals (sort-by first))
+        :put (let [receiver (s/edge-find w (mb/mail-peer w x false))]
+               (cond-> []
+                 (and (:open source) receiver) (conj (peer-delivery w receiver v))
+                 (and (not= tag :post) (or (not (:open source)) (mb/mail-can-send w source)))
+                 (conj [r idx (if (:open source) :accepted :refused)])))
+        :take (when (st/run-current w r)
+                (let [sender (s/edge-find w (mb/mail-peer w x true))
+                      queue (seq (:queue source))]
+                  (cond-> []
+                    sender (conj (peer-delivery w sender :accepted))
+                    (or queue sender (not (:open source)))
+                    (conj [r idx (cond queue (first queue)
+                                       sender (dec (:send-code sender))
+                                       :else :closed)]))))))))
+
+(defn- mail-diffs [w entry]
+  (let [{:keys [item proj accepted mail-deliveries]} entry]
+    (when (and accepted (contains? proj :mailboxes)
+               (#{:post :put :take :select :close} (first item)))
+      (let [expected (vec (expected-mail-deliveries w item))
+            actual (if (= :close (first item)) (vec (sort-by first mail-deliveries)) (vec mail-deliveries))]
+        (when (not= expected actual)
+          [{:table :mail-deliveries :engine actual :model expected}])))))
 
 (defn step-checked
   "world-step plus flags: {:world :accepted :failed-flags :raw}, :raw the raw transition's world."
@@ -1408,6 +1474,11 @@
             *e4-released* (volatile! false)
             *legacy-absent* (sample-legacy-absent log)]
   (let [fmt (or format (log-format log))
+        ;; Older logs encode the initial empty queue as an opaque positive
+        ;; Nat. Only the new format uses a positive maximum for capacity.
+        mail-format? (boolean (some #(or (contains? (:proj %) :mailboxes)
+                                          (#{:put :select} (first (:item %)))
+                                          (= :capacity (get-in % [:item 3 0]))) log))
         t28-at-0 (t28-first? log)
         t28 (when (zero? from) (t28-flag log first-items derived?))
         coherence (when (or i15? (some #(contains? % :witnesses) log))
@@ -1472,7 +1543,7 @@
       (let [{:keys [item accepted proj allocator-before witnesses] :as entry} (nth log i)
             ev (set (:relative-ids entry))
             w (if allocator-before (skip-to w allocator-before) w)
-            ctx {:w w :post proj :prev prev}
+            ctx {:w w :post proj :prev prev :mail-format? mail-format?}
             a (adapt fmt ctx item)
             keep (fn [acc after]
                    (cond-> acc
@@ -1628,6 +1699,11 @@
                                                                    :supply (merge supply (model-supply world raw false))}))
                                                               {:world (:world s1) :supply {}} first-items))))))
                 sup (into (vec sup) (map (fn [it] {:table :supply :id (second it) :field :refused-ev :engine it :model nil})) ev-refused)
+                sup (cond-> sup
+                      (and mail-format? accepted
+                           (not (and (contains? proj :mailboxes) (contains? proj :pending-puts))))
+                      (conj {:table :mailboxes :field :missing-projection})
+                      mail-format? (into (mail-diffs w0 entry)))
                 ds (into (if proj (diff proj (world->proj w1)) []) sup)
                 dq (when (seq ds) (into (diff (world->proj (resync proj)) (world->proj w1)) sup))
                 ff (vec (concat (:failed-flags s0) (:failed-flags s1) (:failed-flags s2)))

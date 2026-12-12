@@ -183,6 +183,37 @@
                      :theorems (vec (for [c cs, f (:forms c) :when (= 'ansatz.core/theorem (first f))] (second f)))})
     `(do ~@(mapcat :forms cs))))
 
+;; Kernel-check every constructor of the mailbox extension, including
+;; admission refusal, parked siblings and an immediate rendezvous.
+(defmacro certify-mail []
+  (let [step (fn [w it]
+               (let [out (o/step-checked w it)]
+                 (assert (:accepted out) it)
+                 (:world out)))
+        base (reduce step spindel.state/empty-world
+                     [[(o/ctor-idx :create-source-top) 2 spindel.state/sk-mailbox 1 3]
+                      [(o/ctor-idx :spawn-top) 2 7 4 [] false]
+                      [(o/ctor-idx :schedule) 5]])
+        parked (step base [:select 5 [[:put 3 99] [:take 3]] 8 7 nil])
+        peer (reduce step parked [[(o/ctor-idx :spawn-top) 2 7 10 [] false]
+                                  [(o/ctor-idx :schedule) 11]])
+        cases [[base [:mailbox-post 3 8] false]
+               [base [:put 5 [[:put 3 0]] 8 7] true]
+               [base [:select 5 [[:put 3 99] [:take 3]] 8 7 nil] true]
+               [parked [:mailbox-post 3 8] true]
+               [parked [:mailbox-close 3] true]
+               [peer [:mailbox-take 11 [[:take 3]] 9 13] true]
+               [peer [:select 11 [[:take 3]] 9 13 0] true]
+               [peer [:select 11 [[:take 3]] 9 13 1] false]]]
+    `(do ~@(for [[i [w it accepted]] (map-indexed vector cases)
+                 :let [out (o/step-checked w it)]]
+             (do (assert (= accepted (:accepted out)) it)
+                 `(a/theorem ~(symbol (str "kr-mail-" i)) []
+                    (~'= (~'mail-step ~(enc "World" w) ~(enc "MailItem" (o/mail-item it)))
+                         (~'Outcome.mk ~(enc "World" (:world out)) ~(if accepted 'true 'false)))
+                    (~'rfl)))))))
+
+(certify-mail)
 (certify-samples)
 
 (deftest kernel-agrees-with-compiled-model

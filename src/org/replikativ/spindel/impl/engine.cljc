@@ -1289,7 +1289,11 @@
         supply (when-let [s (when (zero? (long (or (g w rw/W-SUPPLY-HOLD) 0))) (g w rw/W-SUPPLY))]
                  (s! w rw/W-SUPPLY nil)
                  (into {} (map (fn [[rid tag o as]] [rid {:tag tag :outcome (opaque-item w o) :aliases (opaque-item w as)}])) s))]
-    (aadd! (g w rw/W-LOG) (cond-> {:item item :accepted true} supply (assoc :supply supply)))
+    (let [deliveries (g w rw/W-MAIL-DELIVERIES)]
+      (when deliveries (s! w rw/W-MAIL-DELIVERIES nil))
+      (aadd! (g w rw/W-LOG) (cond-> {:item item :accepted true}
+                              supply (assoc :supply supply)
+                              deliveries (assoc :mail-deliveries deliveries))))
     item))
 
 (defn- observe-commit!
@@ -1938,6 +1942,13 @@
             (slot-fill! w a e res)))
         (invalidate! w e)))))
 
+(defn- log-mail-delivery! [w r index sending? v err?]
+  (let [result (cond err? :closed
+                     sending? (if v :accepted :refused)
+                     :else (intern-opaque! w v))]
+    (s! w rw/W-MAIL-DELIVERIES
+        (conj (or (g w rw/W-MAIL-DELIVERIES) []) [(id-of r) index result]))))
+
 (defn- fire-wait!
   "T9 on a wait edge: fills its activation's slot, or resolves the host
    promise; the edge is consumed (D2). `res`: the debtor's result unless
@@ -1947,13 +1958,20 @@
                            (debtor-result (rv w (g e rw/E-DEBTOR))))))
   ([w e res]
    (let [cred (rv w (g e rw/E-CRED))
+         sending? (and (logging? w) (some? (g e rw/E-PUT)))
          cb (when (host-cred? cred) (host-cb w e))]
      (unlink! w e)
      (if (and (some? cred) (not (host-cred? cred)) (act? cred))
        (let [r (rv w (g cred rw/A-RUN))]
          (when (and (identical? cred (rv w (g r rw/R-ACTV))) (run-current? w r)
                     (== rw/ACT-PARKED (gl r rw/R-ACT)))
-           (slot-fill! w cred e res)))
+           (slot-fill! w cred e res)
+           (when (and (logging? w) (mailbox? (rv w (g e rw/E-DEBTOR))))
+             (let [[result err?] (g cred rw/A-RESULT)
+                   select? (= :select (g cred rw/A-MODE))
+                   index (when select? (if err? (:arm-index (ex-data result)) (first result)))
+                   value (if (and select? (not err?)) (second result) result)]
+               (log-mail-delivery! w r index sending? value err?)))))
        (when (= (g e rw/E-ORIGIN) (g w rw/ID))         ; Z#45
          (aadd! (g w rw/W-CALLBACKS) [cb res]))))))
 
@@ -7039,12 +7057,14 @@
         (cond
           (and deliver? (available? x))
           (let [v (consume-ready! w x)]
+            (when (and (logging? w) (mailbox? x)) (log-mail-delivery! w r nil false v false))
             (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
             (k v))
 
           ;; Z#57: closed and empty, nothing can arrive (Z#53).
           (and deliver? (closed? x))
-          (do (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
+          (do (when (and (logging? w) (mailbox? x)) (log-mail-delivery! w r nil false nil true))
+              (commit! w [:take (g r rw/ID) (g x rw/ID) [:opaque k] aid])
               (ek (closed-ex)))
 
           :else
@@ -7129,6 +7149,7 @@
                              :else
                              (do (park-send! w x r v at aid k ek)
                                  nil))]
+            (when (and (logging? w) (some? status)) (log-mail-delivery! w r nil true status false))
             (commit! w [:put (id-of r) (id-of x) [:opaque v] [:opaque k] aid])
             (if (nil? status)
               (do (notify-blocked! owner 0) nil)
@@ -7201,6 +7222,9 @@
             ;; No peer in the indexes belongs to this choice until the
             ;; immediate decision fails. Registering arms never transfers.
             (when-not won (park-selection! w r operands at aid k ek))
+            (when (and (logging? w) won)
+              (let [[i [v err?]] won]
+                (log-mail-delivery! w r i (= :put (first (nth operands i))) v err?)))
             (commit! w [:select (id-of r)
                         (mapv (fn [[op x v]] (cond-> [op (id-of x)] (= :put op) (conj [:opaque v]))) operands)
                         [:opaque k] aid (first won)])
@@ -8460,7 +8484,8 @@
 
 (defn ^:no-doc submit!
   "Submits one mailbox put to the world's ingress and
-   returns a receipt. The item attempts admission once when it runs and
+   returns a host-local receipt. A receipt observes only the submission
+   to this world, even when shared with a fork. The item attempts admission once when it runs and
    settles to an offer status, including :full, :closed, :released or
    :sealed. Deref polls the receipt (:pending until decided) and rethrows
    unexpected errors. Use `on-receipt` to receive the result asynchronously."
@@ -11155,6 +11180,7 @@
      (s! c rw/W-PUB-WORLD nil)
      (s! c rw/W-PHASE nil)                    ; §5: never inherited
      (s! c rw/W-SUPPLY nil)
+     (s! c rw/W-MAIL-DELIVERIES nil)
      (s! c rw/W-SUPPLY-HOLD nil)
      (s! c rw/W-WATCHES (lt/index))
      (s! c rw/W-SWEEP-PENDING (hs/flag false))
