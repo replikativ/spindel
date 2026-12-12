@@ -619,14 +619,14 @@
                           (for [x (get by rw/T-SOURCE)
                                 :when (and (== rw/SRC-STREAM (long (f x rw/X-KIND))) (some? (f x rw/X-MAX)))]
                             [(id x) (let [state (f x rw/X-READ)
-                                         capacity (f x rw/X-MAX)]
-                                     (if (map? state)
-                                       (let [members (into (sorted-map)
-                                                           (for [[sid {:keys [read owner tail]}] (:members state)]
-                                                             [sid {:read read :owner (row-id owner) :tail (id (row-of tail))}]))]
-                                         {:capacity capacity :high (:high state) :subscribers members
-                                          :read (reduce min (:high state) (map :read (vals members)))})
-                                       {:capacity capacity :read state}))]))
+                                          capacity (f x rw/X-MAX)]
+                                      (if (map? state)
+                                        (let [members (into (sorted-map)
+                                                            (for [[sid {:keys [read owner tail]}] (:members state)]
+                                                              [sid {:read read :owner (row-id owner) :tail (id (row-of tail))}]))]
+                                          {:capacity capacity :high (:high state) :subscribers members
+                                           :read (reduce min (:high state) (map :read (vals members)))})
+                                        {:capacity capacity :read state}))]))
      :mailboxes (into (sorted-map)
                       (for [x (get by rw/T-SOURCE)
                             :when (== rw/SRC-MAILBOX (long (f x rw/X-KIND)))]

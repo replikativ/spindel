@@ -358,9 +358,9 @@
                  result (promise)]
              (with-held-gate [w :turn]
                (let [t (Thread. ^Runnable
-                                (fn []
-                                  (try (deliver result (sp/with-world w (sp/subscribe s)))
-                                       (catch Throwable e (deliver result e)))))]
+                        (fn []
+                          (try (deliver result (sp/with-world w (sp/subscribe s)))
+                               (catch Throwable e (deliver result e)))))]
                  (.start t)
                  (let [deadline (+ (System/nanoTime) 3000000000)]
                    (while (and (not= Thread$State/WAITING (.getState t))
