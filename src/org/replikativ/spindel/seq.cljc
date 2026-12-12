@@ -605,9 +605,10 @@
             (let [[tag next-st] (drive ops f st)]
               (case tag
                 :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
-                :need (if-let [[v nx] (await (:src next-st))]
-                        (recur (engine/advance-fold! (fed next-st v nx)))
-                        (recur (engine/advance-fold! (source-ended next-st))))))))))))
+                :need (let [ready (engine/advance-fold! next-st)]
+                        (if-let [[v nx] (await (:src ready))]
+                          (recur (fed ready v nx))
+                          (recur (source-ended ready))))))))))))
 
 (defn ^:no-doc transduce
   "A computation of reducing `src` through the Stage `xf` with `f`, as

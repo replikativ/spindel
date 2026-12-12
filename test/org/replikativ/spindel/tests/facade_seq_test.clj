@@ -279,16 +279,15 @@
                       (java.lang.ref.WeakReference. x))]
             (is (zero? @seen))
             (let [stop (sp/observe! c (fn [_ _]))]
-              (dotimes [i 127] (sp/append! s i))
-              (is (wait-until #(= 128 @seen)))
+              (is (wait-until #(= 1 @seen)))
               (is (collected? ref) "old payload dies while the fold is suspended")
               (stop))
             (sp/append! s :last)
             (sp/close! s)
-            (is (= 129 (sp/value c 5000 ::timeout)))
+            (is (= 2 (sp/value c 5000 ::timeout)))
             (sp/rerun! c)
-            (is (= 129 (sp/value c 5000 ::timeout)))
-            (is (= 129 @seen) "renewed demand reuses the consumed prefix")))
+            (is (= 2 (sp/value c 5000 ::timeout)))
+            (is (= 2 @seen) "renewed demand reuses the consumed prefix")))
         (finally (sp/release-world! w))))))
 
 (deftest interrupted-fold-resumes-independently-across-a-fork
