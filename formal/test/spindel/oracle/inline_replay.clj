@@ -1,19 +1,16 @@
 (ns spindel.oracle.inline-replay
-  "Check both sides of an offered statement in a real savepoint instance."
+  "Check inline recording and publication in a real savepoint instance."
   (:require [org.replikativ.spindel.compiler :as compiler]
             [org.replikativ.spindel.core :as core]
-            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.testing.verify :as verify]
             [org.replikativ.spindel.trace :as trace]
             [spindel.oracle :as oracle]))
 
 (core/defeffect score [[value] ctx]
-  (sp/publish-op :score value (sp/address value ctx)))
+  (trace/prepared-op (core/current-world) (:prepared ctx) value (sp/address value ctx)))
 
-(core/register-effect! `score (engine/registered-effect-handler `score)
-                       (fn [[value] ctx] (trace/inline-op :score value (sp/address value ctx))))
-(compiler/register-effect-preparer! `score (constantly {::compiler/statement-offer true}))
+(compiler/register-effect-preparer! `score (constantly :score))
 
 (defn- model []
   (core/task

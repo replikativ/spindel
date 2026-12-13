@@ -21,7 +21,6 @@
         ;; 0.1.73 preserves JVM case dispatch tables during inversion.
         ;; 0.1.74 emits sibling continuation helpers with bounded nesting, so
         ;; AOT class file names stay under the 255-byte limit.
-        ;; 0.1.75 supports statement offers with a shared CPS continuation.
         org.replikativ/partial-cps {:mvn/version "0.1.75"}
         ;; is.simm/partial-cps is the same library under its old coordinates: two
         ;; jars with one set of namespaces, whichever comes first on the classpath

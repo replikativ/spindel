@@ -4969,11 +4969,6 @@
         (let [k (g (rv w (anth l i)) rw/KEY)]
           (if (and (number? k) (== (long key) (long k))) i (recur (inc i))))))))
 
-(defn- packed-effect-key [site ord]
-  (if (< ord 1048576)
-    (+ (* (long site) 1048576) ord)
-    [site ord]))
-
 (defn- effect-key!
   "§8.2: a registered effect's occurrence key, the site and a per-run
    ordinal of that site; never keyed. Shares R-ORD with positional
@@ -4985,7 +4980,9 @@
   (let [ords (or (gm r rw/R-ORD) (let [m (hs/vmap)] (s! r rw/R-ORD m) m))
         ord (long (or (hs/mget ords site) 0))]
     (hs/mput! ords site (inc ord))
-    (packed-effect-key site ord)))
+    (if (< ord 1048576)
+      (+ (* (long site) 1048576) ord)
+      [site ord])))
 
 (defn- creation-key!
   "§5.2 (Z#82): the creation key of a creation at `site` in run `r`.
@@ -6524,7 +6521,7 @@
            (or (g w rw/W-INHERITED-WAITS) (pos? (acount (g w rw/W-READY))) (pos? (acount (g w rw/W-RESUME)))
                (pos? (acount (g w rw/W-START))) (pos? (acount (g w rw/W-CLEANUP)))))))
 
-(defn- offer-in-turn? [w]
+(defn- inline-in-turn? [w]
   ;; Give queued host commands and pending close requests a publication boundary.
   (and (hs/mpsc-empty? (ingress w))
        (not (with-close-lock w #(g w rw/W-CLOSE)))))
@@ -12714,7 +12711,7 @@
   (when-not (finalizer-refusal)
     (when-let [r (valid-run)]
       (let [w (processing-world*)]
-        (when (and (offer-in-turn? w) (nil? (savepoint-refusal w r))) w)))))
+        (when (and (inline-in-turn? w) (nil? (savepoint-refusal w r))) w)))))
 
 (defn ^:no-doc savepoint-effect!
   "S1 `(savepoint site payload)`: with a handler for `site`, the run arms a
@@ -13128,27 +13125,14 @@
    [:savepoint site payload {:address a}] (S1, multi-shot; the
    three-element op publishes with address nil). Any other op settles
    `:org.replikativ.spindel.core/invalid :effect` through the body's
-  error path. An optional `offer` accepts the same arguments and context.
-  It returns truthy after performing an effect whose result is discarded or
-  nil to decline without changes. An offer must finish in the current slice
-  and preserve the effect's required ordering. An effect whose ordering
-  requires a separate turn should decline. Bodies compiled before the registration
-  do not see the effect."
-  ([sym handler] (register-effect! sym handler nil))
-  ([sym handler offer]
-   (swap! effect-handlers assoc sym
-          (if offer
-            (vary-meta handler assoc :org.replikativ.spindel.compiler/offer offer
-                       :org.replikativ.spindel.compiler/registered-handler handler)
-            handler))
-   #?(:clj (swap! ms/extra-breakpoints assoc sym `bp-custom))
-   sym))
+   error path. Bodies compiled before registration do not see the effect."
+  [sym handler]
+  (swap! effect-handlers assoc sym handler)
+  #?(:clj (swap! ms/extra-breakpoints assoc sym `bp-custom))
+  sym)
 
-(defn ^:no-doc registered-effect-handler
-  "The handler declared for a resolved effect, before compiler adapters."
-  [sym]
-  (let [handler (get @effect-handlers sym)]
-    (or (:org.replikativ.spindel.compiler/registered-handler (meta handler)) handler)))
+(defn ^:no-doc registered-effect-handler [sym]
+  (get @effect-handlers sym))
 
 (defn- effect-op
   "R3: `op`, a registered effect handler's result, as `[tag x y address]`
@@ -13173,22 +13157,6 @@
   (cond-> {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
            :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)}
     (some? prepared) (assoc :prepared prepared)))
-
-(defn ^:no-doc offer-custom-effect! [sym args site prepared]
-  (when-let [offer (:org.replikativ.spindel.compiler/offer (meta (get @effect-handlers sym)))]
-    (when-not (or (finalizer-refusal) (get @effect-checks sym))
-      (when-let [r (valid-run)]
-        (when (offer-in-turn? (processing-world*))
-          (let [ord (long (or (some-> (gm r rw/R-ORD) (hs/mget site)) 0))
-                key (packed-effect-key site ord)
-                accepted? (try
-                            (offer args (effect-context sym r site key prepared))
-                            (catch #?(:clj Throwable :cljs :default) error
-                              (effect-key! r site)
-                              (throw error)))]
-            (when accepted?
-              (effect-key! r site)
-              true)))))))
 
 (defn ^:no-doc custom-effect!
   ([sym args site k ek]
@@ -13271,32 +13239,15 @@
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-external [ctx r e]
        (fn [args] (let [[f] (arity! ctx 'external args)] `(external-effect! ~f ~r ~e))))
      (declare site-of)
-     (defn- prepare-custom-effect [{:keys [env effect-preparations]} sym site form]
-       (let [key [sym site env]
-             prepared (when effect-preparations
-                        (.get ^java.util.IdentityHashMap effect-preparations form))]
-         (if-let [entry (find prepared key)]
-           (val entry)
-           (let [data (compiler/prepare-effect {:effect sym :site site :form form :env env})]
-             (when effect-preparations
-               (.put ^java.util.IdentityHashMap effect-preparations form (assoc prepared key data)))
-             data))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
        (let [{:keys [env form]} ctx
              sym (ms/canonical (ioc/var-name env (first form)))
              site (site-of form)
-             prepared (prepare-custom-effect ctx sym site form)]
+             prepared (compiler/prepare-effect {:effect sym :site site :form form :env env})]
          (fn [args]
            (if (some? prepared)
              `(custom-effect! '~sym [~@args] ~site ~r ~e '~prepared)
              `(custom-effect! '~sym [~@args] ~site ~r ~e)))))
-     (defn- statement-offer [{:keys [env breakpoints] :as ctx} form]
-       (let [sym (ms/head-name env (first form))]
-         (when (= `bp-custom (get breakpoints sym))
-           (let [site (site-of form)
-                 prepared (prepare-custom-effect ctx sym site form)]
-             (when (:org.replikativ.spindel.compiler/statement-offer prepared)
-               (fn [args] `(offer-custom-effect! '~sym [~@args] ~site '~prepared)))))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [ctx r e]
        (fn [args] (let [[ms] (arity! ctx 'sleep args)] `(sleep-effect! ~ms ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [ctx r e]
@@ -13344,9 +13295,7 @@
        ([env body task-body?]
         (let [r (gensym "r") e (gensym "e")
               effects (cond-> (ms/effects) task-body? (assoc `append-site! `bp-append))
-              params {:r r :e e :env env :breakpoints effects :opaque-scopes ms/opaque-scopes
-                      :effect-preparations (java.util.IdentityHashMap.)
-                      :statement-offer statement-offer}]
+              params {:r r :e e :env env :breakpoints effects :opaque-scopes ms/opaque-scopes}]
           `(fn [~r ~e] ~(ioc/invert params (register-finally env (cons 'do body) task-body?))))))
      (defn- inputs-form
        "The captured values as an array, built without an intermediate vector."

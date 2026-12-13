@@ -63,15 +63,11 @@
       (is (false? (deref pending 3000 ::timeout))))
     ((sp/close-op s) identity identity)))
 
-(defn- try-inline [[payload] ctx]
-  (trace/inline-op :offer payload (sp/address :offered ctx)))
+(core/defeffect offer-inline [[payload] ctx]
+  (or (trace/prepared-op (core/current-world) (:prepared ctx) payload (sp/address :offered ctx))
+      [:value payload]))
 
-(core/defeffect offer-inline [[payload :as args] ctx]
-  (or (try-inline args ctx)
-      (sp/publish-op :offer payload (sp/address :offered ctx))))
-
-(core/register-effect! `offer-inline (engine/registered-effect-handler `offer-inline) try-inline)
-(compiler/register-effect-preparer! `offer-inline (constantly {::compiler/statement-offer true}))
+(compiler/register-effect-preparer! `offer-inline (constantly :offer))
 
 (deftest inline-replay-shares-recording-and-falls-back-at-frontier
   (let [w (core/world)
@@ -190,37 +186,28 @@
   (when (zero? i) (throw (ex-info "Probe failed" {}))))
 
 (core/register-effect! `prepared-probe
-                       (fn [[i events _] ctx] (record-probe i events ctx) [:value nil])
-                       (fn [[i events admit?] ctx] (when admit? (record-probe i events ctx) true)))
+                       (fn [[i events] ctx] (record-probe i events ctx) [:value nil]))
 
-(def ^:private preparations (atom 0))
+(compiler/register-effect-preparer! `prepared-probe (constantly :prepared))
 
-(compiler/register-effect-preparer! `prepared-probe
-                                    (fn [_] {::compiler/statement-offer true :revision (swap! preparations inc)}))
-
-(defn- probe-task [admit? events]
-  (task
-   (dotimes [i 2]
-     (try (prepared-probe i events admit?)
-          nil
-          (catch clojure.lang.ExceptionInfo _ (swap! events conj :caught))))
-   :finished))
-
-(deftest throwing-offer-consumes-the-ordinary-occurrence-key
-  (let [run (fn [admit?]
-              (let [events (atom [])
-                    w (core/world)]
-                (try
-                  (is (= :finished (core/value (core/with-world w (probe-task admit? events)) 5000 ::timeout)))
-                  @events
-                  (finally
-                    (core/release-world! w)
-                    (is (core/await-complete w 5000 false))))))
-        [[first-key first-prepared] caught [next-key next-prepared] :as ordinary] (run false)]
-    (is (= :caught caught))
-    (is (not= first-key next-key))
-    (is (= 1 @preparations (:revision first-prepared) (:revision next-prepared)))
-    (is (= ordinary (run true)))))
+(deftest throwing-prepared-effect-consumes-its-occurrence-key
+  (let [events (atom [])
+        w (core/world)]
+    (try
+      (let [t (core/with-world w
+                (task
+                 (dotimes [i 2]
+                   (try (prepared-probe i events)
+                        (catch clojure.lang.ExceptionInfo _ (swap! events conj :caught))))
+                 :finished))]
+        (is (= :finished (core/value t 5000 ::timeout)))
+        (let [[[first-key first-prepared] caught [next-key next-prepared]] @events]
+          (is (= :caught caught))
+          (is (not= first-key next-key))
+          (is (= :prepared first-prepared next-prepared))))
+      (finally
+        (core/release-world! w)
+        (is (core/await-complete w 5000 false))))))
 
 (deftest constrained-policy-fixes-addresses
   (let [w (core/world) s (sp/open! w)

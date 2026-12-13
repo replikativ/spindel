@@ -11,7 +11,7 @@
 #?(:clj
    (defmacro prepare-echo []
      (compiler/register-effect-preparer!
-      'abi-consumer.fixture/echo (constantly {:org.replikativ.spindel.compiler/statement-offer true}))
+      'abi-consumer.fixture/echo (constantly :echo))
      nil))
 
 (defn router

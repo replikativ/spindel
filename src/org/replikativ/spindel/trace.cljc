@@ -87,13 +87,16 @@
                            (:savepoint/site sp) (:savepoint/address sp)
                            (:savepoint/payload sp) (:savepoint/seq sp) decision anchor))
 
-(defn ^:no-doc inline-op
-  "Offer an unanchored effect occurrence to the active trace handler in the
-  current world turn. Returns a value op if recorded, or nil to publish."
-  [site payload address]
-  (when-let [w (engine/inline-savepoint-world)]
-    (when-let [decide (::inline (meta (sp/handler-for w site)))]
-      (decide w site payload address))))
+(defn ^:no-doc prepared-op
+  "Resolve a prepared site in the current world. Return a value op for an
+  admitted inline decision, a publication op for any other handled site,
+  or nil when the caller must supply its unhandled semantics."
+  [w site payload address]
+  (when-let [handler (sp/handler-for w site)]
+    (or (when-let [decide (::inline (meta handler))]
+          (when (identical? w (engine/inline-savepoint-world))
+            (decide w site payload address)))
+        (sp/publish-op site payload address))))
 
 (defn- inline-site! [live w site payload address]
   (when-let [inline (:inline @live)]
