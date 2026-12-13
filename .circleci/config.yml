@@ -247,6 +247,7 @@ jobs:
             '{:mailbox? true}'
             '{:stream-credit? true}'
             '{:fork-write? true}'
+            '{:inline-replay? true}'
             '{:count 32 :seconds 300}'
             '{:determinism? true :count 32 :seconds 300}'
             '{:pool :cycle :count 16 :seconds 300}'

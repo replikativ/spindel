@@ -21,6 +21,7 @@
             [org.replikativ.spindel.impl.host :as hs]
             [replikativ.logging :as log]
             [org.replikativ.spindel.impl.lifetime :as lt]
+            #?(:clj [org.replikativ.spindel.compiler :as compiler])
             [is.simm.partial-cps.runtime :as pr]
             #?(:clj [is.simm.partial-cps.ioc :as ioc])
             #?(:clj [org.replikativ.spindel.impl.cps :as ms]))
@@ -2981,6 +2982,17 @@
   (let [r (processing-run*)]
     (when-not r (throw (invalid-ex :outside-body "effect outside a body")))
     (when (and (g r rw/R-SLICE) (not (== rw/ACT-DONE (gl r rw/R-ACT)))) r)))
+
+(defn ^:no-doc isolated-task-turn?
+  "A running task with no other live runs or pending lexical finalizers in
+  its world. For a compiler which can replace an unobservable child call."
+  []
+  (when-let [r (processing-run*)]
+    (let [w (processing-world*)]
+      (and (g r rw/R-SLICE)
+           (== 1 (gl w rw/W-RUNS))
+           (zero? (fins r))
+           (not (comp? (rv w (g r rw/R-OF))))))))
 
 (defn- unwind!
   "An effect of a cancelled run: with open finally regions the body unwinds
@@ -6508,6 +6520,11 @@
       (and (not (g w rw/W-UNBORN))          ; E4: an unborn instance's work waits
            (or (g w rw/W-INHERITED-WAITS) (pos? (acount (g w rw/W-READY))) (pos? (acount (g w rw/W-RESUME)))
                (pos? (acount (g w rw/W-START))) (pos? (acount (g w rw/W-CLEANUP)))))))
+
+(defn- inline-in-turn? [w]
+  ;; Give queued host commands and pending close requests a publication boundary.
+  (and (hs/mpsc-empty? (ingress w))
+       (not (with-close-lock w #(g w rw/W-CLOSE)))))
 
 (defn- drain-due?
   "Work for a drainer: queued work, or a deferred T21 finish whose
@@ -12682,6 +12699,20 @@
   (install! (fn []) (constantly w) #(g % rw/W-SP-HANDLERS) #(s! %1 rw/W-SP-HANDLERS %2) #(merge % table))
   w)
 
+(defn- savepoint-refusal [w r]
+  (cond
+    (comp? (rv w (g r rw/R-OF))) (invalid-ex :effect "savepoint in a computation body is not supported")
+    (> (long (or (aget (ctx) 2) 0)) 1) (invalid-ex :effect "savepoint in a nested slice is not supported yet")
+    (g w rw/W-RELEASED) (released-ex)))
+
+(defn ^:no-doc inline-savepoint-world
+  "The active world when its running body can publish a handled savepoint."
+  []
+  (when-not (finalizer-refusal)
+    (when-let [r (valid-run)]
+      (let [w (processing-world*)]
+        (when (and (inline-in-turn? w) (nil? (savepoint-refusal w r))) w)))))
+
 (defn ^:no-doc savepoint-effect!
   "S1 `(savepoint site payload)`: with a handler for `site`, the run arms a
    savepoint resource and parks on it (T17), and a publication is offered to
@@ -12703,27 +12734,25 @@
             (let [w (processing-world*)
                   handlers (g w rw/W-SP-HANDLERS)
                   h (or (get handlers site) (get handlers :default))]
-              (cond
-                (nil? h) (k payload)
-                (comp? (rv w (g r rw/R-OF))) (ek (invalid-ex :effect "savepoint in a computation body is not supported"))
-                (> (long (or (aget (ctx) 2) 0)) 1) (ek (invalid-ex :effect "savepoint in a nested slice is not supported yet"))
-                (g w rw/W-RELEASED) (ek (released-ex))
-                :else
-                (arm-and-park! r :savepoint k ek
-                               (fn [w z]
+              (if (nil? h)
+                (k payload)
+                (if-let [refusal (savepoint-refusal w r)]
+                  (ek refusal)
+                  (arm-and-park! r :savepoint k ek
+                                 (fn [w z]
                          ;; the basis is a fork of this commit that is never run, only forked;
                          ;; its run continues with the frame live at the effect
-                                 (s! (rv w r) rw/R-BIND (thread-frame))
-                                 (let [basis (fork-world* w)
+                                   (s! (rv w r) rw/R-BIND (thread-frame))
+                                   (let [basis (fork-world* w)
                                        ;; S1: never run, never changed. Unborn (E4) before it is
                                        ;; published, so neither maintenance nor any handoff runs its
                                        ;; copied work; frozen, so no host operation reaches it
                                        ;; (activate!, swap-world!, send-world!, ...)
-                                       _ (s! basis rw/W-UNBORN true)
-                                       _ (s! basis rw/W-SHUT :frozen)
-                                       _ (publish-world! basis)
-                                       pub (publication w (id-of z) site payload address basis
-                                                        (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
+                                         _ (s! basis rw/W-UNBORN true)
+                                         _ (s! basis rw/W-SHUT :frozen)
+                                         _ (publish-world! basis)
+                                         pub (publication w (id-of z) site payload address basis
+                                                          (boolean (g (rv w (g (rv w r) rw/R-OF)) rw/K-LOCAL)))]
                                    ;; the publication ends with its run (its state, its
                                    ;; strong world reference); only this world's copy
                                    ;; holds it (F1), set after the basis was cut. The cell
@@ -12732,11 +12761,11 @@
                                    ;; a strong one keeps the basis, and through its token
                                    ;; this row, reachable while `w` lives (P pins only its
                                    ;; basis pages, §8.2)
-                                   (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub)
-                                                                       (hs/weak (.-cell ^Publication pub))]})
+                                     (set-ctl! w (rv w z) {:publication [(.-state ^Publication pub)
+                                                                         (hs/weak (.-cell ^Publication pub))]})
                            ;; the parent's own copy of the run keeps no slice (it is parked)
-                                   (set-active! (rv w r))
-                                   (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]]))))))
+                                     (set-active! (rv w r))
+                                     (aadd! (g w rw/W-CALLBACKS) [(fn [_ _] (h pub)) [nil false]])))))))
             (unwind! ek))))
 
 (defn ^:no-doc savepoint [_ _] (throw (invalid-ex :outside-body "savepoint outside a body")))
@@ -13090,17 +13119,20 @@
    and `:path` (§8.2 addresses), and `:run`: an opaque equality token,
    non-nil, equal throughout one run and distinct across successive runs
    of the same frame in a world (its representation is unspecified).
-   `:effect-index` is diagnostic. `op` is one of [:value v], [:error e],
+   `:effect-index` is diagnostic. A compiler preparation, when present, is
+   passed as `:prepared`. `op` is one of [:value v], [:error e],
    [:external f] (R2), [:await h], [:savepoint site payload] or
    [:savepoint site payload {:address a}] (S1, multi-shot; the
    three-element op publishes with address nil). Any other op settles
    `:org.replikativ.spindel.core/invalid :effect` through the body's
-   error path. Bodies compiled before the registration do not see
-   the effect."
+   error path. Bodies compiled before registration do not see the effect."
   [sym handler]
   (swap! effect-handlers assoc sym handler)
   #?(:clj (swap! ms/extra-breakpoints assoc sym `bp-custom))
   sym)
+
+(defn ^:no-doc registered-effect-handler [sym]
+  (get @effect-handlers sym))
 
 (defn- effect-op
   "R3: `op`, a registered effect handler's result, as `[tag x y address]`
@@ -13121,32 +13153,38 @@
                      nil)
         nil))))
 
+(defn- effect-context [sym r site key prepared]
+  (cond-> {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
+           :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)}
+    (some? prepared) (assoc :prepared prepared)))
+
 (defn ^:no-doc custom-effect!
-  [sym args site k ek]
-  (if-let [refusal (finalizer-refusal)]
-    (ek refusal)
-    (if-let [r (valid-run)]
-      (let [h (or (get @effect-handlers sym)
-                  (throw (invalid-ex :effect "unregistered effect" {:op sym})))
-            ;; [thrown] or nil: CLJS may throw nil or false
-            refusal (when-let [check (get @effect-checks sym)]
-                      (try (check args) nil (catch #?(:clj Throwable :cljs :default) t [t])))]
-        (if refusal
-          (ek (nth refusal 0))
-          ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
-          (let [key (effect-key! r site)
-                op (try (h args {:effect sym :site site :run (g r rw/ID) :effect-index (gl r rw/R-EIDX)
-                                 :key key :frame (frame-of (rv (processing-world*) (g r rw/R-OF))) :path (g r rw/R-PATH)})
-                        (catch #?(:clj Throwable :cljs :default) t [:error t]))]
-            (if-let [[tag x y address] (effect-op op)]
-              (case tag
-                :value (k x)
-                :error (ek x)
-                :external (external-effect! x k ek)
-                :savepoint (savepoint-effect! x y address k ek)
-                :await (await-effect! x k ek))
-              (ek (invalid-ex :effect "an effect handler returned no op" {:op sym :value op}))))))
-      (unwind! ek))))
+  ([sym args site k ek]
+   (custom-effect! sym args site k ek nil))
+  ([sym args site k ek prepared]
+   (if-let [refusal (finalizer-refusal)]
+     (ek refusal)
+     (if-let [r (valid-run)]
+       (let [h (or (get @effect-handlers sym)
+                   (throw (invalid-ex :effect "unregistered effect" {:op sym})))
+             ;; [thrown] or nil: CLJS may throw nil or false
+             refusal (when-let [check (get @effect-checks sym)]
+                       (try (check args) nil (catch #?(:clj Throwable :cljs :default) t [t])))]
+         (if refusal
+           (ek (nth refusal 0))
+           ;; §8.2 addresses: counted on entry, before a savepoint freezes the run
+           (let [key (effect-key! r site)
+                 op (try (h args (effect-context sym r site key prepared))
+                         (catch #?(:clj Throwable :cljs :default) t [:error t]))]
+             (if-let [[tag x y address] (effect-op op)]
+               (case tag
+                 :value (k x)
+                 :error (ek x)
+                 :external (external-effect! x k ek)
+                 :savepoint (savepoint-effect! x y address k ek)
+                 :await (await-effect! x k ek))
+               (ek (invalid-ex :effect "an effect handler returned no op" {:op sym :value op}))))))
+       (unwind! ek)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Body macros (partial-cps)
@@ -13202,10 +13240,14 @@
        (fn [args] (let [[f] (arity! ctx 'external args)] `(external-effect! ~f ~r ~e))))
      (declare site-of)
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-custom [ctx r e]
-       (let [form (:form ctx)
-             sym (ms/canonical (ioc/var-name (:env ctx) (first form)))
-             site (site-of form)]
-         (fn [args] `(custom-effect! '~sym [~@args] ~site ~r ~e))))
+       (let [{:keys [env form]} ctx
+             sym (ms/canonical (ioc/var-name env (first form)))
+             site (site-of form)
+             prepared (compiler/prepare-effect {:effect sym :site site :form form :env env})]
+         (fn [args]
+           (if (some? prepared)
+             `(custom-effect! '~sym [~@args] ~site ~r ~e '~prepared)
+             `(custom-effect! '~sym [~@args] ~site ~r ~e)))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-sleep [ctx r e]
        (fn [args] (let [[ms] (arity! ctx 'sleep args)] `(sleep-effect! ~ms ~r ~e))))
      (defn ^:no-doc ^:is.simm.partial-cps.ioc/eager-arguments bp-consume [ctx r e]
@@ -13265,7 +13307,7 @@
               ~@(map-indexed (fn [i x] `(aset ~a ~i ~x)) frees)
               ~a))))
      (defn- site-of [form]
-       (bit-and 0x3fffffff (hash [(str *ns*) (:line (meta form)) (:column (meta form))])))
+       (compiler/site-id *ns* form))
      (defmacro ^:no-doc spin
        "A cached reactive computation (T3). Inside a body it is created in the
         running computation's basis and adopted by later runs."
