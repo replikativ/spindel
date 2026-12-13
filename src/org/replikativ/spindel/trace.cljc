@@ -98,17 +98,38 @@
             (decide w site payload address)))
         (sp/publish-op site payload address))))
 
+(defn- apply-update [state k v]
+  (if (and (keyword? k) (= "savepoint" (namespace k)))
+    (reduced nil)
+    (assoc state k v)))
+
+(defn- apply-decision-field [state k v]
+  (case k
+    (:value :note) state
+    :updates (or (when (map? v) (reduce-kv apply-update state v)) (reduced nil))
+    (reduced nil)))
+
+(defn- inline-proposal [inline state site payload address]
+  ;; A speculative scorer cannot raise into the model's catch clause.
+  ;; Leave recording and commit outside the fallback boundary.
+  (try
+    (let [decision (inline state site payload address)]
+      (when (and (map? decision) (contains? decision :value))
+        (when-let [candidate (reduce-kv apply-decision-field state decision)]
+          [candidate decision])))
+    (catch #?(:clj Throwable :cljs :default) _ nil)))
+
 (defn- inline-site! [live w site payload address]
   (when-let [inline (:inline @live)]
     (let [state (engine/world-state w)]
       ;; Let the normal driver report duplicate addresses on its error path.
       (when-not (contains? (get-in state [:savepoint/trace :trace/entries]) address)
-        (when-let [decision (inline state site payload address)]
+        (when-let [[candidate decision] (inline-proposal inline state site payload address)]
           ;; A close or another command can arrive while the policy scores.
           (when (engine/inline-savepoint-world)
             (let [sequence (inc (get state :savepoint/seq 0))]
               (engine/reset-world!
-               w (-> (get decision :state state)
+               w (-> candidate
                      (assoc :savepoint/seq sequence)
                      (update :savepoint/trace add-entry site address payload sequence decision nil)))
               [:value (:value decision)])))))))
@@ -198,7 +219,11 @@
   `trace` is not changed. Options as for `run`, and `:seed`.
   The experimental `:inline` callback `(fn [state site payload address])`
   may decide a site offered by an effect in the current turn.
-  Return nil to publish or a decision with an optional updated `:state`.
+  Return nil to publish, or {:value v} with optional :note and :updates.
+  :updates is a map of top-level application state entries to associate.
+  Keys in the savepoint keyword namespace are reserved. An invalid decision
+  or a throw declines the optimization. The ordinary policy is authoritative
+  and may score again. Its failures reject replay outside the model.
   An inline decision is recorded in the current slice and waives the anchor
   for that occurrence. The callback must be synchronous and free of effects.
   A queued host command or pending close can cause refusal even after the

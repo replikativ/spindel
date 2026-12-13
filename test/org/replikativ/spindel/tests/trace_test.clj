@@ -81,8 +81,8 @@
         policy (fn [sp old]
                  (swap! published conj (:savepoint/address sp))
                  (trace/payload-policy sp old))
-        inline (fn [state _ payload _]
-                 {:value payload :state (assoc state ::recorded payload)})]
+        inline (fn [_ _ payload _]
+                 {:value payload :updates {::recorded payload}})]
     (try
       (let [[status candidate]
             (run-op (trace/replay initial :start policy {:inline inline}))]
@@ -105,6 +105,46 @@
         (is (= [:start :offered] @published))
         (is (sp/pending? (:trace/pending parked)))
         (is (nil? (core/get-in-world (:trace/world parked) [::recorded]))))
+      (finally
+        (is (= :ok (first (run-op (sp/close-op session)))))
+        (core/release-world! w)
+        (is (core/await-complete w 5000 false))))))
+
+(deftest inline-failures-publish-without-changing-state-or-entering-model-catch
+  (let [w (core/world)
+        session (sp/open! w)
+        model (fn []
+                (task
+                 (sp/savepoint :choose 0 {:id :start})
+                 [(try (offer-inline 1) (catch Throwable _ :caught))
+                  (sp/savepoint :choose 2 {:id :end})]))
+        [_ initial] (run-op (trace/run session model trace/payload-policy))
+        error (ex-info "bad score" {})
+        throws (fn [& _] (throw error))
+        policy (fn [sp old]
+                 (if (= :offered (:savepoint/address sp))
+                   (throw error)
+                   (trace/payload-policy sp old)))]
+    (try
+      (doseq [opts [nil {:inline throws}]]
+        (let [[status failure] (run-op (trace/replay initial :start policy opts))]
+          (is (= :err status))
+          (is (identical? error failure))))
+      (doseq [inline [throws
+                      (constantly {:value :wrong :state {:score 1}})
+                      (constantly {:updates {::score 1}})
+                      (constantly {:value :wrong :updates [::score 1]})
+                      (constantly {:value :wrong :updates {::score 1} :unknown true})
+                      (constantly {:value :wrong :updates {::score 1 :savepoint/handlers nil}})
+                      (constantly {:value :wrong :updates {:savepoint/trace nil}})
+                      (constantly {:value :wrong :updates {:savepoint/seq 99}})]]
+        (let [[status result] (run-op (trace/replay initial :start trace/payload-policy {:inline inline}))]
+          (is (= :ok status))
+          (when (= :ok status)
+            (is (= [1 2] (:trace/result result)))
+            (is (= [:start :offered :end] (:trace/order result)))
+            (is (sp/anchor? (get-in result [:trace/entries :offered :savepoint])))
+            (is (nil? (core/get-in-world (:trace/world result) [::score]))))))
       (finally
         (is (= :ok (first (run-op (sp/close-op session)))))
         (core/release-world! w)
