@@ -99,7 +99,8 @@
         (sp/publish-op site payload address))))
 
 (defn- apply-update [state k v]
-  (if (and (keyword? k) (= "savepoint" (namespace k)))
+  (if (or (engine/handle? v)
+          (and (keyword? k) (= "savepoint" (namespace k))))
     (reduced nil)
     (assoc state k v)))
 
@@ -221,7 +222,8 @@
   may decide a site offered by an effect in the current turn.
   Return nil to publish, or {:value v} with optional :note and :updates.
   :updates is a map of top-level application state entries to associate.
-  Keys in the savepoint keyword namespace are reserved. An invalid decision
+  Use a world-ref for a handle. Direct handle values and keys in the
+  savepoint keyword namespace are refused. An invalid decision
   or a throw declines the optimization. The ordinary policy is authoritative
   and may score again. Its failures reject replay outside the model.
   An inline decision is recorded in the current slice and waives the anchor

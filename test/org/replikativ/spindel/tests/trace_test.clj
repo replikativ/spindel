@@ -150,6 +150,37 @@
         (core/release-world! w)
         (is (core/await-complete w 5000 false))))))
 
+(deftest inline-updates-require-world-neutral-references
+  (let [w (core/world)
+        signal (core/signal w 42)
+        ref (core/world-ref signal)
+        session (sp/open! w)
+        model (fn [] (task (sp/savepoint :choose 0 {:id :start}) (offer-inline 1)))
+        [_ initial] (run-op (trace/run session model trace/payload-policy))
+        replay (fn [v]
+                 (run-op (trace/replay initial :start trace/payload-policy
+                                       {:inline (constantly {:value 1 :updates {::score 2 ::saved v}})})))]
+    (try
+      (let [[status result] (replay signal)
+            child (:trace/world result)]
+        (is (= :ok status))
+        (is (sp/anchor? (get-in result [:trace/entries :offered :savepoint])))
+        (is (nil? (core/get-in-world child [::score])))
+        (is (nil? (core/get-in-world child [::saved]))))
+      (let [[status result] (replay ref)
+            child (:trace/world result)]
+        (is (= :ok status))
+        (is (nil? (get-in result [:trace/entries :offered :savepoint])))
+        (is (= 2 (core/get-in-world child [::score])))
+        (let [copy (core/resolve-ref child (core/get-in-world child [::saved]))]
+          (core/write! copy 43)
+          (is (= 43 (core/value copy)))
+          (is (= 42 (core/value signal)))))
+      (finally
+        (is (= :ok (first (run-op (sp/close-op session)))))
+        (core/release-world! w)
+        (is (core/await-complete w 5000 false))))))
+
 (deftest inline-replay-preserves-savepoint-domain-errors
   (let [w (core/world)
         session (sp/open! w)
