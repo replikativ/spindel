@@ -82,7 +82,7 @@
   ;; EdgeRow.cont
   cont-restart 0
   ;; ActRow.mode
-  am-one 0  am-all 1  am-any 2
+  am-one 0  am-all 1  am-any 2  am-select 3
   ;; ResRow.phase
   rp-armed 0  rp-fired 1  rp-cancelling 2
   ;; SourceRow.kind
@@ -149,7 +149,7 @@
   (rtask Nat) (next Nat) (tail Nat) (fail Bool) (max Nat))
 (a/structure EdgeRow []
   (id Nat) (kind Nat) (creditor Nat) (debtor Nat) (cont Nat) (at Nat) (phase Nat)
-  (marked Bool) (has-seen Bool) (seen Nat) (has-base Bool) (base-value Nat) (base-version Nat))
+  (marked Bool) (has-seen Bool) (seen Nat) (has-base Bool) (base-value Nat) (base-version Nat) (send-code Nat))
 (a/structure ActRow []
   (id Nat) (run Nat) (mode Nat) (members (List Member)) (slots (List RunResult))
   (remaining Nat) (cont Nat) (spawned (List Nat)))

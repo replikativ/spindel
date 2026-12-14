@@ -38,6 +38,7 @@
 (def gen-case
   (gen/hash-map :comps (gen/vector gen-comp 0 3)
                 :tasks (gen/vector gen-task 0 3)
+                :capacity (gen/elements [0 1 :unbounded])
                 :prefix (gen/vector gen-op 0 5)
                 :ops-p (gen/vector gen-op 0 5)
                 :ops-a (gen/vector gen-op 0 5)
@@ -84,11 +85,11 @@
                        :write (do (core/write! (nth sigs a) b) (conj acc [:w a b]))
                        :spawn (let [d (nth defs a)] (conj acc [:sub (await (task [:in (await d)]))])))))))))
 
-(defn- build [w {:keys [comps tasks]}]
+(defn- build [w {:keys [comps tasks capacity]}]
   (core/with-world w
     (let [h {:sigs (vec (repeatedly n-sig #(core/signal 0)))
              :defs (vec (repeatedly n-def core/deferred))
-             :mb (core/mailbox)}
+             :mb (core/mailbox {:capacity capacity})}
           cs (mapv #(make-comp h %) comps)]
       (doseq [c cs] (core/observe! c (fn [_ _])))      ; keep them live
       (assoc h :comps cs :tasks (mapv #(make-task h %) tasks)))))

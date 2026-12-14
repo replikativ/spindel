@@ -81,7 +81,7 @@
 (defn add-act [w run members]
   (add-row w s/act-ins #(s/->ActRow % run s/am-one (vec (map-indexed (fn [i m] (s/->Member m i)) members)) (vec (repeat (count members) (s/->RunResult s/res-none 0))) (count members) 77 [])))
 (defn edge-row [kind creditor debtor]
-  (s/->EdgeRow 0 kind creditor debtor s/cont-restart 0 s/ph-armed false false 0 false 0 0))
+  (s/->EdgeRow 0 kind creditor debtor s/cont-restart 0 s/ph-armed false false 0 false 0 0 0))
 (defn add-edge [w kind creditor debtor]
   (let [id (:next-id w)] [id (e/insert-edge-fresh w (edge-row kind creditor debtor))]))
 (defn set-comp-run [w c r]

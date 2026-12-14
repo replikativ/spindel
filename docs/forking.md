@@ -13,9 +13,8 @@ owner who can discard it.
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.spindel.core :as sp
              :refer [world set-default-world! release-world! fork! in-world
-                     signal spin track value
-                     seal! diff merge!]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+                     signal spin track
+                     seal! diff merge!]]))
 
 (def parent (world))
 (set-default-world! parent)
@@ -25,15 +24,15 @@ owner who can discard it.
 
 ```clojure
 (let [counter (signal 3)
-      doubled (spin (* 2 (iv/get-new (track counter))))
+      doubled (spin (* 2 (:new (track counter))))
       child   (fork! parent)]
   (try
     (let [child-counter (in-world child counter)
           child-doubled (in-world child doubled)]
       (reset! counter 4)
-      (let [inherited (value child-doubled)]
+      (let [inherited @child-doubled]
         (reset! child-counter 5)
-        [(value doubled) inherited (value child-doubled)]))
+        [@doubled inherited @child-doubled]))
     (finally (release-world! child))))
 ;; => [8 6 10]
 ```
@@ -78,7 +77,7 @@ finished.
     (seal! child)
     [(first (vals (diff child)))
      (merge! parent child)
-     (value quantity)]
+     @quantity]
     (finally (release-world! child))))
 ;; => [{:base 3, :value 5} true 5]
 ```

@@ -1,14 +1,14 @@
 # Spindel Engine Formalism
 
-This document records the earlier runtime design. For the current engine, [the specification](engine-spec.md) states the current contract, and [the engine overview](engine.md) explains which earlier laws carry forward.
+This document records the earlier runtime design. For the current engine, [the specification](../engine-spec.md) states the current contract, and [the engine overview](../engine.md) explains which earlier laws carry forward.
 
 A formal account of the spindel reactive engine: its algebraic
 properties, flow-chart diagrams, and a correctness argument per
 reactive composition.
 
-This doc does not re-explain the model — [`concepts.md`](concepts.md)
+This doc does not re-explain the model — [`concepts.md`](../concepts.md)
 teaches signals, spins, `track`/`await`, checkpoints, and the drain
-queue, and [`engine.md`](engine.md) covers the implementation (state
+queue, and [`engine.md`](../engine.md) covers the implementation (state
 shape, addressing, CPS/trampoline, executors, overlay backend). This
 doc *formalizes* what those teach: every claim is stated as a law and
 classified **Holds** (with the enforcing code), **Conjectured**

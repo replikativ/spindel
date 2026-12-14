@@ -20,13 +20,16 @@
             [org.replikativ.spindel.incremental :as ic :refer [for-keyed]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.savepoint :as savepoint]
-            [abi-consumer.fixture-setup :as setup]))
+            [abi-consumer.fixture-setup :as setup #?@(:clj [:refer [prepare-echo]])])
+  #?(:cljs (:require-macros [abi-consumer.fixture-setup :refer [prepare-echo]])))
 
 (def ^:dynamic *label* :root)
 (convey *label*)
 
 (defeffect echo [[x] _ctx]
   [:value [:echo x]])
+
+(prepare-echo)
 
 (defn bodies
   "Handles built with the body macros in world `w`; their expected values."
@@ -42,10 +45,10 @@
           keyed (spin (let [h (with-key :k (spin 7))] (await h)))
           items (core/signal w [{:id 1 :v :a} {:id 2 :v :b}])
           comp (spin (for-keyed [x (track items) :key :id] [(:id x) (:v x)]))
-          custom (task (echo 5))
+          custom (task (echo :discarded) (echo 5))
           conveyed (binding [*label* :conveyed] (task *label*))
           timer (core/timer 1 :timer)
-          m (core/mailbox w)
+          m (core/mailbox w {:capacity 1})
           _ (core/post! m :m)
           effects (task [(core/take! m) (core/await-any [(task :any)]) (do (core/sleep 1) :slept)
                          (core/offload (fn [] :off)) (core/await-op (fn [res _] (res :op)))])]

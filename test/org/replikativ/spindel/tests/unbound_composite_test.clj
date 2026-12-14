@@ -328,7 +328,7 @@
 (deftest a-kindless-alias-of-a-pending-mailbox-posts
   (let [w (world) out (promise) s (sp/signal w 0) hp (promise)]
     (sp/value-async s (fn [_ _] (let [a (deref hp 5000 nil)] (deliver out (attempt #(a 7))))))
-    (let [mb (sp/mailbox w)]
+    (let [mb (sp/mailbox w {:capacity 1})]
       (deliver hp (sp/resolve-ref w (sp/world-ref mb)))
       (is (= [:ok nil] (deref out 5000 :timeout)))
       (is (= 7 (sp/value (sp/with-world w (task (sp/take! mb))) 5000 ::timeout))))))

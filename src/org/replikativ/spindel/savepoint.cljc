@@ -354,6 +354,12 @@
          (catch #?(:clj Throwable :cljs :default) e
            (if (hs/condition? e :released) (complete-now #(f [e true])) (throw e))))))
 
+(defn ^:no-doc handler-for
+  "The handler selected for a site in this world."
+  [w site]
+  (let [hs (engine/get-in-world w [:savepoint/handlers])]
+    (or (get hs site) (get hs :default))))
+
 (defn- publication-handler
   "The engine handler of world `w`: wraps the publication into a savepoint
    and calls the user's handler for its site as host code (`off-world`): a
@@ -363,8 +369,7 @@
   (fn [pub]
     (let [w (:world pub)
           site (:site pub)
-          hs (engine/get-in-world w [:savepoint/handlers])
-          h (or (get hs site) (get hs :default))
+          h (handler-for w site)
           seq (:savepoint/seq (engine/update-in-world! w [:savepoint/seq] (fnil inc 0)))]
       (if h
         ((off-world (fn [sp] (unless-released w #(h sp)))) (sp-of s w pub seq))
@@ -387,8 +392,7 @@
 (defn handled?
   "Whether `w` has a handler for `site`, its own or `:default`."
   [w site]
-  (let [hs (engine/get-in-world w [:savepoint/handlers])]
-    (some? (or (get hs site) (get hs :default)))))
+  (some? (handler-for w site)))
 
 (defn open!
   "Opens a session rooted at `w`. Options: `:handlers` {site handler}

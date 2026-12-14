@@ -8,15 +8,27 @@ A world holds the current contents of signals, cached spin results and running t
 
 A world serializes its commits. A running body executes in slices between suspensions, and host work can enter the world between slices. Different worlds can progress independently. The [engine overview](engine.md) describes scheduling and commits.
 
+```mermaid
+flowchart LR
+    S["Signal holds 3"] -->|track| D["Spin computes 6"]
+    D --> F{"Fork at this state"}
+    F --> P["Parent writes 4"] --> R["Parent reads 8"]
+    F --> C["Child keeps 3"] --> T["Child reads 6"]
+```
+
+The child can make its first read after the parent writes and still see
+the earlier input. The [formal model](../formal/README.md) follows this
+example from the rule for a fork to the check against the runtime.
+
 ## A track establishes a dependency edge
 
 When `doubled` runs, `track` reads `counter` and creates a dependency edge from the spin to the signal. An edge is a record of which object depends on, waits for, or observes a result. The engine calls the subscriber the *creditor* and the source of the result the *debtor*. In this dependency, `doubled` is the creditor and `counter` is the debtor. The edge lets a signal write invalidate the spin.
 
-`track` returns an interval with the current value, a previous endpoint when available, and any known deltas. The baseline comes from a prior read at that dependency site. `iv/get-new` reads the current value. Use `iv/baseline?` to distinguish an absent baseline from an old value of `nil`.
+`track` returns an interval with the current value, a previous endpoint when available, and any known deltas. The baseline comes from a prior read at that dependency site. Use `(:new (track counter))` for the current value or destructure `{:keys [old new deltas]}` to work with changes. Use `iv/baseline?` to distinguish an absent baseline from an old value of `nil`.
 
 ## A read and a subscription hold demand for different periods
 
-Creating `doubled` gives you a handle. Calling `value` adds a one-shot host wait edge for the result. That read's demand ends at delivery or withdrawal. `value-async` holds the same kind of demand while a callback waits for delivery.
+Creating `doubled` gives you a handle. On the JVM, `@doubled` adds a one-shot host wait edge for the result. That read's demand ends at delivery or withdrawal. `value-async` holds the same kind of demand while a callback waits for delivery.
 
 `observe!` creates a continuing edge from the host to `doubled`, which keeps the spin and its dependencies active across deliveries. In the tutorial its demand lasts through the write to `counter`, so the observer receives the recomputed value. Calling the returned function removes that edge.
 
@@ -26,7 +38,7 @@ A spin may also have demand from another computation or a waiting task. When its
 
 A spin recomputes in response to changing inputs while demanded. A task starts eagerly and runs once, suspending and resuming as needed. For example, a task awaiting a deferred has a one-shot wait edge until delivery resumes it. A spin that awaits a computation whose result can change establishes a dependency. `track` in a task reads a snapshot without subscribing.
 
-Use body effects such as `track`, `await` and `sleep` within `spin` or `task`. A suspending higher-order callback needs its own spin or task body. Host code uses `value-async` and `observe!`, or the blocking JVM `value` outside world processing.
+Use body effects such as `track`, `await` and `sleep` within `spin` or `task`. A suspending higher-order callback needs its own spin or task body. Host code uses `value-async` and `observe!`, or the blocking JVM `@handle` outside world processing.
 
 A child task belongs to its creating run's scope unless detached. `with-scope` lets you tie children to a narrower scope, which cancels them when it closes. The result of a task can arrive while it is still cleaning up. Use `on-joined` to be notified when it has retired.
 

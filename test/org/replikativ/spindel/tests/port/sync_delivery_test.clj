@@ -7,7 +7,7 @@
 (use-fixtures :each checked-fixture)
 
 (deftest a-loop-over-a-queued-mailbox-does-not-grow-the-stack
-  (let [m (core/mailbox)]
+  (let [m (core/mailbox {:capacity 20000})]
     (dotimes [i 20000] (m i))
     (is (= (range 20000)
            (core/value (task (loop [i 0 acc []]
@@ -22,7 +22,7 @@
                              30000 ::timeout)))))
 
 (deftest cancelling-after-synchronous-takes-runs-finally-once
-  (let [m (core/mailbox) never (core/deferred) seen (atom [])]
+  (let [m (core/mailbox {:capacity 3}) never (core/deferred) seen (atom [])]
     (doseq [v [:a :b :stop]] (m v))
     (let [t (task (try (loop []
                          (let [v (take! m)]
@@ -35,7 +35,7 @@
       (is (= [:a :b :stop :finally :on-error] @seen)))))
 
 (deftest cancelling-does-not-reenter-an-await-the-body-has-left
-  (let [m (core/mailbox) never (core/deferred) seen (atom [])]
+  (let [m (core/mailbox {:capacity 2}) never (core/deferred) seen (atom [])]
     (doseq [v [:a :stop]] (m v))
     (let [t (task (loop [k 0]
                     (when (< k 3)
@@ -49,7 +49,7 @@
       (is (= [:a :stop] @seen)))))
 
 (deftest a-cancelled-consumer-takes-nothing
-  (let [m (core/mailbox) never (core/deferred)
+  (let [m (core/mailbox {:capacity 1}) never (core/deferred)
         t (task (await never) (take! m))]
     (m :kept)
     (core/cancel-task! t)
@@ -58,13 +58,13 @@
     (is (= :kept (core/value (task (take! m)))))))
 
 (deftest a-fast-take-never-jumps-a-parked-waiter
-  (let [m (core/mailbox) first-taker (task (take! m))]
+  (let [m (core/mailbox {:capacity 1}) first-taker (task (take! m))]
     (m :one) (m :two)
     (is (= :one (core/value first-taker)))
     (is (= :two (core/value (task (take! m)))))))
 
 (deftest a-fork-takes-from-its-own-copy-of-the-queue
-  (let [m (core/mailbox)]
+  (let [m (core/mailbox {:capacity 50})]
     (dotimes [i 50] (m i))
     (let [child (core/fork! (core/current-world)) cm (core/in-world child m)]
       (try

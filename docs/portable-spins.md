@@ -12,12 +12,11 @@ Here is the cart's definition. The signal holds prices in whole units. One spin 
 ;; no-check: loaded from examples/
 (ns examples.portable-cart
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.spindel.core :refer [signal spin track task await]]
-            [org.replikativ.spindel.incremental.interval :as iv]))
+  (:require [org.replikativ.spindel.core :refer [signal spin track task await]]))
 
 (defn cart []
   (let [prices (signal [3 5])
-        subtotal (spin (reduce + (iv/get-new (track prices))))
+        subtotal (spin (reduce + (:new (track prices))))
         total (spin (+ 2 (await subtotal)))]
     {:prices prices :total total}))
 ```
@@ -49,7 +48,7 @@ seeing the initial delivery.
 ;; prints :total 17
 ```
 
-Creating a spin gives you a handle. Observing it keeps it active across writes. A UI can call `stop!` when a view unmounts. A one-shot caller can use `(value-async (:total basket) report)` on either host. The callback may run before that call returns. The returned function withdraws a pending read. For a blocking read at a JVM REPL, use `value`. Inside a body, `(await subtotal)` and `(track prices)` are the effect sites. Replacing them with `@subtotal` or `@prices` loses the semantics the example depends on.
+Creating a spin gives you a handle. Observing it keeps it active across writes. A UI can call `stop!` when a view unmounts. A one-shot caller can use `(value-async (:total basket) report)` on either host. The callback may run before that call returns. The returned function withdraws a pending read. For a blocking read at a JVM REPL, use `@(:total basket)`. Inside a body, `(await subtotal)` and `(track prices)` are the effect sites. Replacing them with `@subtotal` or `@prices` loses the semantics the example depends on.
 
 ## Wait for an event once
 

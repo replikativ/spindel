@@ -36,7 +36,7 @@
 (deftest not-inline-world
   (let [w (core/world {:inline? false})]
     (core/with-world w
-      (let [mb (core/mailbox)
+      (let [mb (core/mailbox {:capacity 2})
             t (task (+ (take! mb) (take! mb)))]
         (core/post! mb 1)
         (core/post! mb 2)

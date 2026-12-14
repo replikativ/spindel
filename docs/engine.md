@@ -54,7 +54,7 @@ flowchart TB
 | Document | What it is for | When to read it |
 |---|---|---|
 | [README.md](README.md) and the user docs it lists | The public API and its mental model. | First, if you do not know spindel. |
-| [engine-formalism.md](engine-formalism.md) | Laws, flow charts and a correctness argument for the 0.1 engine (Parts 1–3); a lifetime contract (Part 4). | For the algebra of `track`, `await` and deltas. The spec says that Parts 1–3 carry over unless it says otherwise, and that it supersedes Part 4. Its "v1" is the legacy runtime (branch `archive/legacy-runtime`). |
+| [engine-formalism.md](history/engine-formalism.md) | Laws, flow charts and a correctness argument for the 0.1 engine (Parts 1–3); a lifetime contract (Part 4). | For the algebra of `track`, `await` and deltas. The spec says that Parts 1–3 carry over unless it says otherwise, and that it supersedes Part 4. Its "v1" is the legacy runtime (branch `archive/legacy-runtime`). |
 | [engine-spec.md](engine-spec.md) | The normative contract of the engine: vocabulary, state, transitions, invariants, forks and savepoints. | Before changing engine behaviour. Sections 1–7 are one world, section 8 is forks and savepoints, section 9 is the settlement interface, sections 10–11 are not normative. |
 | [engine-memory.md](engine-memory.md) | The implemented storage and ownership representation: rows, ownership epochs and copy-on-write forks, tokens, handles, lifetime metadata. Audited against the code; non-normative. | For storage representation only; the spec decides where they differ. |
 | [formal/README.md](../formal/README.md) | The machine-checked model: what is proved, the invariants and their predicates, the open obligations, the trust boundary. | When you need the exact statement or status of a property. |
@@ -361,5 +361,5 @@ Three gaps concern the re-entry rule in particular:
 7. [formal/notes/LAYER2.md](../formal/notes/LAYER2.md), then
    [`layer2/top.clj`](../formal/proof/spindel/proof/layer2/top.clj): forks, savepoints and the MVCC
    refinement.
-8. [engine-formalism.md Part 1](engine-formalism.md#part-1--algebraic-properties): the algebra that
+8. [engine-formalism.md Part 1](history/engine-formalism.md#part-1--algebraic-properties): the algebra that
    the engine inherits.
