@@ -2611,7 +2611,16 @@
 (defn- order-deps! [ins]
   ;; Stable sort preserves allocation order within a site. The rows' sites
   ;; are immutable across overlays. Validate allocates in validity order.
-  #?(:clj (.sort ^java.util.ArrayList ins compare-dep-sites)
+  ;; Demotion pops the edges, so a restored run of distinct sites is
+  ;; descending. Jolt's sort takes n log n even then. Reverse only a
+  ;; strictly descending run so ties keep their allocation order.
+  #?(:jolt (let [n (acount ins)]
+             (loop [i 1]
+               (cond
+                 (>= i n) (when (> n 1) (java.util.Collections/reverse ins))
+                 (pos? (compare-dep-sites (anth ins (dec i)) (anth ins i))) (recur (inc i))
+                 :else (.sort ^java.util.ArrayList ins compare-dep-sites))))
+     :clj (.sort ^java.util.ArrayList ins compare-dep-sites)
      :cljs (.sort ins compare-dep-sites)))
 
 (defn- release-prefix! [w c]
