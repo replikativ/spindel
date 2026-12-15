@@ -79,9 +79,10 @@
     39  create-link-top scope l                C0 a pull head on the host   link
     40  link-demand l k                        C0 demand on an unrealized pull link without a live
                                                             realizer (after T6/T22's commit)
+                                                            k = l: queued vector step. Otherwise
                                                             task k (handles 0, root scope), run,
                                                             run scope (T4's order)
-    41  link-realize l tag v n                 C0 after the realizer's T12: tag 1 realizes l with
+    41  link-realize l tag v n                 C0 at vector start or after T12: tag 1 realizes l with
                                                             [v n], tag 0 the end, tag 2 the error v
                                                             the next pull link n (tag 1 only)
     42  append x v t                           C0 stream append            the new tail link t

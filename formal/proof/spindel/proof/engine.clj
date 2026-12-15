@@ -1812,18 +1812,23 @@
   (intro h)
   (cases hf (source-find w l)) (case' [some s]) (case' [none])
   (simp only [t-link-demand hf refuse]) (exact h)
-  (cases hg (Bool.and (link-idle w s) (Bool.and (Nat.beq k (:next-id w)) (scope-open-at w root-scope-id))))
+  (cases hg (demand-ok w s l k))
   (simp only [t-link-demand hf hg refuse]) (exact h)
-  (simp only [t-link-demand hf hg accept]) (exact (well-formed-link-demand-raw w l h)))
+  (cases hk (Nat.beq k l))
+  (case [true] (simp only [t-link-demand hf hg hk accept])
+    (exact (well-formed-source-upd w l (link-set-rtask l) (link-set-rtask-id l) h)))
+  (simp only [t-link-demand hf hg hk accept]) (exact (well-formed-link-demand-raw w l h)))
 
 (a/theorem t-link-demand-refuse [w :- World, l :- Nat, k :- Nat]
   (=> (= (:accepted (t-link-demand w l k)) false) (= (:world (t-link-demand w l k)) w))
   (intro ha)
   (cases hf (source-find w l)) (case' [some s]) (case' [none])
   (simp only [t-link-demand hf refuse])
-  (cases hg (Bool.and (link-idle w s) (Bool.and (Nat.beq k (:next-id w)) (scope-open-at w root-scope-id))))
+  (cases hg (demand-ok w s l k))
   (simp only [t-link-demand hf hg refuse])
-  (simp [t-link-demand hf hg accept] at ha))
+  (cases hk (Nat.beq k l))
+  (simp [t-link-demand hf hg hk accept] at ha)
+  (simp [t-link-demand hf hg hk accept] at ha))
 
 (a/theorem well-formed-link-next-raw [w :- World, l :- Nat, v :- Nat]
   (=> (= (well-formed w) true) (= (well-formed (link-next-raw w l v)) true))
@@ -1874,7 +1879,7 @@
   (intro h)
   (cases hf (source-find w l)) (case' [some s]) (case' [none])
   (simp only [t-link-realize hf refuse]) (exact h)
-  (cases hg (link-idle w s))
+  (cases hg (link-can-realize w s tag))
   (simp only [t-link-realize hf hg refuse]) (exact h)
   (simp only [t-link-realize hf hg]) (exact (well-formed-link-realize-raw w l tag v n h)))
 
@@ -1883,7 +1888,7 @@
   (intro ha)
   (cases hf (source-find w l)) (case' [some s]) (case' [none])
   (simp only [t-link-realize hf refuse])
-  (cases hg (link-idle w s))
+  (cases hg (link-can-realize w s tag))
   (simp only [t-link-realize hf hg refuse])
   (simp only [t-link-realize hf hg] at ha) (simp only [t-link-realize hf hg]) (exact (link-realize-raw-refuse w l tag v n ha)))
 

@@ -19,7 +19,7 @@
     next link (a value), `next` = 0 (the end, state 0), or `fail` = true (a memoized error,
     `state` = the opaque error). `rtask` is its realizer task (0 none; T14/T21 clear it when
     they cancel the realizer, link-realize when it realizes; `realizer-live` still checks that the
-    task exists without a result). `tail` is 0 on a pull link
+    task exists without a result). A link reserved for a vector step has rtask = its own id. `tail` is 0 on a pull link
     and the stream on a push link; a stream (`sk-stream`) keeps its tail link in `tail`. The
     other kinds keep rtask = next = tail = 0, fail = false.
   - Z#62: `max` is a semaphore's maximum permit count, its `state` at creation (engine X-MAX);

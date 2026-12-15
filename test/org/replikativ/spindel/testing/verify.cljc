@@ -663,7 +663,8 @@
                                       :open (f x rw/X-OPEN) :handles (handles w x)}
                                ;; C0: a link's realizer task, pull/push, and its next link once realized
                                (== kind rw/SRC-LINK)
-                               (assoc :rtask (id (f x rw/X-RTASK))
+                               (assoc :rtask (let [k (f x rw/X-RTASK)]
+                                               (if (identical? k :queued-vector) (id x) (id k)))
                                       :pull (some? (nth (f x rw/X-REALIZE) 0))
                                       :next (let [v (f x rw/X-VALUE)] (when (vector? v) (id (row-of (nth v 1))))))
                                ;; C0: a stream's tail link

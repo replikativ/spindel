@@ -235,3 +235,42 @@
       (is (= ::oracle/unsupported-coordinated-stream
              (try (oracle/replay log :strict? true :logged-only? true)
                   (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))))
+
+(deftest fork-inherits-one-queued-vector-step
+  (let [w (sp/world {:slice-ms 0 :verify? true :hook (verify/projecting-hook)})
+        child (volatile! nil)]
+    (try
+      (sp/with-world w
+        (let [p (sp/from-coll [1 2])
+              fork (sp/host-call! w
+                                  (fn []
+                                    (let [withdraw (sp/value-async p (fn [_ _] (is false "withdrawn reader")))]
+                                      (withdraw)
+                                      (is (false? (sp/ready? p)))
+                                      (vreset! child (sp/fork! w)))))]
+          (doseq [world [fork w]]
+            (sp/with-world world
+              (is (= [1 2] (sp/value (sp/into [] (sp/in-world world p)) 5000 ::timeout)))))))
+      (finally
+        (doseq [world [@child w] :when world]
+          (sp/release-world! world)
+          (is (true? (sp/await-complete world 5000 ::timeout))))))
+    (let [parent (verify/log w)
+          idx (fn [op] (first (keep-indexed #(when (= op (first (:item %2))) %1) parent)))
+          i (idx :fork-host)
+          j (idx :link-demand)
+          [_ l k] (:item (nth parent j))
+          family {1 {:kind :root :log parent}
+                  2 {:kind :fork-host :engine-id (second (:item (nth parent i)))
+                     :from 1 :at i :log (verify/log @child)}}
+          results (oracle/replay-family family :strict? true :logged-only? true)]
+      (is (= l k))
+      (is (< j i (idx :link-realize)))
+      (doseq [[id {:keys [log]}] family]
+        (is (= (if (= id 1) 3 2) (count (filter #(= :link-demand (first (:item %))) log))))
+        (let [res (:res (get results id))]
+          (is (zero? (:resyncs res)))
+          (is (empty? (:skipped res)))
+          (is (empty? (:divergences res)) (pr-str [id (first (:divergences res))]))))
+      (let [bad (assoc-in (subvec parent 0 (inc j)) [j :item 2] 0)]
+        (is (seq (:divergences (oracle/replay bad :strict? true :logged-only? true))))))))
