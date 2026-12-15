@@ -232,7 +232,7 @@
   (cases hf (source-find w l)) (case' [some s]) (case' [none])
   (simp only [t-link-realize hf refuse]) (exact h)
   (have hc := (hk-source-not-comp w l (current-members-well-formed xm w h) (tbl-find-has SourceRow source-id l s (:sources w) hf)))
-  (cases hg (link-idle w s))
+  (cases hg (link-can-realize w s tag))
   (simp only [t-link-realize hf hg refuse]) (exact h)
   (simp only [t-link-realize hf hg]) (exact (current-members-link-realize-raw xm hx w l tag v n hc hk h)))
 (a/theorem current-members-t-append [xm :- (List Nat), hx :- (List Nat), w :- World, x :- Nat, v :- Nat, t :- Nat]

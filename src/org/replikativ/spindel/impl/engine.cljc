@@ -5448,6 +5448,8 @@
 
 (declare start-realizer! empty-inputs)
 
+(def ^:private vector-source (object-array 0))
+
 (defn- demand!
   "Runs a demanded debtor that needs a run and is eligible (T6 demand). An
    unrealized pull link starts its realizer (C0)."
@@ -5477,7 +5479,14 @@
     (link? d) (when (and (zero? (gl d rw/VERSION)) (g d rw/X-OPEN) (nil? (g d rw/X-RTASK))
                          (some? (nth (g d rw/X-REALIZE) 0))
                          (g (rv w (g w rw/W-ROOT)) rw/S-OPEN))
-                (start-realizer! w d))))
+                (if (identical? vector-source (nth (g d rw/X-REALIZE) 0))
+                  ;; Reserve once, in the same FIFO as ordinary realizers.
+                  ;; A fork copies the queue and resolves its own link at pop.
+                  (let [id (g d rw/ID)]
+                    (s! d rw/X-RTASK :queued-vector)
+                    (aadd! (g w rw/W-START) d)
+                    (commit! w [:link-demand id id]))
+                  (start-realizer! w d)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Rule R (§3.3) by retention counts
@@ -6156,16 +6165,20 @@
           (slice! r #(ek (cancelled-ex :org.replikativ.spindel.core/cancelled))))
       :else (retire-check! w r))))
 
+(declare start-vector!)
+
 (defn- start! [w r]
-  (when (== rw/ACT-ACTIVE (gl r rw/R-ACT))
-    (let [k (rv w (g r rw/R-OF))]
-      (s! r rw/R-SLICE true)
-      (commit! w [:schedule (g r rw/ID)])
-      ;; a task's body runs once: the row lets go of it (and its captures,
-      ;; e.g. a sequence head the body walks past)
-      (let [body (g k rw/K-BODY)]
-        (s! k rw/K-BODY nil)
-        (slice! r #(body ok-k err-k))))))
+  (if (link? r)
+    (start-vector! w r)
+    (when (== rw/ACT-ACTIVE (gl r rw/R-ACT))
+      (let [k (rv w (g r rw/R-OF))]
+        (s! r rw/R-SLICE true)
+        (commit! w [:schedule (g r rw/ID)])
+        ;; a task's body runs once: the row lets go of it (and its captures,
+        ;; e.g. a sequence head the body walks past)
+        (let [body (g k rw/K-BODY)]
+          (s! k rw/K-BODY nil)
+          (slice! r #(body ok-k err-k)))))))
 
 (defn- pop-first! [w l]
   (let [x (rv w (anth l 0))]
@@ -6175,8 +6188,8 @@
 (declare drain-inherited-wait!)
 
 (defn- drain-step!
-  "One unit of internal work (a cleanup slice, a task start, a resumption or
-   a dispatch), then Rule R. False when there is none."
+  "One unit of internal work (a cleanup slice, a task or vector start,
+   a resumption or a dispatch), then Rule R. False when there is none."
   [w]
   (let [ready (g w rw/W-READY)
         resume (g w rw/W-RESUME)
@@ -6345,8 +6358,8 @@
        (hs/mpsc-empty? (ingress w))))
 
 (defn- start-next?
-  "H2 at an item boundary: the next unit of a turn is the first slice of the
-   run at the head of W-START (drain-step!'s order: no inherited wait or
+  "H2 at an item boundary: the next unit of a turn is the task or vector
+   step at the head of W-START (drain-step!'s order: no inherited wait or
    cleanup slice precedes it, no ingress is queued, no first-turn activation
    or owed callback delivery comes first)."
   [w]
@@ -6375,7 +6388,7 @@
 (defn- turn-after-item!
   "H2 after an item this thread processed inline (the ingress fast path): the
    turn run-turn! would run, without its unit loop for the common small
-   turns. While the next unit is the start of the run at the head of W-START
+   turns. While the next unit is the task or vector at the head of W-START
    (T1, `start-next?`), it runs as drain-step! would run it. When nothing but
    callbacks is left, the next unit is the delivery of the queued callbacks
    (one batch under the gate, as run-turn!'s iteration delivers it), and the
@@ -7588,6 +7601,27 @@
   (s! x rw/VERSION 1)
   (settle! w x))
 
+(defn- link-needed? [w x]
+  (and (zero? (gl x rw/VERSION)) (g x rw/X-OPEN)
+       (or (pos? (gl x rw/REFS)) (held? w x))
+       (g (rv w (g w rw/W-ROOT)) rw/S-OPEN)))
+
+(defn- realize-element! [w x v state]
+  (let [[f _ frame sid i] (g x rw/X-REALIZE)
+        nh (new-link! w [f state frame sid (inc (long i))] nil)]
+    (realize! w x [v nh])
+    (commit! w [:link-realize (g x rw/ID) 1 [:opaque v] (handle-id nh)])))
+
+(defn- start-vector! [w x]
+  ;; No user code, speculative reads or suspension. After root release or
+  ;; loss of the last reference the reservation is inert (no commit).
+  (when (and (not (g x rw/REMOVED)) (link-needed? w x))
+    (s! x rw/X-RTASK nil)
+    (if-let [s (seq (nth (g x rw/X-REALIZE) 1))]
+      (realize-element! w x (first s) (rest s))
+      (do (realize! w x nil)
+          (commit! w [:link-realize (g x rw/ID) 0 [:opaque nil] 0])))))
+
 (defn- link-done!
   "After the realizer of `x` completed (its T12 item) with `res`: [v s'] →
    the next link; nil → the end; an error → memoized (also a cancellation
@@ -7601,9 +7635,7 @@
    more (no position, no reader) is left alone: nobody can read it."
   [w x res err? retry?]
   (s! x rw/X-RTASK nil)
-  (when (and (zero? (gl x rw/VERSION)) (g x rw/X-OPEN)
-             (or (pos? (gl x rw/REFS)) (held? w x))
-             (g (rv w (g w rw/W-ROOT)) rw/S-OPEN))    ; no root-owned link after release
+  (when (link-needed? w x)
     (let [fail (fn [e] (realize! w x (Failure. e))
                  (commit! w [:link-realize (g x rw/ID) 2 [:opaque e] 0]))]
       (cond
@@ -7614,10 +7646,7 @@
         (nil? res) (do (realize! w x nil)
                        (commit! w [:link-realize (g x rw/ID) 0 [:opaque nil] 0]))
         (and (vector? res) (== 2 (count res)))
-        (let [[f _ frame sid i] (g x rw/X-REALIZE)
-              nh (new-link! w [f (nth res 1) frame sid (inc (long i))] nil)]
-          (realize! w x [(nth res 0) nh])
-          (commit! w [:link-realize (g x rw/ID) 1 [:opaque (nth res 0)] (handle-id nh)]))
+        (realize-element! w x (nth res 0) (nth res 1))
         :else
         (fail (invalid-ex :aseq "an aseq step returns [value next-state] or nil" {:value res}))))))
 
@@ -7692,6 +7721,16 @@
               (ref-inc! nx)
               (commit! w [:create-link (g r rw/ID) (g nx rw/ID)])
               h)))))))
+
+(defn ^:no-doc new-collection-at [site coll step]
+  ;; Only stock vectors: forcing a lazy or custom seq can run user code.
+  ;; Keep the ordinary task for those, with its binding and error handling.
+  (new-aseq-at site empty-inputs
+               (if #?(:jolt false
+                      :clj (identical? (class []) (class coll))
+                      :cljs (identical? cljs.core/PersistentVector (type coll)))
+                 vector-source step)
+               coll))
 
 ;; Q7 (§6.1 S2): the position of `nil` is the end, already settled. Each
 ;; coercion makes a fresh link of the current world, realized as the end in
@@ -13412,6 +13451,9 @@
        "A body (fn [ok err]) compiled like a spin's, in the enclosing scope."
        [& body]
        (body-fn &env body))
+     (defmacro ^:no-doc collection-aseq [src]
+       `(new-collection-at ~(site-of &form) ~src
+                           (fn [s#] (body* (when-let [xs# (seq s#)] [(first xs#) (rest xs#)])))))
      (defmacro ^:no-doc aseq
        "A pull sequence (C0): `(aseq [s init] body...)`. For state `s` the body
         returns `[v s']` (the element and the next state) or nil (the end); it

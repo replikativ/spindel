@@ -329,3 +329,25 @@
              "the parent's position names the child's own element in the child")
          (core/release-world! child)))
      (core/release-world! w))))
+
+(deftest release-before-vector-start
+  (doseq [release-world? [false true]]
+    (let [w (core/world {:verify? true :slice-ms 0})
+          delivered (atom false)]
+      (try
+        (core/with-world w
+          (let [p (core/from-coll [1])]
+            (core/host-call! w
+                             (fn []
+                               (let [withdraw (core/value-async p (fn [_ _] (reset! delivered true)))]
+                                 (withdraw)
+                                 (if release-world?
+                                   (core/release-world! w)
+                                   (core/release! p)))))))
+        (finally
+          (core/release-world! w)
+          (is (true? (core/await-complete w 5000 ::timeout)))))
+      (is (false? @delivered))
+      (let [items (map :item (verify/log w))]
+        (is (some #(= :link-demand (first %)) items))
+        (is (not-any? #(= :link-realize (first %)) items))))))

@@ -50,7 +50,7 @@
   [coll]
   (if (nil? coll)
     (engine/ended-link)
-    (aseq [s coll] (when-let [s (seq s)] [(first s) (rest s)]))))
+    (engine/collection-aseq coll)))
 
 (defn- type-name [x] #?(:clj (if (nil? x) "nil" (.getName (class x))) :cljs (pr-str (type x))))
 

@@ -984,6 +984,24 @@
       (is (every? #(pos? (get @accepted % 0)) [38 39 40 41 42 43])
           (pr-str (into (sorted-map) @accepted))))))
 
+(deftest c0-queued-vector-reservation
+  (let [l (:next-id s/empty-world)
+        cold (:world (en/world-step s/empty-world (create-link-top root l)))
+        queued (:world (en/world-step cold (link-demand l l)))
+        n (:next-id cold)
+        done (:world (en/world-step queued (link-realize l 1 42 n)))]
+    (is (= l (:rtask (find-row queued :sources l))))
+    (is (= n (:next-id queued)))
+    (is (= (:tasks cold) (:tasks queued)))
+    (doseq [it [(link-demand l l) (link-demand l n) (link-realize l 2 9 0)]]
+      (is (false? (:accepted (en/world-step queued it)))))
+    (is (= n (:next (find-row done :sources l))))
+    (is (zero? (:rtask (find-row done :sources l))))
+    (is (false? (:accepted (en/world-step done (link-demand l l)))))
+    (is (:accepted (en/world-step queued (link-realize l 0 0 0))))
+    (is (false? (:accepted (en/world-step (:world (en/world-step queued (release-world)))
+                                          (link-realize l 1 42 n)))))))
+
 ;; C0 (engine session 2026-11-16): T14 on a link's realizer clears the link's rtask (engine
 ;; link-cancelled!); T8 observe on a stream is refused (no edge, no item), as await/T22
 (deftest c0-realizer-cancel-and-stream-observe

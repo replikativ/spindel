@@ -77,3 +77,23 @@
       (core/append! bus {:topic :a :v 3})
       (core/close! bus)
       (is (= [1 3] (now r))))))
+
+(deftest vector-positions-share-demand-and-respect-start-order
+  (in-world
+   (fn []
+     (doseq [vector-first? [false true]]
+       (let [a (aseq [s nil] [:task nil])
+             b (core/from-coll [:vector])
+             arms (if vector-first? [b a] [a b])]
+         (is (= (if vector-first? :vector :task)
+                (now (task (first (core/await-any arms))))))))
+     (let [p (core/from-coll [nil false 1])
+           seen (atom [])]
+       (core/host-call! (core/current-world)
+                        (fn []
+                          (let [withdraw (core/value-async p (fn [_ _] (swap! seen conj :withdrawn)))]
+                            (core/value-async p (fn [v err?] (swap! seen conj [err? (first v)])))
+                            (is (false? (core/ready? p)))
+                            (withdraw))))
+       (is (= [nil false 1] (now (as/into [] p))))
+       (is (= [[false nil]] @seen))))))

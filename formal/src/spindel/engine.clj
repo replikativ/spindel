@@ -1786,11 +1786,20 @@
   (Bool.and (link-open s) (Bool.and (Nat.beq (:tail s) 0) (Bool.not (realizer-live w s)))))
 (a/defn link-demand-raw [w :- World, l :- Nat] World
   (source-upd (task-upd (spawn-rows w root-scope-id (List.nil Nat) false) (:next-id w) task-no-handles) l (link-set-rtask (:next-id w))))
+;; A task and a link can never have the same id. k = l reserves the
+;; link itself in the start FIFO, with no task, run or fresh ids. As with
+;; task starts the scheduler chooses the next step outside this model.
+(a/defn link-reserved [s :- SourceRow] Bool (Nat.beq (:rtask s) (:id s)))
+(a/defn demand-ok [w :- World, s :- SourceRow, l :- Nat, k :- Nat] Bool
+  (Bool.and (Bool.and (link-idle w s) (Bool.not (link-reserved s)))
+            (Bool.and (Bool.or (Nat.beq k l) (Nat.beq k (:next-id w))) (scope-open-at w root-scope-id))))
 (a/defn t-link-demand [w :- World, l :- Nat, k :- Nat] Outcome
   (match (source-find w l)
     none (refuse w)
-    (some s) (if (Bool.and (link-idle w s) (Bool.and (Nat.beq k (:next-id w)) (scope-open-at w root-scope-id)))
-                 (accept (link-demand-raw w l)) (refuse w))))
+    (some s) (if (demand-ok w s l k)
+                 (if (Nat.beq k l) (accept (source-upd w l (link-set-rtask l)))
+                     (accept (link-demand-raw w l)))
+                 (refuse w))))
 
 ;; ---- link-realize (`[:link-realize L tag v N]`, after the realizer's T12 item): L (an unrealized
 ;; open pull link whose realizer is no longer live) is realized: tag 1 (res-ok) creates the next
@@ -1811,10 +1820,13 @@
           (if (Nat.beq tag res-none) (accept (realize-link w l 0 false 0))
               (if (Nat.beq tag res-err) (accept (realize-link w l v true 0)) (refuse w)))
           (refuse w))))
+;; A reserved vector step produces one element or the end, never a user error.
+(a/defn link-can-realize [w :- World, s :- SourceRow, tag :- Nat] Bool
+  (Bool.and (link-idle w s) (Bool.or (Bool.not (link-reserved s)) (Nat.blt tag res-err))))
 (a/defn t-link-realize [w :- World, l :- Nat, tag :- Nat, v :- Nat, n :- Nat] Outcome
   (match (source-find w l)
     none (refuse w)
-    (some s) (if (link-idle w s) (link-realize-raw w l tag v n) (refuse w))))
+    (some s) (if (link-can-realize w s tag) (link-realize-raw w l tag v n) (refuse w))))
 
 ;; ---- append (`[:append S v T]`): on an open stream whose tail is unrealized: the new tail T =
 ;; next-id (a push link), S.tail := T (version + 1), the old tail realized with [v T]; refused on a

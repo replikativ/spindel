@@ -210,7 +210,7 @@
 (def ^:no-doc ^:const W-CALLBACKS 12) ; host callbacks to run after the drain
 (def ^:no-doc ^:const W-INTERN 13)    ; verify mode: opaque value -> nat
 (def ^:no-doc ^:const W-HOOK 14)      ; verify mode: (fn [w item]) after every commit
-(def ^:no-doc ^:const W-START 15)     ; task runs whose first slice is pending
+(def ^:no-doc ^:const W-START 15)     ; first slices and queued vector links, in start order
 (def ^:no-doc ^:const W-CLEANUP 16)   ; [run ek]: cleanup slices of cancelled runs with finalizers
 (def ^:no-doc ^:const W-INGRESS 17)   ; H1: MPSC queue of host items (fns)
 (def ^:no-doc ^:const W-SCHEDULED 18) ; H2: atomic reference, the scheduled drainer (an atomic reference to the world until claimed) or nil
@@ -387,7 +387,7 @@
 (def ^:no-doc ^:const X-SIZE 18)
 ;; Link (an async-sequence position, C0): X-VALUE is [v next-handle], nil (the
 ;; end) or a failure box once VERSION is 1. Reuses the mailbox/semaphore slots.
-(def ^:no-doc ^:const X-RTASK 15)     ; link: the running realizer task, or nil
+(def ^:no-doc ^:const X-RTASK 15)     ; link: realizer task, :queued-vector, or nil
 (def ^:no-doc ^:const X-REALIZE 16)   ; link: [f s frame stream-id index] plus subscription id when present
 (def ^:no-doc ^:const X-RETRIED 17)   ; link: the id of the world that spent its ::forked retry (B3), or nil
 
