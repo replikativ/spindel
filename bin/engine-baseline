@@ -9,9 +9,9 @@ jvm=(-J-XX:-UsePerfData -J-Xms512m -J-Xmx1g -J-XX:ActiveProcessorCount=2)
 
 echo "Engine $(git -C "$engine" rev-parse HEAD), harness $(git -C "$harness" rev-parse HEAD)" >&2
 case "${1:-}" in
-  engine)
+  engine|sequences)
     cd "$engine"
-    exec clojure "${jvm[@]}" -M "$scripts/engine.clj"
+    exec clojure "${jvm[@]}" -M "$scripts/$1.clj"
     ;;
   inference)
     cd "$scripts/foerster"
@@ -20,7 +20,7 @@ case "${1:-}" in
     exec clojure "${jvm[@]}" -Sdeps "{:deps {org.replikativ/spindel {:local/root $engine_string}}}" -M "$scripts/inference.clj"
     ;;
   *)
-    echo "Usage: $0 {engine|inference} [engine-checkout]" >&2
+    echo "Usage: $0 {engine|sequences|inference} [engine-checkout]" >&2
     exit 2
     ;;
 esac
