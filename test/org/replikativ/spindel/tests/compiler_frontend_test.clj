@@ -69,7 +69,7 @@
     (inspect (list 'when false (list 'quote delayed)))
     (is (zero? @calls)))
   (let [program (front/resolve-form (the-ns 'org.replikativ.spindel.tests.compiler-frontend-test)
-                                     [] '(fresh-cycle) {:inspect-macro? (constantly true)})]
+                                    [] '(fresh-cycle) {:inspect-macro? (constantly true)})]
     (is (= :opaque-macro (first (nth (iterate last program) 64)))))
   (doseq [name '[catch finally]]
     (let [program (inspect (list 'let [name 'identity] (list name '(sensor 1))))]

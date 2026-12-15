@@ -20,7 +20,9 @@
   "Inspect a form in its defining namespace with the given lexical names.
   Snapshot registered breakpoints without invoking handlers or preparers.
   Unknown macros remain opaque. Opted-in macro inspection supplies a
-  presence-only &env. It cannot supply compiler LocalBinding objects. A graph consumer can request inspection
+  presence-only &env. It cannot supply compiler LocalBinding objects.
+  The 64-frame limit counts nested macro bodies as well as expansion
+  chains. An opaque form leaves effects unknown, even when nested. A graph consumer can request inspection
   of additional macro bodies, which remain explicit boundaries. project
   receives the source form and the resolved call or effect, after operands
   have been visited in source order."
