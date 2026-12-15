@@ -85,7 +85,10 @@
   "A core.async channel, recognized by its read-port interface (core.async
    is not a dependency)."
   [x]
-  #?(:clj (boolean (some #(= "clojure.core.async.impl.protocols.ReadPort" (.getName ^Class %)) (supers (class x))))
+  #?(:jolt (when-let [n (find-ns 'clojure.core.async.impl.protocols)]
+             (when-let [read-port (ns-resolve n 'ReadPort)]
+               (satisfies? @read-port x)))
+     :clj (boolean (some #(= "clojure.core.async.impl.protocols.ReadPort" (.getName ^Class %)) (supers (class x))))
      :cljs (let [c (some-> x .-constructor)]
              (and (some? c) (= "cljs.core.async.impl.channels/ManyToManyChannel" (.-cljs$lang$ctorStr c))))))
 

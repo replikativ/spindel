@@ -15,7 +15,8 @@
   ;; The public keywords are spelled out, not aliased through `:as-alias`:
   ;; ClojureScript's macro autoloading copies an `:as-alias` of a namespace
   ;; with macros (the facade) into `:require-macros` and refuses the duplicate.
-  (:require [org.replikativ.spindel.impl.rows :as rw
+  (:require #?(:jolt [jolt.host :as jh])
+            [org.replikativ.spindel.impl.rows :as rw
              #?@(:clj [:refer [g gm s! gl alist acount anth aadd! apop! aput! aclear! acopy]])]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.host :as hs]
@@ -57,13 +58,18 @@
        (try (ex-info msg data)
             (finally (set! (.-stackTraceLimit js/Error) limit))))))
 
+#?(:clj (def ^:private empty-stack-trace (make-array StackTraceElement 0)))
+
 (defn- control-ex
   "An engine control signal (cancelled, closed, released, sealed, forked,
    unborn): an ExceptionInfo without a stack trace. It is a signal, not a
    fault, and the engine makes one per affected entity: a trace each cost
    ~1.5 KB per retained row (foerster: ~150 MB)."
   [msg data]
-  #?(:clj (proxy [clojure.lang.ExceptionInfo] [msg data] (fillInStackTrace [] this))
+  #?(:clj (let [^Throwable e (ex-info msg data)]
+            ;; An empty trace also drops Jolt's saved continuation.
+            (.setStackTrace e empty-stack-trace)
+            e)
      :cljs (traceless-ex-info msg data)))
 
 (defn ^:no-doc cancelled-ex
@@ -414,7 +420,10 @@
                   top (doto (.getDeclaredField c "TOP") (.setAccessible true))]
               [ctor bindings (.get top nil) prev]))))
 
-#?(:clj (def ^:private host-frame-cache (volatile! nil)))   ; [weak source frame, weak stripping]
+;; The Jolt cache follows the caller's logical thread so background work
+;; cannot evict its frame. Both cache entries hold frames weakly.
+#?(:jolt (def ^:private ^ThreadLocal host-frame-cache (ThreadLocal.))
+   :clj (def ^:private host-frame-cache (volatile! nil)))
 #?(:clj (def ^:private host-prev-cache (volatile! nil)))    ; [weak prev frame, weak stripping]
 
 #?(:clj
@@ -442,7 +451,16 @@
    never pops below its run's frame. Unchanged when `*world*` is not bound;
    never nil (slice! would fall back to the thread's frame)."
   []
-  #?(:clj (let [f (thread-frame)]
+  #?(:jolt (let [f (thread-frame)
+                 c (.get host-frame-cache)]
+             (or (when (and c (identical? f (.get (aget c 0))))
+                   (.get (aget c 1)))
+                 (let [stripped (jh/capture-binding-frame-without #'*world*)]
+                   (.set host-frame-cache
+                         (object-array [(java.lang.ref.WeakReference. f)
+                                        (java.lang.ref.WeakReference. stripped)]))
+                   stripped)))
+     :clj (let [f (thread-frame)]
             (if (nil? (.getThreadBinding ^clojure.lang.Var #'*world*))
               f
               ;; creations in a loop under one binding see one frame: the last
@@ -2593,7 +2611,16 @@
 (defn- order-deps! [ins]
   ;; Stable sort preserves allocation order within a site. The rows' sites
   ;; are immutable across overlays. Validate allocates in validity order.
-  #?(:clj (.sort ^java.util.ArrayList ins compare-dep-sites)
+  ;; Demotion pops the edges, so a restored run of distinct sites is
+  ;; descending. Jolt's sort takes n log n even then. Reverse only a
+  ;; strictly descending run so ties keep their allocation order.
+  #?(:jolt (let [n (acount ins)]
+             (loop [i 1]
+               (cond
+                 (>= i n) (when (> n 1) (java.util.Collections/reverse ins))
+                 (pos? (compare-dep-sites (anth ins (dec i)) (anth ins i))) (recur (inc i))
+                 :else (.sort ^java.util.ArrayList ins compare-dep-sites))))
+     :clj (.sort ^java.util.ArrayList ins compare-dep-sites)
      :cljs (.sort ins compare-dep-sites)))
 
 (defn- release-prefix! [w c]
@@ -11456,19 +11483,22 @@
   [w h]
   (require-world :in-world w)
   (require-handle :in-world w h)
-  ;; under the cell monitor: a pending creation's row is set there by its
-  ;; publication, after its generation is installed
-  (let [^objects cell (.-cell ^Handle h)
-        x (rw/locking-row cell (aget cell 0))
-        ;; registered with the creation directly, never through `h`
-        reg (when-not x (:pending (aget cell 2)))]
-    (require-inherited! w (handle-family h) x)
-    (when reg (require-creator! w (aget ^objects reg 4)))
-    (when (host-released? w) (throw (released-ex)))
-    (if x
-      (alias! w (rw/origin x))
-      (do (require-unrefused! reg)
-          (pending-alias w reg (pending-creation h))))))
+  (try
+    ;; under the cell monitor: a pending creation's row is set there by its
+    ;; publication, after its generation is installed
+    (let [^objects cell (.-cell ^Handle h)
+          x (rw/locking-row cell (aget cell 0))
+          ;; registered with the creation directly, never through `h`
+          reg (when-not x (:pending (aget cell 2)))]
+      (require-inherited! w (handle-family h) x)
+      (when reg (require-creator! w (aget ^objects reg 4)))
+      (when (host-released? w) (throw (released-ex)))
+      (if x
+        (alias! w (rw/origin x))
+        (do (require-unrefused! reg)
+            (pending-alias w reg (pending-creation h)))))
+    ;; Keep the original generation live until its alias has joined.
+    (finally (hs/fence! h))))
 
 (defn- publish-world!
   "Registers the constructed world `c` with its family. The registry

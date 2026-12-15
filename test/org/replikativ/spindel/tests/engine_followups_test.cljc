@@ -461,11 +461,21 @@
                  _ (flush! p some?)
                  deltas (atom [])
                  kids-add hs/kids-add!
-                 monitor (var-get #'lt/monitor)]
-             (with-redefs [hs/kids-add! (fn [counter delta]
+                 ;; Jolt has no Thread/holdsLock. Track entry through the
+                 ;; monitor's sole access point, preserving nested calls.
+                 #?@(:jolt [locked lt/locked
+                            held (ThreadLocal.)]
+                     :clj [monitor (var-get #'lt/monitor)])]
+             (with-redefs [#?@(:jolt [lt/locked (fn [f]
+                                                  (locked (fn []
+                                                            (let [before (.get held)]
+                                                              (.set held true)
+                                                              (try (f) (finally (.set held before)))))))])
+                           hs/kids-add! (fn [counter delta]
                                           (let [debt (kids-add counter delta)]
                                             (when (identical? counter (rw/g owner rw/W-KIDS))
-                                              (swap! deltas conj [delta (Thread/holdsLock monitor)]))
+                                              (swap! deltas conj [delta #?(:jolt (true? (.get held))
+                                                                           :clj (Thread/holdsLock monitor))]))
                                             debt))]
                (case path
                  :collect

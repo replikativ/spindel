@@ -75,12 +75,19 @@
 
 (deftest detach-waives-the-join
   (in-world [w]
-            (let [started (promise) never (promise)
-                  t (task (await-op (fn [_ _] (deliver started true) (future (deref never))) {:detach? true}))]
-              (deref started 2000 nil)
-              (core/cancel-task! t)
-              (core/release-world! w)
-              (is (true? (core/await-complete w 2000 ::timeout)) "the op is left running, unowned"))))
+            (let [started (promise)
+                  finish (promise)
+                  t (task (await-op (fn [_ _] (deliver started (future @finish))) {:detach? true}))]
+              (try
+                (let [worker (deref started 2000 nil)]
+                  (core/cancel-task! t)
+                  (core/release-world! w)
+                  (is (true? (core/await-complete w 2000 ::timeout)))
+                  (is (and worker (not (realized? worker))) "the op is left running, unowned"))
+                (finally
+                  (deliver finish true)
+                  (when-let [worker (deref started 0 nil)]
+                    (is (true? (deref worker 2000 ::timeout)))))))))
 
 (deftest a-result-before-start-returns
   ;; the run resumes with the result; the join waits for the start to return

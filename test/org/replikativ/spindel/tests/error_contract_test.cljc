@@ -144,6 +144,16 @@
             ((juxt :type :reason :op) (ex-data (first (settled (task (core/await-finalization nil)))))))
          "a cleanup wait outside a running finally clause"))))
 
+#?(:clj
+   (deftest engine-control-signals-stay-traceless-when-thrown
+     (let [e (engine/released-ex)]
+       (is (zero? (alength (.getStackTrace ^Throwable e))))
+       (try
+         (throw e)
+         (catch clojure.lang.ExceptionInfo caught
+           (is (identical? e caught))
+           (is (zero? (alength (.getStackTrace ^Throwable caught)))))))))
+
 (deftest no-kind-is-no-condition
   (is (not (hs/condition? (ex-info "user" {}) nil)))
   (is (not (hs/condition? (engine/released-ex) nil))))

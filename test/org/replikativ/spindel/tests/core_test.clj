@@ -98,13 +98,21 @@
                                       (recur (inc i) (+ acc (await (spin (swap! child-runs inc) (* i i)))))
                                       acc)))
                      seen (atom [])
-                     _ (core/observe! parent (fn [v _] (swap! seen conj v)))]
+                     ;; A write can queue behind a cleaner. Wait for each
+                     ;; delivery before checking adoption or writing again.
+                     delivered {5 (promise) 14 (promise) 0 (promise)}
+                     _ (core/observe! parent (fn [v _]
+                                               (swap! seen conj v)
+                                               (when-let [p (delivered v)] (deliver p true))))]
+                 (is (deref (delivered 5) 5000 false))
                  (is (= [5] @seen))
                  (is (= 3 @child-runs))
                  (core/write! n 4)
+                 (is (deref (delivered 14) 5000 false))
                  (is (= [5 14] @seen))
                  (is (= 4 @child-runs) "existing children are adopted, only the new one runs")
                  (core/write! n 1)
+                 (is (deref (delivered 0) 5000 false))
                  (is (= [5 14 0] @seen))
                  (verify/gc-settle! w)
                  (let [{:keys [comps]} (census w)]

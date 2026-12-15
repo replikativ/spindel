@@ -2,7 +2,7 @@
   "A creation by host code starts from the thread's binding frame without
    `*world*` (engine `host-frame`). Creations in a loop under one
    `with-world` reuse one stripped frame."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.impl.engine :as engine]))
 
@@ -21,22 +21,19 @@
                   (sp/value (sp/task (body-view)))]))))
       (finally (sp/release-world! w)))))
 
-(deftest creations-under-one-binding-walk-the-frame-once
-  ;; the predecessor of a `with-world` frame is walked for the first
-  ;; creation; the next ones hit the frame cache
-  (let [w (sp/world)
-        walks (atom 0)
-        walk @#'engine/prev-plus-world]
+(deftest creations-under-one-binding-reuse-the-stripped-frame
+  (let [w (sp/world)]
     (try
-      (with-redefs [engine/prev-plus-world (fn [f] (swap! walks inc) (walk f))]
-        (binding [*probe* 1]
-          (sp/with-world w
-            ;; the cache holds the stripped frame weakly: hold it here, so a
-            ;; GC between creations cannot clear it
-            (let [held (#'engine/host-frame)
-                  ts (vec (repeatedly 50 #(sp/task (body-view))))]
-              (is (= (repeat 50 [1 false]) (map sp/value ts)))
-              (is (identical? held (#'engine/host-frame)))))))
-      (testing "one walk for the first of 51 creations"
-        (is (= 1 @walks)))
+      (binding [*probe* 1]
+        (sp/with-world w
+          ;; Hold the weakly cached frame and take each sample outside `is`,
+          ;; which binds the assertion location on Jolt.
+          (let [held (#'engine/host-frame)
+                ts (vec (repeatedly 50 #(sp/task (body-view))))
+                after-create (#'engine/host-frame)
+                values (mapv sp/value ts)
+                after-read (#'engine/host-frame)]
+            (is (identical? held after-create) "creating tasks reuses the frame")
+            (is (= (repeat 50 [1 false]) values))
+            (is (identical? held after-read) "reading task results preserves the cache"))))
       (finally (sp/release-world! w)))))

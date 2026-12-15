@@ -158,7 +158,7 @@
    (deftest for-keyed-refuses-an-unknown-option-when-expanded
      (is (= (unknown :for-keyed :order)
             (try (macroexpand-1 '(org.replikativ.spindel.incremental/for-keyed [x [] :key :id :order 1] x))
-                 (catch Exception e (ex-data (ex-cause e))))))))
+                 (catch Exception e (ex-data #?(:jolt e :clj (ex-cause e)))))))))
 
 #?(:clj
    (deftest a-refused-session-savepoint-takes-no-occurrence

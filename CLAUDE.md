@@ -15,11 +15,11 @@ Start with the [runnable fork example](README.md#forks) and the [engine overview
 
 | Area | Start here |
 |---|---|
-| Public API facade (`sp`) and its name table | [core.cljc](src/org/replikativ/spindel/core.cljc), [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) `exports` |
+| Public API facade (`sp`) and its name table | [core.cljc](src/org/replikativ/spindel/core.cljc), [impl/cps.cljc](src/org/replikativ/spindel/impl/cps.cljc) `exports` |
 | World operations, gate, scheduler, row transitions, and body macros | [impl/engine.cljc](src/org/replikativ/spindel/impl/engine.cljc) |
 | Row layout and family ownership | [impl/rows.cljc](src/org/replikativ/spindel/impl/rows.cljc), [impl/lifetime.cljc](src/org/replikativ/spindel/impl/lifetime.cljc) |
 | JVM and JavaScript host facilities | [impl/host.cljc](src/org/replikativ/spindel/impl/host.cljc) |
-| Body transformation | [impl/cps.clj](src/org/replikativ/spindel/impl/cps.clj) |
+| Body transformation | [impl/cps.cljc](src/org/replikativ/spindel/impl/cps.cljc) |
 | Sessions, publications, and traces | [savepoint.cljc](src/org/replikativ/spindel/savepoint.cljc), [trace.cljc](src/org/replikativ/spindel/trace.cljc) |
 | Queues, streams, fan-out, and combinators | [seq.cljc](src/org/replikativ/spindel/seq.cljc), [pubsub.cljc](src/org/replikativ/spindel/pubsub.cljc), [combinators.cljc](src/org/replikativ/spindel/combinators.cljc) |
 | Incremental values and rendering | [incremental.cljc](src/org/replikativ/spindel/incremental.cljc), [dom/render.cljc](src/org/replikativ/spindel/dom/render.cljc) |

@@ -287,7 +287,9 @@
       (swap! failures conj data)
       (throw (ex-info (str "verify: " what) data)))))
 
-(defonce ^:private checked-families (atom #{}))
+;; Key by unique family rank. Hashing the Family traverses mutable world
+;; registries and retaining it here keeps its verification history alive.
+(defonce ^:private checked-family-ranks (atom #{}))
 
 ;; Per test var no family stays checked across tests, and a divergence
 ;; recorded by `check!` fails the var it happened in; one raised on a drainer
@@ -308,7 +310,7 @@
 
      (defmethod ct/report :begin-test-var [m]
        ((report-methods :begin-test-var) m)
-       (reset! checked-families #{}))
+       (reset! checked-family-ranks #{}))
      (defmethod ct/report :end-test-var [m]
        (report-failures! "in this test")
        ((report-methods :end-test-var) m))
@@ -334,11 +336,11 @@
    throws otherwise. `w` needs a registry (`:verify?` or `:verify-rows?`).
    Returns `w`."
   [w]
-  (swap! checked-families conj (f w rw/W-FAMILY))
+  (swap! checked-family-ranks conj (:rank (f w rw/W-FAMILY)))
   w)
 
 (defn- checked? [w]
-  (or check-all? (contains? @checked-families (f w rw/W-FAMILY))))
+  (or check-all? (contains? @checked-family-ranks (:rank (f w rw/W-FAMILY)))))
 
 (reset! engine/verify-checks
         {:commit (fn [w _item]

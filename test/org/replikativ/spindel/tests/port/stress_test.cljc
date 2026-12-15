@@ -12,7 +12,8 @@
 (def ^:private sample-every 1000)
 ;; the deadline catches hangs; with Rule R checked against the reference
 ;; at every commit (-Dspindel.verify.rule-r) each commit traces the world
-(def ^:private timeout-ms (if verify/check-all? 180000 30000))
+;; Chez Jolt runs the same 100,000 items with the longer hang guard.
+(def ^:private timeout-ms #?(:jolt 180000 :default (if verify/check-all? 180000 30000)))
 (def ^:private stack-limit 512)
 
 (defn- now-ms []
