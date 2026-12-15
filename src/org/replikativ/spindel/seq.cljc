@@ -509,41 +509,6 @@
 
 (def ^:private page-size 128)
 
-(defn- page-at [s chunk i]
-  ;; A native chunk can be a whole tree leaf. Bound work per checkpoint
-  ;; without copying a large chunk or forcing the next leaf.
-  (let [stop (min (+ i page-size) (count chunk))]
-    [(chunk-view chunk i stop) [s chunk stop]]))
-
-(defn- next-page [state]
-  ;; Discover chunking on the realized seq, not the collection. An
-  ;; unchunked prefix can lead to a chunked tail and vice versa.
-  (let [[src chunk i] (args state)]
-    (if (and chunk (< i (count chunk)))
-      (page-at src chunk i)
-      (when-let [s (seq (if chunk (chunk-rest src) src))]
-        (if (chunked-seq? s)
-          (page-at s (chunk-first s) 0)
-          [[(first s)] [(rest s)]])))))
-
-(defn- collection-pages [src]
-  ;; A stock vector supports indexed views across leaf boundaries.
-  ;; Generic seqs must stop at the current chunk to avoid read-ahead.
-  (if #?(:clj (identical? (class []) (class src))
-         :cljs (instance? cljs.core/PersistentVector src))
-    (aseq [state (engine/operands [src 0])]
-          (let [[v i] (args state)]
-            (when (< i (count v))
-              (let [stop (min (+ i page-size) (count v))]
-                [(subvec v i stop) [v stop]]))))
-    (aseq [state (engine/operands [src])] (next-page state))))
-
-(defn- terminal-source [op src]
-  ;; Only the fold's private collection input can be batched. Public
-  ;; positions retain element-wise demand, sharing and subscription progress.
-  (check-sources! op [src])
-  [(as-source src collection-pages) (and (some? src) (not (engine/handle? src)))])
-
 (defn- reduce-page [f acc page nx]
   ;; The first element of an unseeded reduction is data, even if Reduced.
   (let [seed? (identical? acc none)]
@@ -554,14 +519,100 @@
                 (pseq/reduce-chunk f acc page))]
         (if (reduced? a) [@a nil] [a nx])))))
 
-(defn- reduce-source [f init [src pages?]]
-  (fold-spin [src [f init pages?] [init src]]
-             (loop [[acc p] (engine/fold-state)]
+(defn- saved-fold []
+  (let [st (engine/fold-state)]
+    (if (and (map? st) (contains? st ::input-error))
+      (throw (::input-error st))
+      st)))
+
+(defn- initial-cursor [src]
+  (if #?(:clj (identical? (class []) (class src))
+         :cljs (instance? cljs.core/PersistentVector src))
+    (when (pos? (count src)) [nil src 0])
+    [src]))
+
+(defn- pull [[src chunk i] left]
+  (let [more? (and chunk (< i (count chunk)))
+        s (when-not more? (seq (if (and chunk src) (chunk-rest src) src)))]
+    (cond
+      (or more? (chunked-seq? s))
+      (let [c (if more? chunk (chunk-first s))
+            start (if more? i 0)
+            stop (min (+ start left) (count c))]
+        [:chunk (chunk-view c start stop) [(if more? src s) c stop]])
+
+      s [:one (first s) [(rest s)]])))
+
+(defn- readoptable-pages [src]
+  ;; The parent can retain this source while changing the fold's reducer
+  ;; or seed. Keep its binding frame, realized prefix and failures on
+  ;; the links, independent of the replaceable fold cursor.
+  (aseq [state (engine/operands [src])]
+        (let [cursor (if (engine/operands? state)
+                       (initial-cursor (first (args state))) state)]
+          (when-let [[kind x tail] (pull cursor page-size)]
+            [(if (= :chunk kind) x [x]) tail]))))
+
+(defn- fold-checkpoints [src]
+  ;; Only the first demand needs the original source identity. Thereafter
+  ;; the reader owns the cursor. Each cold link is a scheduling boundary
+  ;; and has no user code to run if its reader has already gone away.
+  (aseq [input src] [input nil]))
+
+(defn- terminal-source [op src]
+  (check-sources! op [src])
+  (cond
+    (or (nil? src) (engine/handle? src)) [(seq-source src) nil]
+    (engine/in-computation?) [(as-source src readoptable-pages) :pages]
+    :else [(as-source src fold-checkpoints) :cursor]))
+
+(defn- pull-owned [cursor left]
+  ;; A LazySeq that threw during realization need not throw on a second read.
+  (try
+    (pull cursor left)
+    (catch #?(:clj Throwable :cljs :default) e
+      (engine/advance-fold! {::input-error e})
+      (throw e))))
+
+(defn- consume [f acc cursor retry!]
+  ;; Retry a failed function on the same already-read input. Only an
+  ;; exception needs an intermediate checkpoint inside a batch.
+  (loop [a acc cursor cursor left page-size]
+    (if (zero? left)
+      [a cursor]
+      (if-let [[kind x tail :as item] (if (map? cursor) (:retry cursor) (pull-owned cursor left))]
+        (let [chunk? (= kind :chunk)
+              seed? (identical? a none)
+              result (try
+                       (cond
+                         chunk? (reduce-page f a x tail)
+                         seed? x
+                         :else (f a x))
+                       (catch #?(:clj Throwable :cljs :default) e
+                         (retry! a {:retry item})
+                         (throw e)))]
+          (cond
+            chunk? result
+            (and (not seed?) (reduced? result)) [@result nil]
+            :else (recur result tail (dec left))))
+        [a nil]))))
+
+(defn- consume-page [mode f acc input nx cursor retry!]
+  (if (= :pages mode)
+    (reduce-page f acc input nx)
+    (let [[a tail] (consume f acc (or cursor (initial-cursor input)) retry!)]
+      [a (when tail nx) tail])))
+
+(defn- reduce-source [f init [src mode]]
+  (fold-spin [src [f init mode] [init src]]
+             (loop [[acc p cursor] (saved-fold)]
                (if p
                  (if-let [[v nx] (await p)]
                    (recur (engine/advance-fold!
                            (cond
-                             pages? (reduce-page f acc v nx)
+                             mode (let [[a next-p tail] (consume-page mode f acc v nx cursor
+                                                                      (fn [a item] (engine/advance-fold! [a p item])))]
+                                    [(if (identical? a none) (f) a) next-p tail])
                              (identical? acc none) [v nx]
                              :else (let [a (f acc v)] (if (reduced? a) [@a nil] [a nx])))))
                    (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
@@ -674,38 +725,46 @@
                    ((xf g) rf)))
                f (rseq ops))))
 
-(defn- feed-page [ops f st step page nx]
-  (if step
-    (let [[acc tail] (reduce-page step (:acc st) page nx)]
-      (if tail (assoc st :acc acc :src tail) (source-ended (assoc st :acc acc))))
-    ;; IChunk is indexed but need not be seqable. Let the driver stop
-    ;; before the next nth, including during a stateful stage's flush.
-    (unreduced
-     (pseq/reduce-chunk
-      (fn [st x]
-        (let [[tag st] (drive ops f (fed st x nx))]
-          (if (= :end tag) (reduced st) st)))
-      st page))))
+(defn- feed-page [mode ops f st step input nx]
+  (let [[st next-p tail]
+        (if step
+          (let [[a p tail] (consume-page mode step (:acc st) input nx (:cursor st)
+                                         (fn [a item] (engine/advance-fold! (assoc st :acc a :cursor item))))]
+            [(assoc st :acc a) p tail])
+          (consume-page mode (fn [st x]
+                               (let [[tag st] (drive ops f (fed st x nx))]
+                                 (if (= :end tag) (reduced st) st)))
+                        (dissoc st :cursor) input nx (:cursor st)
+                        (fn [a item] (engine/advance-fold! (assoc a :src (:src st) :cursor item)))))]
+    (cond
+      next-p (assoc st :cursor tail :src next-p)
+      (:phase st) st
+      ;; EOF can follow successful steps in this same batch. A failing
+      ;; stage flush must resume after those steps.
+      :else (engine/advance-fold! (source-ended (dissoc st :cursor))))))
 
 (defn- fold
   "The computation of `transduce`: from `init` when `seed?`, else from `(f)`,
    called inside the fold after admission."
   [xf f seed? init src]
   (let [ops (stage-ops xf)
-        [p0 pages?] (terminal-source :transduce src)
-        step (when pages? (page-step ops f))]
-    (fold-spin [p0 [xf f seed? init pages?] {:start p0}]
-               (let [saved (engine/fold-state)]
+        [p0 mode] (terminal-source :transduce src)
+        step (when mode (page-step ops f))]
+    (fold-spin [p0 [xf f seed? init mode] {:start p0}]
+               (let [saved (saved-fold)]
                  (loop [st (if-let [p (:start saved)] (staged ops p (if seed? init (f))) saved)]
                    (if (contains? st :result)
                      (:result st)
                      (let [[tag next-st] (drive ops f st)]
                        (case tag
-                         :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
+                         :end (do
+                                ;; Completion can fail after all stages have flushed.
+                                (engine/advance-fold! next-st)
+                                (recur (engine/advance-fold! {:result (f (:acc next-st))})))
                          :need (let [ready (engine/advance-fold! next-st)]
                                  (if-let [[v nx] (await (:src ready))]
-                                   (recur (if pages?
-                                            (feed-page ops f ready step v nx)
+                                   (recur (if mode
+                                            (feed-page mode ops f ready step v nx)
                                             (fed ready v nx)))
                                    (recur (source-ended ready))))))))))))
 

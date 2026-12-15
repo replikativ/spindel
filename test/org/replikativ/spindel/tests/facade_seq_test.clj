@@ -311,3 +311,74 @@
               (is (= 11 (sp/value c 5000 ::timeout)))
               (finally (sp/release-world! child))))))
       (finally (sp/release-world! w)))))
+
+(deftest withdrawing-a-collection-fold-stops-at-the-checkpoint
+  (let [q (java.util.concurrent.LinkedBlockingQueue.)
+        executor (reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
+        ;; A drainer can be submitted by another thread. An empty queue
+        ;; alone says nothing about whether a result has been delivered.
+        pump-until! (fn [done?]
+                      (let [deadline (+ (System/nanoTime) 3000000000)]
+                        (loop []
+                          (when-not (done?)
+                            (let [remaining (- deadline (System/nanoTime))]
+                              (if-let [r (when (pos? remaining)
+                                           (.poll q remaining java.util.concurrent.TimeUnit/NANOSECONDS))]
+                                (do (.run ^Runnable r) (recur))
+                                (throw (ex-info "turn timed out" {}))))))))
+        wake! (fn [] (.add q (fn [])))
+        release! (fn [world]
+                   (sp/on-complete world wake!)
+                   (sp/release-world! world)
+                   (pump-until! #(sp/complete? world)))
+        w (sp/world {:budget 1 :slice-ms 0 :executor executor})
+        reads (atom [])
+        steps (atom [])
+        results (atom [])]
+    (try
+      (sp/with-world w
+        (let [xs (map (fn [x] (swap! reads conj x) x) (take 300 (iterate inc 0)))
+              h (sp/reduce (fn [a x] (swap! steps conj x) (+ a x)) 0 xs)
+              cb (fn [v err?] (swap! results conj [v err?]) (wake!))
+              withdraw (sp/value-async h cb)]
+          (pump-until! #(seq @steps))
+          (is (= (vec (range 128)) @reads @steps))
+          (withdraw)
+          (pump-until! #(.isEmpty q))
+          (is (empty? @results))
+          (is (= (vec (range 128)) @reads @steps))
+          (let [child (sp/fork! w)]
+            (try
+              (sp/value-async (sp/in-world child h) cb)
+              (pump-until! #(seq @results))
+              (is (= [[44850 false]] @results))
+              (is (= (vec (range 300)) @reads @steps))
+              (finally
+                (release! child))))
+          (sp/value-async h cb)
+          (pump-until! #(= 2 (count @results)))
+          (is (= [[44850 false] [44850 false]] @results))
+          (is (= (vec (range 300)) @reads) "host lazy input is shared")
+          (is (= (concat (range 300) (range 128 300)) @steps)
+              "the parent and child independently finish the unconsumed suffix")))
+      (finally
+        (release! w)
+        (is (true? (sp/await-complete w 3000 ::timeout)))))))
+
+(def ^:dynamic *source-frame* nil)
+
+(deftest an-adopted-input-keeps-its-original-binding-frame
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      (sp/with-world w
+        (let [xs (lazy-seq (list *source-frame*))
+              trigger (sp/signal 0)
+              parent (sp/spin (let [n (:new (sp/track trigger))]
+                                (binding [*source-frame* n] (sp/reduce conj [] xs))))
+              stop (sp/observe! parent (fn [_ _]))]
+          (try
+            (sp/value parent 2000 ::timeout)
+            (sp/write! trigger 1)
+            (is (= [0] (sp/value (sp/value parent 2000 ::timeout) 2000 ::timeout)))
+            (finally (stop)))))
+      (finally (sp/release-world! w)))))

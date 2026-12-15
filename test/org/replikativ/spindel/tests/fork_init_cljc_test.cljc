@@ -11,7 +11,7 @@
                :cljs [cljs.test :refer-macros [deftest is async]])
             [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.core :as core :refer [task]]
-            [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-turns]]
+            [org.replikativ.spindel.tests.lexical-cleanup-test :refer [with-world-turns]]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.impl.host :as hs]))
 
@@ -22,9 +22,9 @@
   (vec (keep #(when (= :fork-host (first (:item %))) (second (:item %))) (aget ^objects w rw/W-LOG))))
 
 (deftest a-synchronous-watch-can-fork-only-between-target-world-slices
-  (with-turns
-    (fn [flush!]
-      (let [w (core/world {:verify? true :slice-ms 0})
+  (with-world-turns
+    (fn [flush! opts]
+      (let [w (core/world (assoc opts :verify? true :slice-ms 0))
             other (core/fork! w)
             signal (core/signal w :initial)
             refusals (atom [])
@@ -79,11 +79,11 @@
     (core/release-world! w)))
 
 (deftest nested-watches-keep-the-outer-writer-occupied
-  (with-turns
-    (fn [flush!]
+  (with-world-turns
+    (fn [flush! opts]
       (doseq [from-watch? [true false]]
-        (let [a (core/world {:slice-ms 0 :verify? true})
-              b (core/world {:slice-ms 0 :verify? true})
+        (let [a (core/world (assoc opts :slice-ms 0 :verify? true))
+              b (core/world (assoc opts :slice-ms 0 :verify? true))
               a-signal (core/signal a 0)
               b-signal (core/signal b 0)
               gate (core/deferred b)

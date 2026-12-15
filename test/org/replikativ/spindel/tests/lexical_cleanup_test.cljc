@@ -45,46 +45,60 @@
         (is (= [inner outer] (:failures (ex-data failure))))))
     (core/release-world! w)))
 
+(defn- with-turn-queue [f]
+  (let [turns #?(:clj (java.util.concurrent.LinkedBlockingQueue.) :cljs (array))
+        enqueue (fn [turn] #?(:clj (.add turns turn) :cljs (.push turns turn)))
+        poll! (fn [] #?(:clj (.poll turns) :cljs (.shift turns)))
+        drain! (fn []
+                 (loop [n 0]
+                   (when-let [turn (poll!)]
+                     (when (>= n 1000) (throw (ex-info "turn budget exhausted" {})))
+                     (turn)
+                     (recur (inc n)))))
+        wait! (fn [subscribe]
+                (let [done (atom false)]
+                  (subscribe #(do (reset! done true) (enqueue (fn []))))
+                  #?(:clj (let [deadline (+ (System/nanoTime) 3000000000)]
+                            (loop []
+                              (when-not @done
+                                (if-let [turn (let [remaining (- deadline (System/nanoTime))]
+                                                (when (pos? remaining)
+                                                  (.poll turns remaining java.util.concurrent.TimeUnit/NANOSECONDS)))]
+                                  (do (turn) (recur))
+                                  (throw (ex-info "terminal observation timed out" {}))))))
+                     :cljs (drain!))
+                  (is @done)
+                  (drain!)))
+        flush! (fn
+                 ([] (drain!))
+                 ([w] (wait! #(core/on-complete w %)))
+                 ([result ready?]
+                  (try
+                    (wait! (fn [wake]
+                             (add-watch result ::reply (fn [_ _ _ value] (when (ready? value) (wake))))
+                             (when (ready? @result) (wake))))
+                    (finally (remove-watch result ::reply)))))]
+    (f enqueue flush!)))
+
 (defn with-turns
   ([f] (with-turns false f))
   ([host-callbacks? f]
-   (let [turns #?(:clj (java.util.concurrent.LinkedBlockingQueue.) :cljs (array))
-         enqueue (fn [turn] #?(:clj (.add turns turn) :cljs (.push turns turn)))
-         poll! (fn [] #?(:clj (.poll turns) :cljs (.shift turns)))
-         drain! (fn []
-                  (loop [n 0]
-                    (when-let [turn (poll!)]
-                      (when (>= n 1000) (throw (ex-info "turn budget exhausted" {})))
-                      (turn)
-                      (recur (inc n)))))
-         wait! (fn [subscribe]
-                 (let [done (atom false)]
-                   (subscribe #(do (reset! done true) (enqueue (fn []))))
-                   #?(:clj (let [deadline (+ (System/nanoTime) 3000000000)]
-                             (loop []
-                               (when-not @done
-                                 (if-let [turn (let [remaining (- deadline (System/nanoTime))]
-                                                 (when (pos? remaining)
-                                                   (.poll turns remaining java.util.concurrent.TimeUnit/NANOSECONDS)))]
-                                   (do (turn) (recur))
-                                   (throw (ex-info "terminal observation timed out" {}))))))
-                      :cljs (drain!))
-                   (is @done)
-                   (drain!)))
-         flush! (fn
-                  ([] (drain!))
-                  ([w] (wait! #(core/on-complete w %)))
-                  ([result ready?]
-                   (try
-                     (wait! (fn [wake]
-                              (add-watch result ::reply (fn [_ _ _ value] (when (ready? value) (wake))))
-                              (when (ready? @result) (wake))))
-                     (finally (remove-watch result ::reply)))))]
-     (with-redefs [host/execute-surely! (fn [_ turn] (enqueue turn))]
-       (if host-callbacks?
-         (with-redefs [host/execute! (fn [_ turn] (enqueue turn))]
-           (f flush!))
-         (f flush!))))))
+   (with-turn-queue
+     (fn [enqueue flush!]
+       (with-redefs [host/execute-surely! (fn [_ turn] (enqueue turn))]
+         (if host-callbacks?
+           (with-redefs [host/execute! (fn [_ turn] (enqueue turn))]
+             (f flush!))
+           (f flush!)))))))
+
+(defn with-world-turns [f]
+  ;; Give only these worlds the test queue. Intercepting every JVM
+  ;; submission would also count unrelated Cleaner callbacks as turns.
+  #?(:clj (with-turn-queue
+            (fn [enqueue flush!]
+              (f flush! {:executor (reify java.util.concurrent.Executor
+                                     (execute [_ r] (enqueue #(.run ^Runnable r))))})))
+     :cljs (with-turns #(f % {}))))
 
 (deftest cancellation-joins-asynchronous-resource-finalization
   (with-turns
