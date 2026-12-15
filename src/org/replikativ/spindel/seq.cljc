@@ -627,6 +627,15 @@
    (reduce-source conj to (user-source :into src)))
   ([to xf src] (fold xf conj true to src)))
 
+(defn ^:no-doc for-source [src]
+  ;; Keep the vector itself as the head for identity-based adoption. Arbitrary
+  ;; seqs can run user code when forced, so keep their realizer boundary.
+  (if #?(:jolt false
+         :clj (identical? (class []) (class src))
+         :cljs (instance? cljs.core/PersistentVector src))
+    src
+    (sequence src)))
+
 #?(:clj
    (defmacro ^:no-doc for
      "Lazy sequential comprehension over collections and Spindel positions.
@@ -650,24 +659,29 @@
                      :while `(when ~v ~step)
                      (throw (IllegalArgumentException. (str "Invalid for modifier " k)))))
                  emit))
+             (pull [pos]
+               `(if (engine/handle? ~pos)
+                  (await ~pos)
+                  (when-let [s# (seq ~pos)] [(first s#) (rest s#)])))
              (level [[[binding source] & more]]
                (let [[mods nested] (split-with (cc/comp keyword? first) more)
                      pos (gensym "pos") tail (gensym "tail")]
                  (with-meta
                    (if (seq nested)
-                     ;; Start with the source handle itself so an unchanged
-                     ;; run can adopt it. Only tails pair two positions.
-                     `(aseq [state# (sequence ~source)]
-                            (loop [[~pos inner#] (if (vector? state#) state# [state# nil])]
+                     ;; An operand tuple compares the original source by
+                     ;; identity on adoption. Only the tails are pairs.
+                     `(aseq [state# (engine/operands [(for-source ~source) nil])]
+                            (loop [[~pos inner#] (if (engine/operands? state#)
+                                                   (engine/operands-vec state#) state#)]
                               (if inner#
                                 (if-let [[v# next#] (await inner#)]
                                   [v# [~pos next#]]
                                   (recur [~pos nil]))
-                                (when-let [[~binding ~tail] (await ~pos)]
+                                (when-let [[~binding ~tail] ~(pull pos)]
                                   ~(modify mods `(recur [~tail ~(level nested)]) `(recur [~tail nil]))))))
-                     `(aseq [start# (sequence ~source)]
+                     `(aseq [start# (for-source ~source)]
                             (loop [~pos start#]
-                              (when-let [[~binding ~tail] (await ~pos)]
+                              (when-let [[~binding ~tail] ~(pull pos)]
                                 ~(modify mods [body tail] `(recur ~tail))))))
                    (meta &form))))]
        (level (partition 2 bindings)))))
