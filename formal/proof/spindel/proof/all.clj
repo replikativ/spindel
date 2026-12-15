@@ -3,6 +3,7 @@
   `clojure -M:test` does so through spindel.proof-layout-test, which also checks that this list
   names every file under proof/."
   (:require [spindel.proof.cleanup]
+            [spindel.proof.traversal]
             [spindel.proof.completion.drained]
             [spindel.proof.completion.open-scopes]
             [spindel.proof.completion.quiet]
