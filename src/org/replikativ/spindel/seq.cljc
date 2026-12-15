@@ -507,10 +507,12 @@
       (#?(:clj nth :cljs -nth) [_ i fallback]
         (if (< -1 i (- stop start)) (nth chunk (+ start i)) fallback)))))
 
+(def ^:private page-size 128)
+
 (defn- page-at [s chunk i]
   ;; A native chunk can be a whole tree leaf. Bound work per checkpoint
   ;; without copying a large chunk or forcing the next leaf.
-  (let [stop (min (+ i 32) (count chunk))]
+  (let [stop (min (+ i page-size) (count chunk))]
     [(chunk-view chunk i stop) [s chunk stop]]))
 
 (defn- next-page [state]
@@ -525,7 +527,16 @@
           [[(first s)] [(rest s)]])))))
 
 (defn- collection-pages [src]
-  (aseq [state (engine/operands [src])] (next-page state)))
+  ;; A stock vector supports indexed views across leaf boundaries.
+  ;; Generic seqs must stop at the current chunk to avoid read-ahead.
+  (if #?(:clj (identical? (class []) (class src))
+         :cljs (instance? cljs.core/PersistentVector src))
+    (aseq [state (engine/operands [src 0])]
+          (let [[v i] (args state)]
+            (when (< i (count v))
+              (let [stop (min (+ i page-size) (count v))]
+                [(subvec v i stop) [v stop]]))))
+    (aseq [state (engine/operands [src])] (next-page state))))
 
 (defn- terminal-source [op src]
   ;; Only the fold's private collection input can be batched. Public

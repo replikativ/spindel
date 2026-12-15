@@ -290,7 +290,7 @@
 (deftest vector-terminal-boundaries
   (in-world
    (fn []
-     (doseq [n [0 1 31 32 33 63 64 65 129]]
+     (doseq [n [0 1 31 32 33 63 64 65 127 128 129 255 256 257]]
        (let [xs (vec (range n))]
          (is (= (reduce + xs) (now (sp/reduce + xs))))
          (is (= xs (all xs)))
@@ -299,8 +299,8 @@
      (is (= [nil false [1 2]] (all [nil false [1 2]])))
      (let [v (reduced 42)]
        (is (identical? v (now (sp/reduce + [v])))))
-     (doseq [limit [1 31 32 33 63 64 65]]
-       (let [xs (vec (range 100))
+     (doseq [limit [1 31 32 33 63 64 65 127 128 129 255 256 257]]
+       (let [xs (vec (range 300))
              check (fn [x] (if (< x limit) x (throw (ex-info "read past limit" {}))))
              f (fn [a x] (let [v (conj a (check x))] (if (= limit (count v)) (reduced v) v)))]
          (is (= (vec (range limit)) (now (sp/reduce f [] xs))))
@@ -312,7 +312,7 @@
 (deftest vector-terminal-forks-and-completion
   (in-world
    (fn []
-     (let [xs (vec (range 97))
+     (let [xs (vec (range 297))
            xf (sp/comp (sp/filter odd?) (sp/map inc) (sp/keep #(when (< % 70) %)))
            rf (fn ([] []) ([a] (conj a :done)) ([a x] (conj a x)))
            h (sp/transduce xf rf xs)
@@ -350,17 +350,17 @@
    (deftest native-chunks-can-exceed-the-checkpoint-size
      (in-world
       (fn []
-        (let [b (chunk-buffer 97)
-              _ (dotimes [i 97] (chunk-append b i))
-              src (chunk-cons (chunk b) (list 97 98))]
-          (is (= 4851 (now (sp/reduce + src))))
-          (is (= (vec (range 99)) (all src)))
-          (is (= (into [] (comp (take 70) (partition-all 13)) (range 99))
-                 (now (sp/into [] (sp/comp (sp/take 70) (sp/partition-all 13)) src))))
-          (is (= (vec (range 34))
+        (let [b (chunk-buffer 297)
+              _ (dotimes [i 297] (chunk-append b i))
+              src (chunk-cons (chunk b) (list 297 298))]
+          (is (= 44551 (now (sp/reduce + src))))
+          (is (= (vec (range 299)) (all src)))
+          (is (= (into [] (comp (take 270) (partition-all 13)) (range 299))
+                 (now (sp/into [] (sp/comp (sp/take 270) (sp/partition-all 13)) src))))
+          (is (= (vec (range 130))
                  (now (sp/reduce (fn [a x]
                                    (cond
-                                     (< x 33) (conj a x)
-                                     (= x 33) (reduced (conj a x))
+                                     (< x 129) (conj a x)
+                                     (= x 129) (reduced (conj a x))
                                      :else (throw (ex-info "read past reduced" {}))))
                                  [] src)))))))))
