@@ -135,6 +135,46 @@ Its callback takes the value and an error flag, like `observe!`'s:
 Call the function returned by `value-async` to withdraw the request. For continuing
 updates, `observe!` works the same way on both hosts.
 
+## Try the fork on Jolt
+
+[Jolt](https://github.com/jolt-lang/jolt) runs Clojure on Chez Scheme.
+Spindel's experimental port runs the [README example](../README.md) without
+a JVM. We tested [Jolt revision d2951b28a](https://github.com/jolt-lang/jolt/commit/d2951b28a)
+on Linux with Jolt's patched Chez Scheme 10.4.1. Jolt v0.8.34 predates the
+required binding frame and garbage collector fixes.
+
+In a recursive checkout of that Jolt revision, run `make seed` to provision
+the patched Chez and build the bootstrap seed. Put that checkout's `bin`
+directory on your `PATH`. Then run this from the Spindel repository root.
+The `:jolt-test` alias supplies the time and crypto providers.
+
+```sh
+jolt -Srepro -A:jolt-test - <<'CLJ'
+(ns example
+  (:refer-clojure :exclude [await])
+  (:require [org.replikativ.spindel.core
+             :refer [world with-world release-world! fork! in-world
+                     deferred deliver! task await]]))
+
+(let [w (world)]
+  (try
+    (with-world w
+      (let [input  (deferred)
+            result (task (* 2 (await input)))
+            child  (fork! w)]
+        (try
+          (deliver! input 21)
+          (deliver! (in-world child input) 10)
+          (prn [@result @(in-world child result)])
+          (finally (release-world! child)))))
+    (finally (release-world! w))))
+CLJ
+```
+
+Both worlds inherit the waiting task. The two deliveries print `[42 20]`.
+See [the port's verification notes](https://github.com/replikativ/spindel/pull/489)
+for the test batches and limits of JVM interop.
+
 ## Where to go next
 
 - [Concepts](concepts.md) follows the counter through the dependency graph.

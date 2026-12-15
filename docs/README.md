@@ -24,7 +24,8 @@ Upgrading an application? Start with [Porting from 0.1](porting-from-0.1.md).
 | Supply application-specific effect handlers | [Custom effects](custom-effects.md) |
 | Bound producers or choose a mailbox operation | [Backpressure and selection](backpressure.md) |
 | Distribute values to subscribers | [Pub/sub](pubsub.md) |
-| Expose Spindel to interpreted Clojure | [SCI integration](sci-integration.md) |
+| Run the engine on Chez Scheme | [Try the fork on Jolt](getting-started.md#try-the-fork-on-jolt) (experimental) |
+| Embed Spindel in a forkable interpreter | [SCI integration](sci-integration.md) |
 | Limit the lifetime of child tasks and worlds | [World scopes](world-scopes.md) |
 | Branch a registered store at a snapshot or checkpoint | [Historical workspaces](historical-workspaces.md) |
 | Mount a computation in a browser | [Browser examples](../examples/README.md) |
