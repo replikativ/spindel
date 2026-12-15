@@ -30,7 +30,7 @@
    is pure and returns replayable values, as does every function given to a
    Stage."
   (:refer-clojure :exclude [await map filter keep mapcat take drop take-while concat merge reduce into
-                            dedupe partition-all reductions sequence transduce cat comp])
+                            dedupe partition-all reductions sequence transduce cat comp for])
   (:require [clojure.core :as cc]
             [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any fold-spin spin]]
             [is.simm.partial-cps.sequence :as pseq])
@@ -626,3 +626,48 @@
   ([to src]
    (reduce-source conj to (user-source :into src)))
   ([to xf src] (fold xf conj true to src)))
+
+#?(:clj
+   (defmacro for
+     "Lazy sequential comprehension over collections and Spindel positions.
+      Like clojure.core/for, bindings nest with the rightmost varying fastest.
+      :let introduces locals, :when skips an item, :while ends its binding.
+      The first source expression is evaluated at construction. Later sources,
+      modifiers and the body run on demand and may await. The result is an
+      aseq position shared by readers. For a stream, pass a position or a
+      subscription. Subscribe in the consumer's scope before constructing
+      the comprehension. A subscription created inside a step ends with it."
+     [bindings body]
+     (when-not (and (vector? bindings) (seq bindings) (even? (count bindings))
+                    (not (keyword? (first bindings))))
+       (throw (IllegalArgumentException. "for requires a vector of one or more binding/source pairs")))
+     (letfn [(modify [[[k v] & more :as mods] emit skip]
+               (if (seq mods)
+                 (let [step (modify more emit skip)]
+                   (case k
+                     :let `(let ~v ~step)
+                     :when `(if ~v ~step ~skip)
+                     :while `(when ~v ~step)
+                     (throw (IllegalArgumentException. (str "Invalid for modifier " k)))))
+                 emit))
+             (level [[[binding source] & more]]
+               (let [[mods nested] (split-with (cc/comp keyword? first) more)
+                     pos (gensym "pos") tail (gensym "tail")]
+                 (with-meta
+                   (if (seq nested)
+                     ;; Start with the source handle itself so an unchanged
+                     ;; run can adopt it. Only tails pair two positions.
+                     `(aseq [state# (sequence ~source)]
+                            (loop [[~pos inner#] (if (vector? state#) state# [state# nil])]
+                              (if inner#
+                                (if-let [[v# next#] (await inner#)]
+                                  [v# [~pos next#]]
+                                  (recur [~pos nil]))
+                                (when-let [[~binding ~tail] (await ~pos)]
+                                  ~(modify mods `(recur [~tail ~(level nested)]) `(recur [~tail nil]))))))
+                     `(aseq [start# (sequence ~source)]
+                            (loop [~pos start#]
+                              (when-let [[~binding ~tail] (await ~pos)]
+                                ~(modify mods [body tail] `(recur ~tail))))))
+                   (meta &form))))]
+       (level (partition 2 bindings)))))

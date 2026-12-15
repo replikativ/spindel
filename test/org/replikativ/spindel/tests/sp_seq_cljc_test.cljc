@@ -133,3 +133,151 @@
         (testing (if a-first? "a ends before b fails" "b fails before a ends")
           (is (= [[:a0 0]] (now ab)) "a, read first, ends the result")
           (is (= "b failed" (second (now ba))) "b, read first, fails it"))))))
+
+(deftest for-agrees-with-core
+  (in-world
+   (fn []
+     (let [orders [{:id :a :xs [0 1 4 2]} {:id :b :xs []} {:id :c :xs [2 0]}]
+           expected (for [{:keys [id xs]} orders
+                          [i x] (map-indexed vector xs)
+                          :while (< x 4)
+                          :let [n (+ i x)]
+                          :when (pos? n)
+                          y (range n)]
+                      [id x y])]
+       (is (= (vec expected)
+              (all (sp/for [{:keys [id xs]} orders
+                            [i x] (map-indexed vector xs)
+                            :while (< x 4)
+                            :let [n (+ i x)]
+                            :when (pos? n)
+                            y (range n)]
+                     [id x y])))))
+     (is (= [nil false 1] (all (sp/for [x [nil false 1]] x))))
+     (is (= [] (all (sp/for [x nil] x))))
+     (is (= [1] (all (sp/for [x [1 3 2] :while (< x 3)] x))))
+     (is (= [2 3] (all (sp/for [x [1 2] :let [x (inc x)] x [x]] x))))
+     (is (= [[1 0] [2 0]]
+            (all (sp/for [x [1 2 3 1] :while (< x 3)
+                          y [0 2 1] :while (< y 2)] [x y])))))))
+
+(deftest for-pulls-only-on-demand-and-shares-its-results
+  (in-world
+   (fn []
+     (let [steps (atom [])
+           xs (sp/for [x (do (swap! steps conj :outer) (range))
+                       :when (odd? x)
+                       y (do (swap! steps conj x) [10 20])]
+                (do (swap! steps conj [x y]) [x y]))]
+       (is (= [:outer] @steps))
+       (is (= [[1 10]] (all (sp/take 1 xs))))
+       (is (= [:outer 1 [1 10]] @steps))
+       (is (= [[1 10] [1 20] [3 10]] (all (sp/take 3 xs))))
+       (is (= [:outer 1 [1 10] [1 20] 3 [3 10]] @steps))
+       (is (= [[1 10]] (all (sp/take 1 xs))))))))
+
+(deftest for-effects-in-sources-modifiers-and-body
+  (in-world
+   (fn []
+     (let [xs (sp/task
+               (sp/for [x (sp/await (sp/task [1 2 3 4]))
+                        :let [n (sp/await (sp/task (inc x)))]
+                        :while (sp/await (sp/task (< n 5)))
+                        :when (sp/await (sp/task (even? n)))
+                        y (sp/await (sp/task (range n)))]
+                 (sp/await (sp/task [x y]))))]
+       (is (= [[1 0] [1 1] [3 0] [3 1] [3 2] [3 3]] (all (now xs))))))))
+
+(deftest for-suspended-in-an-inner-binding-forks-with-its-tail
+  (in-world
+   (fn []
+     (let [gate (sp/deferred)
+           xs (sp/for [x [1 2] y [3 4]] (+ x y (sp/await gate)))
+           result (sp/task (sp/await (sp/into [] xs)))
+           child (sp/fork! (sp/current-world))]
+       (try
+         (sp/deliver! (sp/in-world child gate) 10)
+         (is (= [14 15 15 16] (now (sp/in-world child result))))
+         (is (false? (sp/ready? xs)))
+         (sp/deliver! gate 0)
+         (is (= [4 5 5 6] (now result)))
+         (finally (sp/release-world! child)))))))
+
+(deftest for-preserves-the-source-subscription
+  (in-world
+   (fn []
+     (let [s (sp/stream {:capacity 1 :backpressure :subscribers})
+           a (sp/subscribe s)
+           b (sp/subscribe s)
+           prices (fn [p] (sp/for [n p] (* 10 n)))
+           passive (prices (sp/position s))
+           left (prices a)
+           right (sp/for [factor [10] n b] (* factor n))]
+       (try
+         (is (= :accepted (sp/offer! s 1)))
+         (is (= 10 (first (now passive))))
+         (is (= :full (sp/offer! s 2)))
+         (is (= 10 (first (now left))))
+         (is (= :full (sp/offer! s 2)))
+         (is (= 10 (first (now right))))
+         (is (= :accepted (sp/offer! s 2)))
+         (sp/close! s)
+         (is (= [10 20] (all left)))
+         (is (= [10 20] (all right)))
+         (finally (sp/unsubscribe! a) (sp/unsubscribe! b)))))))
+
+(deftest for-reuses-unchanged-inputs-and-replaces-changed-captures
+  (in-world
+   (fn []
+     (let [p (sp/from-coll [1 2])
+           refresh (sp/signal 0)
+           factor (sp/signal 2)
+           calls (atom 0)
+           result (sp/spin
+                   (sp/track refresh)
+                   (let [k (:new (sp/track factor))]
+                     (sp/for [x p y [x]]
+                       (do (swap! calls inc) (* k y)))))]
+       (sp/pin! result)
+       (try
+         (is (= [2 4] (all (now result))))
+         (reset! refresh 1)
+         (is (= [2 4] (all (now result))))
+         (is (= 2 @calls))
+         (reset! factor 3)
+         (is (= [3 6] (all (now result))))
+         (is (= 4 @calls))
+         (finally (sp/unpin! result)))))))
+
+(deftest for-stops-at-the-first-error-and-memoizes-it
+  (in-world
+   (fn []
+     (let [seen (atom [])
+           xs (sp/for [x [1 2 3]]
+                (do (swap! seen conj x)
+                    (if (= x 2) (throw (ex-info "failed" {:x x})) x)))]
+       (is (= [1] (all (sp/take 1 xs))))
+       (is (= [:err "failed" {:x 2}] (all xs)))
+       (is (= [:err "failed" {:x 2}] (all xs)))
+       (is (= [1 2] @seen))))))
+
+(deftest for-waits-for-stream-input-and-ends-on-close
+  (in-world
+   (fn []
+     (let [s (sp/stream)
+           xs (sp/for [x (sp/position s) :when (odd? x)] (* 2 x))
+           result (sp/task (sp/await (sp/into [] xs)))]
+       (is (= :stream (:kind (refusal #(sp/for [x s] x)))))
+       (is (false? (sp/ready? xs)))
+       (sp/offer! s 2)
+       (is (false? (sp/ready? xs)))
+       (sp/offer! s 3)
+       (sp/close! s)
+       (is (= [6] (now result)))))))
+
+#?(:clj
+   (deftest for-rejects-invalid-bindings-at-expansion
+     (doseq [bindings ['(x xs) [] '[x] '[:when x] '[x xs :unless false]]]
+       (is (thrown? Exception
+                    (macroexpand (list 'org.replikativ.spindel.core/for bindings 'x)))
+           (pr-str bindings)))))
