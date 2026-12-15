@@ -176,6 +176,21 @@
        (is (= [:outer 1 [1 10] [1 20] 3 [3 10]] @steps))
        (is (= [[1 10]] (all (sp/take 1 xs))))))))
 
+(deftest for-vector-demand-and-nested-resumption
+  (in-world
+   (fn []
+     (let [seen (atom [])
+           xs (sp/for [x (do (swap! seen conj :source) [nil false 1])
+                       :let [v (do (swap! seen conj x) x)]
+                       y [0 1]]
+                [v y])]
+       (is (= [:source] @seen))
+       (is (= [[nil 0]] (all (sp/take 1 xs))))
+       (is (= [:source nil] @seen))
+       (is (= [[nil 0] [nil 1] [false 0] [false 1] [1 0] [1 1]] (all xs)))
+       (is (= [:source nil false 1] @seen)))
+     (is (= [4999] (all (sp/for [x (vec (range 5000)) :when (= x 4999)] x)))))))
+
 (deftest for-effects-in-sources-modifiers-and-body
   (in-world
    (fn []
@@ -229,25 +244,25 @@
 (deftest for-reuses-unchanged-inputs-and-replaces-changed-captures
   (in-world
    (fn []
-     (let [p (sp/from-coll [1 2])
-           refresh (sp/signal 0)
-           factor (sp/signal 2)
-           calls (atom 0)
-           result (sp/spin
-                   (sp/track refresh)
-                   (let [k (:new (sp/track factor))]
-                     (sp/for [x p y [x]]
-                       (do (swap! calls inc) (* k y)))))]
-       (sp/pin! result)
-       (try
-         (is (= [2 4] (all (now result))))
-         (reset! refresh 1)
-         (is (= [2 4] (all (now result))))
-         (is (= 2 @calls))
-         (reset! factor 3)
-         (is (= [3 6] (all (now result))))
-         (is (= 4 @calls))
-         (finally (sp/unpin! result)))))))
+     (doseq [p [(sp/from-coll [1 2]) [1 2]]]
+       (let [refresh (sp/signal 0)
+             factor (sp/signal 2)
+             calls (atom 0)
+             result (sp/spin
+                     (sp/track refresh)
+                     (let [k (:new (sp/track factor))]
+                       (sp/for [x p y [x]]
+                         (do (swap! calls inc) (* k y)))))]
+         (sp/pin! result)
+         (try
+           (is (= [2 4] (all (now result))))
+           (reset! refresh 1)
+           (is (= [2 4] (all (now result))))
+           (is (= 2 @calls))
+           (reset! factor 3)
+           (is (= [3 6] (all (now result))))
+           (is (= 4 @calls))
+           (finally (sp/unpin! result))))))))
 
 (deftest for-stops-at-the-first-error-and-memoizes-it
   (in-world
