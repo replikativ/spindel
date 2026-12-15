@@ -421,3 +421,25 @@
                 (now (sp/reduce (fn [a x]
                                   (let [a (conj a x)] (if (= n (count a)) (reduced a) a)))
                                 [] src)))))))))
+
+(deftest a-readopted-source-keeps-its-prefix-and-failure
+  (in-world
+   (fn []
+     (let [xf (sp/map identity)
+           rf (completing +)]
+       (doseq [fold [(fn [n xs] (sp/reduce + n xs))
+                     (fn [n xs] (sp/transduce xf rf n xs))]]
+         (let [seen (atom [])
+               xs (map (fn [x]
+                         (swap! seen conj x)
+                         (if (= 3 x) (throw (ex-info "source" {:x x})) x))
+                       (take 5 (iterate inc 0)))
+               trigger (sp/signal 0)
+               parent (sp/spin (fold (:new (sp/track trigger)) xs))
+               stop (sp/observe! parent (fn [_ _]))]
+           (try
+             (is (= [:err "source" {:x 3}] (now (now parent))))
+             (sp/write! trigger 1)
+             (is (= [:err "source" {:x 3}] (now (now parent))))
+             (is (= [0 1 2 3] @seen))
+             (finally (stop)))))))))

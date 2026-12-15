@@ -5143,6 +5143,12 @@
   []
   (when (g (processing-world*) rw/W-RELEASED) (throw (released-ex))))
 
+(defn ^:no-doc in-computation?
+  "Only a computation can readopt a previously created input link."
+  []
+  (when-let [r (processing-run*)]
+    (comp? (rv (processing-world*) (g r rw/R-OF)))))
+
 (defn ^:no-doc fold-key
   "Identity for T3 readoption without retaining a position or its suffix."
   [^Handle p]

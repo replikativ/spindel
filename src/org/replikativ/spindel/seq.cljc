@@ -509,18 +509,6 @@
 
 (def ^:private page-size 128)
 
-(defn- collection-pages [src]
-  ;; Only the first demand needs the original source identity. Thereafter
-  ;; the reader owns the cursor. Each cold link is a scheduling boundary
-  ;; and has no user code to run if its reader has already gone away.
-  (aseq [input src] [input nil]))
-
-(defn- terminal-source [op src]
-  ;; Only the fold's private collection input can be batched. Public
-  ;; positions retain element-wise demand, sharing and subscription progress.
-  (check-sources! op [src])
-  [(as-source src collection-pages) (and (some? src) (not (engine/handle? src)))])
-
 (defn- reduce-page [f acc page nx]
   ;; The first element of an unseeded reduction is data, even if Reduced.
   (let [seed? (identical? acc none)]
@@ -537,20 +525,51 @@
       (throw (::input-error st))
       st)))
 
+(defn- initial-cursor [src]
+  (if #?(:clj (identical? (class []) (class src))
+         :cljs (instance? cljs.core/PersistentVector src))
+    (when (pos? (count src)) [nil src 0])
+    [src]))
+
 (defn- pull [[src chunk i] left]
-  ;; An input failure belongs to the source, just like a failed link.
+  (let [more? (and chunk (< i (count chunk)))
+        s (when-not more? (seq (if (and chunk src) (chunk-rest src) src)))]
+    (cond
+      (or more? (chunked-seq? s))
+      (let [c (if more? chunk (chunk-first s))
+            start (if more? i 0)
+            stop (min (+ start left) (count c))]
+        [:chunk (chunk-view c start stop) [(if more? src s) c stop]])
+
+      s [:one (first s) [(rest s)]])))
+
+(defn- readoptable-pages [src]
+  ;; The parent can retain this source while changing the fold's reducer
+  ;; or seed. Keep its binding frame, realized prefix and failures on
+  ;; the links, independent of the replaceable fold cursor.
+  (aseq [state (engine/operands [src])]
+        (let [cursor (if (engine/operands? state)
+                       (initial-cursor (first (args state))) state)]
+          (when-let [[kind x tail] (pull cursor page-size)]
+            [(if (= :chunk kind) x [x]) tail]))))
+
+(defn- fold-checkpoints [src]
+  ;; Only the first demand needs the original source identity. Thereafter
+  ;; the reader owns the cursor. Each cold link is a scheduling boundary
+  ;; and has no user code to run if its reader has already gone away.
+  (aseq [input src] [input nil]))
+
+(defn- terminal-source [op src]
+  (check-sources! op [src])
+  (cond
+    (or (nil? src) (engine/handle? src)) [(seq-source src) nil]
+    (engine/in-computation?) [(as-source src readoptable-pages) :pages]
+    :else [(as-source src fold-checkpoints) :cursor]))
+
+(defn- pull-owned [cursor left]
   ;; A LazySeq that threw during realization need not throw on a second read.
   (try
-    (let [more? (and chunk (< i (count chunk)))
-          s (when-not more? (seq (if (and chunk src) (chunk-rest src) src)))]
-      (cond
-        (or more? (chunked-seq? s))
-        (let [c (if more? chunk (chunk-first s))
-              start (if more? i 0)
-              stop (min (+ start left) (count c))]
-          [:chunk (chunk-view c start stop) [(if more? src s) c stop]])
-
-        s [:one (first s) [(rest s)]]))
+    (pull cursor left)
     (catch #?(:clj Throwable :cljs :default) e
       (engine/advance-fold! {::input-error e})
       (throw e))))
@@ -561,7 +580,7 @@
   (loop [a acc cursor cursor left page-size]
     (if (zero? left)
       [a cursor]
-      (if-let [[kind x tail :as item] (if (map? cursor) (:retry cursor) (pull cursor left))]
+      (if-let [[kind x tail :as item] (if (map? cursor) (:retry cursor) (pull-owned cursor left))]
         (let [chunk? (= kind :chunk)
               seed? (identical? a none)
               result (try
@@ -578,22 +597,22 @@
             :else (recur result tail (dec left))))
         [a nil]))))
 
-(defn- initial-cursor [src]
-  (if #?(:clj (identical? (class []) (class src))
-         :cljs (instance? cljs.core/PersistentVector src))
-    (when (pos? (count src)) [nil src 0])
-    [src]))
+(defn- consume-page [mode f acc input nx cursor retry!]
+  (if (= :pages mode)
+    (reduce-page f acc input nx)
+    (let [[a tail] (consume f acc (or cursor (initial-cursor input)) retry!)]
+      [a (when tail nx) tail])))
 
-(defn- reduce-source [f init [src pages?]]
-  (fold-spin [src [f init pages?] [init src]]
+(defn- reduce-source [f init [src mode]]
+  (fold-spin [src [f init mode] [init src]]
              (loop [[acc p cursor] (saved-fold)]
                (if p
                  (if-let [[v nx] (await p)]
                    (recur (engine/advance-fold!
                            (cond
-                             pages? (let [[a tail] (consume f acc (or cursor (initial-cursor v))
-                                                            (fn [a item] (engine/advance-fold! [a p item])))]
-                                      [(if (identical? a none) (f) a) (when tail nx) tail])
+                             mode (let [[a next-p tail] (consume-page mode f acc v nx cursor
+                                                                      (fn [a item] (engine/advance-fold! [a p item])))]
+                                    [(if (identical? a none) (f) a) next-p tail])
                              (identical? acc none) [v nx]
                              :else (let [a (f acc v)] (if (reduced? a) [@a nil] [a nx])))))
                    (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
@@ -706,19 +725,19 @@
                    ((xf g) rf)))
                f (rseq ops))))
 
-(defn- feed-page [ops f st step input nx]
-  (let [cursor (or (:cursor st) (initial-cursor input))
-        [st tail] (if step
-                    (let [[a tail] (consume step (:acc st) cursor
-                                            (fn [a item] (engine/advance-fold! (assoc st :acc a :cursor item))))]
-                      [(assoc st :acc a) tail])
-                    (consume (fn [st x]
+(defn- feed-page [mode ops f st step input nx]
+  (let [[st next-p tail]
+        (if step
+          (let [[a p tail] (consume-page mode step (:acc st) input nx (:cursor st)
+                                         (fn [a item] (engine/advance-fold! (assoc st :acc a :cursor item))))]
+            [(assoc st :acc a) p tail])
+          (consume-page mode (fn [st x]
                                (let [[tag st] (drive ops f (fed st x nx))]
                                  (if (= :end tag) (reduced st) st)))
-                             (dissoc st :cursor) cursor
-                             (fn [a item] (engine/advance-fold! (assoc a :src (:src st) :cursor item)))))]
+                        (dissoc st :cursor) input nx (:cursor st)
+                        (fn [a item] (engine/advance-fold! (assoc a :src (:src st) :cursor item)))))]
     (cond
-      tail (assoc st :cursor tail :src nx)
+      next-p (assoc st :cursor tail :src next-p)
       (:phase st) st
       :else (source-ended (dissoc st :cursor)))))
 
@@ -727,9 +746,9 @@
    called inside the fold after admission."
   [xf f seed? init src]
   (let [ops (stage-ops xf)
-        [p0 pages?] (terminal-source :transduce src)
-        step (when pages? (page-step ops f))]
-    (fold-spin [p0 [xf f seed? init pages?] {:start p0}]
+        [p0 mode] (terminal-source :transduce src)
+        step (when mode (page-step ops f))]
+    (fold-spin [p0 [xf f seed? init mode] {:start p0}]
                (let [saved (saved-fold)]
                  (loop [st (if-let [p (:start saved)] (staged ops p (if seed? init (f))) saved)]
                    (if (contains? st :result)
@@ -739,8 +758,8 @@
                          :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
                          :need (let [ready (engine/advance-fold! next-st)]
                                  (if-let [[v nx] (await (:src ready))]
-                                   (recur (if pages?
-                                            (feed-page ops f ready step v nx)
+                                   (recur (if mode
+                                            (feed-page mode ops f ready step v nx)
                                             (fed ready v nx)))
                                    (recur (source-ended ready))))))))))))
 

@@ -352,3 +352,21 @@
         (sp/release-world! w)
         (drain!)
         (is (true? (sp/await-complete w 3000 ::timeout)))))))
+
+(def ^:dynamic *source-frame* nil)
+
+(deftest an-adopted-input-keeps-its-original-binding-frame
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      (sp/with-world w
+        (let [xs (lazy-seq (list *source-frame*))
+              trigger (sp/signal 0)
+              parent (sp/spin (let [n (:new (sp/track trigger))]
+                                (binding [*source-frame* n] (sp/reduce conj [] xs))))
+              stop (sp/observe! parent (fn [_ _]))]
+          (try
+            (sp/value parent 2000 ::timeout)
+            (sp/write! trigger 1)
+            (is (= [0] (sp/value (sp/value parent 2000 ::timeout) 2000 ::timeout)))
+            (finally (stop)))))
+      (finally (sp/release-world! w)))))
