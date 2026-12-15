@@ -628,7 +628,7 @@
   ([to xf src] (fold xf conj true to src)))
 
 #?(:clj
-   (defmacro for
+   (defmacro ^:no-doc for
      "Lazy sequential comprehension over collections and Spindel positions.
       Like clojure.core/for, bindings nest with the rightmost varying fastest.
       :let introduces locals, :when skips an item, :while ends its binding.
