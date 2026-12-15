@@ -80,11 +80,12 @@
   (in-world
    #(doseq [chain (take 60 (compositions))
             limit [5 1000]
+            source [identity sp/from-coll]
             :let [[labels stage xf] (build chain)
                   coll [1 2 3 3 4 5 6 7 8 9 10 11]
                   core-log (atom []) sp-log (atom [])
                   expected (transduce xf (recording core-log limit) coll)]]
-      (is (= expected (now (sp/transduce stage (recording sp-log limit) coll))) (str labels))
+      (is (= expected (now (sp/transduce stage (recording sp-log limit) (source coll)))) (str labels))
       (is (= @core-log @sp-log) (str labels " limit " limit)))))
 
 (deftest staging-fixed-cases
@@ -203,3 +204,19 @@
     (let [core @completed]
       (transduce (sp/map identity) rf (reduced 7) [])
       (is (= core @completed)))))
+
+(deftest stateless-position-demand
+  (in-world
+   (fn []
+     (let [seen (atom [])
+           source (sp/aseq [i 0] (do (swap! seen conj i) [i (inc i)]))
+           xf (sp/comp (sp/filter odd?) (sp/map inc) (sp/keep identity))
+           rf (fn ([a] a) ([a x] (if (= x 4) (reduced (conj a x)) (conj a x))))
+           result (sp/transduce xf rf [] source)]
+       (is (= [2 4] (now result) (now result)))
+       (is (= [0 1 2 3] @seen))
+       (is (= [0 1 2 3] (now (sp/into [] (sp/take 4 source))) @seen)))
+     (let [seed (reduced 7)
+           rf (fn ([a] a) ([a x] [(identical? a seed) x]))]
+       (is (= [true 1] (now (sp/transduce (sp/filter odd?) rf seed (sp/from-coll [0 1])))))
+       (is (identical? seed (now (sp/transduce (sp/filter odd?) rf seed (sp/from-coll [0])))))))))

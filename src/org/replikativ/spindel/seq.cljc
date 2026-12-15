@@ -716,7 +716,7 @@
 
 (def ^:private stateless-xfs {:map cc/map :filter cc/filter :keep cc/keep})
 
-(defn- page-step [ops f]
+(defn- stateless-step [ops f]
   ;; Only these transforms have no state or completion work. Bound the
   ;; nested call depth. Longer pipelines keep the iterative driver.
   (when (and (<= (count ops) 32) (every? #(contains? stateless-xfs (first %)) ops))
@@ -724,6 +724,16 @@
                  (let [xf (get stateless-xfs op)]
                    ((xf g) rf)))
                f (rseq ops))))
+
+(defn- feed-position [st step v nx]
+  ;; A filtered input passes the accumulator through unchanged. If it is
+  ;; already Reduced, only the full driver can distinguish a skip from a stop.
+  (if (and step (not (reduced? (:acc st))))
+    (let [a (step (:acc st) v)]
+      (if (reduced? a)
+        (source-ended (assoc st :acc @a))
+        (assoc st :acc a :src nx)))
+    (fed st v nx)))
 
 (defn- feed-page [mode ops f st step input nx]
   (let [[st next-p tail]
@@ -749,7 +759,7 @@
   [xf f seed? init src]
   (let [ops (stage-ops xf)
         [p0 mode] (terminal-source :transduce src)
-        step (when mode (page-step ops f))]
+        step (stateless-step ops f)]
     (fold-spin [p0 [xf f seed? init mode] {:start p0}]
                (let [saved (saved-fold)]
                  (loop [st (if-let [p (:start saved)] (staged ops p (if seed? init (f))) saved)]
@@ -765,7 +775,7 @@
                                  (if-let [[v nx] (await (:src ready))]
                                    (recur (if mode
                                             (feed-page mode ops f ready step v nx)
-                                            (fed ready v nx)))
+                                            (feed-position ready step v nx)))
                                    (recur (source-ended ready))))))))))))
 
 (defn ^:no-doc transduce
