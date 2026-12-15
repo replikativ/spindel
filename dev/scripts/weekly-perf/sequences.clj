@@ -53,6 +53,9 @@
    [:vector-stages expected (fn [_] (read! (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc)) xs)))]
    [:seq-stages expected (fn [_] (read! (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc)) (seq xs))))]
    [:range-stages expected (fn [_] (read! (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc)) (range (count xs)))))]
+   [:clojure-unchunked expected (fn [_] (into [] (comp (filter odd?) (map inc)) (take (count xs) (iterate inc 0))))]
+   [:unchunked-stages expected (fn [_] (read! (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc))
+                                                      (take (count xs) (iterate inc 0)))))]
    [:position-stages expected (fn [_] (read! (sp/into [] (sp/comp (sp/filter odd?) (sp/map inc)) (sp/from-coll xs))))]
    [:reduce (reduce + 0 xs) (fn [_] (read! (sp/reduce + 0 (sp/from-coll xs))))]
    [:ready (count xs) (fn [t]

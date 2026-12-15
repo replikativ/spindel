@@ -311,3 +311,44 @@
               (is (= 11 (sp/value c 5000 ::timeout)))
               (finally (sp/release-world! child))))))
       (finally (sp/release-world! w)))))
+
+(deftest withdrawing-a-collection-fold-stops-at-the-checkpoint
+  (let [q (java.util.concurrent.LinkedBlockingQueue.)
+        executor (reify java.util.concurrent.Executor (execute [_ r] (.add q r)))
+        pump! (fn [] (when-let [r (.poll q)] (.run ^Runnable r)))
+        drain! (fn [] (dotimes [_ 100] (pump!)))
+        w (sp/world {:budget 1 :slice-ms 0 :executor executor})
+        reads (atom [])
+        steps (atom [])
+        results (atom [])]
+    (try
+      (sp/with-world w
+        (let [xs (map (fn [x] (swap! reads conj x) x) (take 300 (iterate inc 0)))
+              h (sp/reduce (fn [a x] (swap! steps conj x) (+ a x)) 0 xs)
+              cb (fn [v err?] (swap! results conj [v err?]))
+              withdraw (sp/value-async h cb)]
+          (dotimes [_ 20] (when (empty? @steps) (pump!)))
+          (is (= (vec (range 128)) @reads @steps))
+          (withdraw)
+          (drain!)
+          (is (empty? @results))
+          (is (= (vec (range 128)) @reads @steps))
+          (let [child (sp/fork! w)]
+            (try
+              (sp/value-async (sp/in-world child h) cb)
+              (drain!)
+              (is (= [[44850 false]] @results))
+              (is (= (vec (range 300)) @reads @steps))
+              (finally
+                (sp/release-world! child)
+                (drain!))))
+          (sp/value-async h cb)
+          (drain!)
+          (is (= [[44850 false] [44850 false]] @results))
+          (is (= (vec (range 300)) @reads) "host lazy input is shared")
+          (is (= (concat (range 300) (range 128 300)) @steps)
+              "the parent and child independently finish the unconsumed suffix")))
+      (finally
+        (sp/release-world! w)
+        (drain!)
+        (is (true? (sp/await-complete w 3000 ::timeout)))))))

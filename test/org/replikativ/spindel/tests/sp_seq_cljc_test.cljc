@@ -379,3 +379,45 @@
                                      (= x 129) (reduced (conj a x))
                                      :else (throw (ex-info "read past reduced" {}))))
                                  [] src)))))))))
+
+(deftest unchunked-fold-reruns
+  (in-world
+   (fn []
+     (doseq [fold [(fn [rf xs] (sp/reduce rf 0 xs))
+                   (fn [rf xs] (sp/transduce (sp/map identity) (completing rf) 0 xs))
+                   (fn [rf xs] (sp/transduce (sp/take 4) (completing rf) 0 xs))]]
+       (let [seen (atom [])
+             source (map (fn [x] (if (= x 3) (throw (ex-info "source" {:x x})) x))
+                         (take 5 (iterate inc 0)))
+             h (fold (fn [a x] (swap! seen conj x) (+ a x)) source)]
+         (is (= [:err "source" {:x 3}] (now h)))
+         (sp/rerun! h)
+         (is (= [:err "source" {:x 3}] (now h)))
+         (is (= [0 1 2] @seen)))
+       (let [seen (atom [])
+             h (fold (fn [a x]
+                       (swap! seen conj x)
+                       (if (and (= x 2) (= 3 (count @seen)))
+                         (throw (ex-info "step" {:x x}))
+                         (+ a x)))
+                     (take 4 (iterate inc 0)))]
+         (is (= [:err "step" {:x 2}] (now h)))
+         (sp/rerun! h)
+         (is (= 6 (now h)))
+         (is (= [0 1 2 2 3] @seen))))
+     (let [seeds (atom 0)
+           h (sp/reduce #(swap! seeds inc) [])]
+       (is (= 1 (now h)))
+       (sp/rerun! h)
+       (is (= 1 (now h)))))))
+
+(deftest unchunked-fold-stops-on-demand
+  (in-world
+   (fn []
+     (doseq [n [1 127 128 129 256 257]]
+       (let [src (map (fn [x] (if (< x n) x (throw (ex-info "read too far" {})))) (iterate inc 0))]
+         (is (= (vec (range n)) (now (sp/into [] (sp/take n) src))))
+         (is (= (vec (range n))
+                (now (sp/reduce (fn [a x]
+                                  (let [a (conj a x)] (if (= n (count a)) (reduced a) a)))
+                                [] src)))))))))
