@@ -76,6 +76,10 @@
   :multiverse {:extra-deps {bench/multiverse {:local/root "bench/multiverse"}}
               :main-opts ["-m" "multiverse.bench"]}
 
+  :chunk-experiment
+  {:extra-paths ["dev/chunks"]
+   :override-deps {org.replikativ/partial-cps {:mvn/version "0.1.80"}}}
+
   :bench {:extra-paths ["dev" "test"]
           :extra-deps {missionary/missionary {:mvn/version "b.46"}}}
 
