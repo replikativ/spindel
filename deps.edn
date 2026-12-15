@@ -78,8 +78,7 @@
 
   :chunk-experiment
   {:extra-paths ["dev/chunks"]
-   :override-deps {org.replikativ/partial-cps {:git/url "https://github.com/replikativ/partial-cps.git"
-                                              :git/sha "72b7ad2376bf0812044aa4bb8258c58036dce5d9"}}}
+   :override-deps {org.replikativ/partial-cps {:mvn/version "0.1.80"}}}
 
   :bench {:extra-paths ["dev" "test"]
           :extra-deps {missionary/missionary {:mvn/version "b.46"}}}
