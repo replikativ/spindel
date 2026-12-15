@@ -81,7 +81,11 @@
    :override-deps {org.replikativ/partial-cps {:mvn/version "0.1.80"}}}
 
   :bench {:extra-paths ["dev" "test"]
-          :extra-deps {missionary/missionary {:mvn/version "b.46"}}}
+          :override-deps {org.clojure/clojure {:mvn/version "1.12.8"}}
+          :extra-deps {missionary/missionary {:mvn/version "b.48"}
+                       org.clojure/core.async {:mvn/version "1.9.865"}}}
+
+  :bench-alpha {:override-deps {org.clojure/core.async {:mvn/version "1.10.874-alpha3"}}}
 
   ;; the oracle's fixture generators (formal/test/spindel/oracle/gen/*.clj, which load
   ;; spindel.oracle.gen-support from formal/test), one JVM per generator, run as a script:
