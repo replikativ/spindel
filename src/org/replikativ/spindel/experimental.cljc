@@ -1,16 +1,16 @@
 (ns org.replikativ.spindel.experimental
   #?(:cljs (:require-macros [org.replikativ.spindel.experimental :refer [fuse]]))
   (:require [is.simm.partial-cps.sequence :as pseq]
-            [org.replikativ.spindel.core :as sp #?@(:cljs [:include-macros true])]
+            [org.replikativ.spindel.seq :as sq #?@(:cljs [:include-macros true])]
             #?(:clj [org.replikativ.spindel.impl.cps :as cps])
-            [org.replikativ.spindel.impl.engine :as engine]))
+            [org.replikativ.spindel.impl.engine :as engine #?@(:cljs [:include-macros true])]))
 
 (defn ^:no-doc fold-pages [rf seed xs]
-  (sp/reduce rf seed
-             (sp/aseq [v xs]
-                      (when (pos? (count v))
-                        (let [n (min 1024 (count v))]
-                          [(subvec v 0 n) (subvec v n)])))))
+  (sq/reduce rf seed
+             (engine/aseq [v xs]
+                          (when (pos? (count v))
+                            (let [n (min 1024 (count v))]
+                              [(subvec v 0 n) (subvec v n)])))))
 
 (defn ^:no-doc fold-vector [rf seed xs]
   (fold-pages (partial pseq/reduce-chunk rf) seed xs))
@@ -31,9 +31,9 @@
           :else (throw (engine/invalid-ex :aseq "an aseq step returns [value next-state] or nil" {:value out})))))))
 
 (defn ^:no-doc fold-generator [rf seed step init]
-  (sp/reduce (fn [_ [done? a]] (if done? (reduced a) a)) seed
-             (sp/aseq [state [seed init]]
-                      (when state (batch step rf (first state) (second state))))))
+  (sq/reduce (fn [_ [done? a]] (if done? (reduced a) a)) seed
+             (engine/aseq [state [seed init]]
+                          (when state (batch step rf (first state) (second state))))))
 
 (defn ^:no-doc plain-vector? [v]
   #?(:clj (identical? (class []) (class v))
@@ -139,14 +139,14 @@
                      xs (gensym "source") acc (gensym "acc") item (gensym "item")
                      rf (gensym "rf") seed (gensym "seed") n (gensym "limit")
                      [state init producer] (generator env src)
-                     source (if state `(sp/aseq [~state ~xs] ~producer) xs)
+                     source (if state `(engine/aseq [~state ~xs] ~producer) xs)
                      bindings (vec (concat (if reduce? [rf (second form) seed (nth form 2)] [seed (second form)])
                                            (when take? [n (second input)])
                                            (mapcat (fn [[_ arg g]] [g arg]) stages)
                                            [xs (if state init src)]))
                      reference (reduce (fn [in [k _ g]]
-                                         (if (= k :map) `(sp/map ~g ~in) `(sp/filter ~g ~in)))
-                                       (if x `(sp/for [~x ~source ~@(when modifier [:when pred])] ~body) source)
+                                         (if (= k :map) `(sq/map ~g ~in) `(sq/filter ~g ~in)))
+                                       (if x `(sq/for [~x ~source ~@(when modifier [:when pred])] ~body) source)
                                        (rseq stages))
                      sink (fn [add v]
                             (cond
@@ -167,8 +167,8 @@
                                     (step item)))
                      callback `(fn [~acc ~item] ~(expression (emit-step `conj)))
                      fallback (if reduce?
-                                `(sp/reduce ~rf ~seed ~reference)
-                                `(sp/into ~seed ~(if take? `(sp/take ~n ~reference) reference)))]
+                                `(sq/reduce ~rf ~seed ~reference)
+                                `(sq/into ~seed ~(if take? `(sq/take ~n ~reference) reference)))]
                  `(let ~bindings
                     (if (and (not (engine/in-computation?))
                              ~@(when reduce? [`(not (reduced? ~seed))])
