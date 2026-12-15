@@ -10,7 +10,7 @@
                       [org.replikativ.spindel.savepoint]])))
 
 (def ^:private macros
-  '#{with-world spin task task-with aseq with-scope with-path with-key convey defeffect})
+  '#{with-world spin task task-with aseq for with-scope with-path with-key convey defeffect})
 
 (def ^:private jvm-only
   "Defined on the JVM only, absent from the CLJS facade."
@@ -77,14 +77,14 @@
 
 (deftest the-table-counts
   (is (= 134 (count functions)))
-  (is (= 10 (count macros)))
+  (is (= 11 (count macros)))
   (is (= 18 (count hidden)))
   (is (every? functions jvm-only)))
 
 #?(:clj
    (deftest the-jvm-facade-is-exactly-the-table
      (let [publics (ns-publics 'org.replikativ.spindel.core)]
-       (is (= 144 (count publics)))
+       (is (= 145 (count publics)))
        (is (= (into macros functions) (set (keys publics))))
        (is (= macros (set (keep (fn [[n v]] (when (:macro (meta v)) n)) publics)))))))
 
