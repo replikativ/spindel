@@ -782,14 +782,36 @@
    (reduce-source conj to (terminal-source :into src)))
   ([to xf src] (fold xf conj true to src)))
 
+(defn- resident? [src]
+  ;; Exact stock types only. A custom collection may run code in seq.
+  #?(:jolt false
+     :clj (let [c (class src)]
+            (or (identical? c clojure.lang.PersistentVector)
+                (identical? c clojure.lang.PersistentArrayMap)
+                (identical? c clojure.lang.PersistentHashMap)
+                (identical? c clojure.lang.PersistentHashSet)
+                (identical? c clojure.lang.PersistentList)
+                (string? src)))
+     :cljs (or (instance? cljs.core/PersistentVector src)
+               (instance? cljs.core/PersistentArrayMap src)
+               (instance? cljs.core/PersistentHashMap src)
+               (instance? cljs.core/PersistentHashSet src)
+               (instance? cljs.core/List src)
+               (string? src))))
+
 (defn ^:no-doc for-source [src]
-  ;; Keep the vector itself as the head for identity-based adoption. Arbitrary
-  ;; seqs can run user code when forced, so keep their realizer boundary.
-  (if #?(:jolt false
-         :clj (identical? (class []) (class src))
-         :cljs (instance? cljs.core/PersistentVector src))
-    src
-    (sequence src)))
+  ;; The first operand stays the original value or an adoptable position.
+  ;; Public positions must never be interpreted as pages of input.
+  (cond
+    (resident? src) [src false]
+    (or (nil? src) (engine/handle? src)) [(sequence src) false]
+    :else [(as-source src readoptable-pages) true]))
+
+;; An immutable page offset survives an await or fork. Only the last
+;; input in this page advances to the next private position.
+(defn ^:no-doc page-item [[chunk i nx]]
+  (let [j (inc i)]
+    [(nth chunk i) (if (< j (count chunk)) [chunk j nx] nx)]))
 
 #?(:clj
    (defmacro ^:no-doc for
@@ -814,29 +836,36 @@
                      :while `(when ~v ~step)
                      (throw (IllegalArgumentException. (str "Invalid for modifier " k)))))
                  emit))
-             (pull [pos]
+             (pull [pos pages]
                `(if (engine/handle? ~pos)
-                  (await ~pos)
-                  (when-let [s# (seq ~pos)] [(first s#) (rest s#)])))
+                  (let [item# (await ~pos)]
+                    (if (and ~pages item#)
+                      (page-item [(nth item# 0) 0 (nth item# 1)])
+                      item#))
+                  (if ~pages
+                    (page-item ~pos)
+                    (when-let [s# (seq ~pos)] [(first s#) (rest s#)]))))
              (level [[[binding source] & more]]
                (let [[mods nested] (split-with (cc/comp keyword? first) more)
-                     pos (gensym "pos") tail (gensym "tail")]
-                 (with-meta
-                   (if (seq nested)
-                     ;; An operand tuple compares the original source by
-                     ;; identity on adoption. Only the tails are pairs.
-                     `(aseq [state# (engine/operands [(for-source ~source) nil])]
-                            (loop [[~pos inner#] (if (engine/operands? state#)
-                                                   (engine/operands-vec state#) state#)]
-                              (if inner#
-                                (if-let [[v# next#] (await inner#)]
-                                  [v# [~pos next#]]
-                                  (recur [~pos nil]))
-                                (when-let [[~binding ~tail] ~(pull pos)]
-                                  ~(modify mods `(recur [~tail ~(level nested)]) `(recur [~tail nil]))))))
-                     `(aseq [start# (for-source ~source)]
-                            (loop [~pos start#]
-                              (when-let [[~binding ~tail] ~(pull pos)]
-                                ~(modify mods [body tail] `(recur ~tail))))))
-                   (meta &form))))]
+                     pos (gensym "pos") tail (gensym "tail")
+                     pages (gensym "pages") input (gensym "input")]
+                 `(let [[~input ~pages] (for-source ~source)]
+                    ~(with-meta
+                       (if (seq nested)
+                         ;; An operand tuple compares the original source by
+                         ;; identity on adoption. Only the tails are pairs.
+                         `(aseq [state# (engine/operands [~input nil])]
+                                (loop [[~pos inner#] (if (engine/operands? state#)
+                                                       (engine/operands-vec state#) state#)]
+                                  (if inner#
+                                    (if-let [[v# next#] (await inner#)]
+                                      [v# [~pos next#]]
+                                      (recur [~pos nil]))
+                                    (when-let [[~binding ~tail] ~(pull pos pages)]
+                                      ~(modify mods `(recur [~tail ~(level nested)]) `(recur [~tail nil]))))))
+                         `(aseq [start# ~input]
+                                (loop [~pos start#]
+                                  (when-let [[~binding ~tail] ~(pull pos pages)]
+                                    ~(modify mods [body tail] `(recur ~tail))))))
+                       (meta &form)))))]
        (level (partition 2 bindings)))))
