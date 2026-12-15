@@ -324,3 +324,43 @@
            (is (= (into [] (partition-all 17) xs) (now (sp/in-world w parts)))))
          (finally (sp/release-world! child))))
      (is (= [81] (now (sp/into [] (apply sp/comp (repeat 80 (sp/map inc))) [1])))))))
+
+(deftest terminal-folds-follow-the-realized-seq
+  (in-world
+   (fn []
+     (doseq [xs [(seq (vec (range 101))) (range 97 -15 -3)
+                 (map inc (vec (range 103))) (concat '(nil false) (vec (range 93)) '(:end))
+                 (list 1 2 3) "abc" (sorted-set 3 5 2)]]
+       (is (= (vec xs) (all xs)))
+       (is (= (into [] (partition-all 11) xs)
+              (now (sp/into [] (sp/partition-all 11) xs)))))
+     (is (= [0 1 2] (now (sp/into [] (sp/take 3) (iterate inc 0)))))
+     (let [seen (atom [])
+           src (lazy-seq
+                (swap! seen conj :head)
+                (concat (vec (range 64))
+                        (lazy-seq (throw (ex-info "read past last requested chunk" {})))))
+           h (sp/into [] (sp/take 64) src)]
+       (is (= [] @seen))
+       (is (= (vec (range 64)) (now h)))
+       (is (= [:head] @seen))))))
+
+#?(:jolt nil
+   :default
+   (deftest native-chunks-can-exceed-the-checkpoint-size
+     (in-world
+      (fn []
+        (let [b (chunk-buffer 97)
+              _ (dotimes [i 97] (chunk-append b i))
+              src (chunk-cons (chunk b) (list 97 98))]
+          (is (= 4851 (now (sp/reduce + src))))
+          (is (= (vec (range 99)) (all src)))
+          (is (= (into [] (comp (take 70) (partition-all 13)) (range 99))
+                 (now (sp/into [] (sp/comp (sp/take 70) (sp/partition-all 13)) src))))
+          (is (= (vec (range 34))
+                 (now (sp/reduce (fn [a x]
+                                   (cond
+                                     (< x 33) (conj a x)
+                                     (= x 33) (reduced (conj a x))
+                                     :else (throw (ex-info "read past reduced" {}))))
+                                 [] src)))))))))

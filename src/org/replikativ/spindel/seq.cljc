@@ -92,15 +92,7 @@
      :cljs (let [c (some-> x .-constructor)]
              (and (some? c) (= "cljs.core.async.impl.channels/ManyToManyChannel" (.-cljs$lang$ctorStr c))))))
 
-(defn ^:no-doc seq-source
-  "The position a sequence function reads for argument `x` (see the
-   namespace doc): checked once, at construction, by a handle's kind and
-   lineage, which never change once its row is bound; the read checks
-   that its row is live. A handle whose creation is still queued is
-   admitted by the kind that creation records. Unchecked: a public entry
-   checks its user operands first (`user-sources`, §5.0), so an alias of a
-   pending reference (kind unknown) never reaches it."
-  [x]
+(defn- as-source [x from-collection]
   (cond
     (engine/handle? x)
     (let [kind (engine/handle-kind x)]
@@ -110,12 +102,23 @@
     (nil? x) (engine/ended-link)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
                                    {:input-type (type x)})
-    (or (coll? x) (seq? x) (string? x)) (from-coll x)
+    (or (coll? x) (seq? x) (string? x)) (from-collection x)
     :else (refuse (str "not a sequence: a " (type-name x)
                        (if (channel? x)
                          "; take from a channel in a task and append! to a stream"
                          "; a sequence is a position or a Clojure collection"))
                   {:input-type (type x)})))
+
+(defn ^:no-doc seq-source
+  "The position a sequence function reads for argument `x` (see the
+   namespace doc): checked once, at construction, by a handle's kind and
+   lineage, which never change once its row is bound; the read checks
+   that its row is live. A handle whose creation is still queued is
+   admitted by the kind that creation records. Unchecked: a public entry
+   checks its user operands first (`check-sources!`, §5.0), so an alias of a
+   pending reference (kind unknown) never reaches it."
+  [x]
+  (as-source x from-coll))
 
 ;; ---------------------------------------------------------------------------
 ;; Transducers: Stage values
@@ -136,17 +139,20 @@
 ;; so forks, restarts and adoption copy them; host consumers of a Stage keep
 ;; them in volatiles, as any clojure.core transducer does.
 
-(defn- user-sources
+(defn- check-sources!
   "§5.0: a sequence function's user operands at its public entry. Every
    handle among `srcs` is checked, and waited for while pending, before any
    is converted (`engine/preflight-operands!`); a handle that is not a
-   position then gets the kind refusal, still before any conversion; then
-   each is converted (`seq-source`). A collection given as one source is
+   position then gets the kind refusal, still before any conversion.
+   A collection given as one source is
    data: its elements are not checked."
   [op srcs]
-  (let [kinds (engine/preflight-operands! op srcs)]
-    (doseq [k kinds] (when (and k (not= :link k)) (refuse-kind k)))
-    (mapv seq-source srcs)))
+  (doseq [k (engine/preflight-operands! op srcs)]
+    (when (and k (not= :link k)) (refuse-kind k))))
+
+(defn- user-sources [op srcs]
+  (check-sources! op srcs)
+  (mapv seq-source srcs))
 
 (defn- user-source [op src] (nth (user-sources op [src]) 0))
 
@@ -486,31 +492,56 @@
                       [(ring-vec ring) nx]))
                   [(ring-vec ring) nx])))))))
 
+(defn- chunk-view [chunk start stop]
+  ;; reduce-chunk only needs count and indexed access. Preserve demand
+  ;; for large leaves and for the tail of an unseeded reduction.
+  (cond
+    (and (zero? start) (= stop (count chunk))) chunk
+    (vector? chunk) (subvec chunk start stop) ; Jolt exposes vector leaves
+    :else
+    (reify
+      #?(:clj clojure.lang.Counted :cljs ICounted)
+      (#?(:clj count :cljs -count) [_] (- stop start))
+      #?(:clj clojure.lang.Indexed :cljs IIndexed)
+      (#?(:clj nth :cljs -nth) [_ i] (nth chunk (+ start i)))
+      (#?(:clj nth :cljs -nth) [_ i fallback]
+        (if (< -1 i (- stop start)) (nth chunk (+ start i)) fallback)))))
+
+(defn- page-at [s chunk i]
+  ;; A native chunk can be a whole tree leaf. Bound work per checkpoint
+  ;; without copying a large chunk or forcing the next leaf.
+  (let [stop (min (+ i 32) (count chunk))]
+    [(chunk-view chunk i stop) [s chunk stop]]))
+
+(defn- next-page [state]
+  ;; Discover chunking on the realized seq, not the collection. An
+  ;; unchunked prefix can lead to a chunked tail and vice versa.
+  (let [[src chunk i] (args state)]
+    (if (and chunk (< i (count chunk)))
+      (page-at src chunk i)
+      (when-let [s (seq (if chunk (chunk-rest src) src))]
+        (if (chunked-seq? s)
+          (page-at s (chunk-first s) 0)
+          [[(first s)] [(rest s)]])))))
+
+(defn- collection-pages [src]
+  (aseq [state (engine/operands [src])] (next-page state)))
+
 (defn- terminal-source [op src]
-  ;; Only a raw stock vector is private to this fold. Reading a position
-  ;; can advance a subscription, and even seq on a collection can run user
-  ;; code. Keep their demand and checkpoint boundaries intact.
-  (if #?(:jolt false
-         :clj (identical? (class []) (class src))
-         :cljs (instance? cljs.core/PersistentVector src))
-    (do
-      (engine/preflight-operands! op [src])
-      [(aseq [v src]
-             (when (pos? (count v))
-               (let [n (min 32 (count v))]
-                 [(subvec v 0 n) (subvec v n)])))
-       true])
-    [(user-source op src) false]))
+  ;; Only the fold's private collection input can be batched. Public
+  ;; positions retain element-wise demand, sharing and subscription progress.
+  (check-sources! op [src])
+  [(as-source src collection-pages) (and (some? src) (not (engine/handle? src)))])
 
 (defn- reduce-page [f acc page nx]
   ;; The first element of an unseeded reduction is data, even if Reduced.
-  (let [seed? (identical? acc none)
-        n (count page)]
-    (loop [i (if seed? 1 0) a (if seed? (nth page 0) acc)]
-      (if (= i n)
-        [a nx]
-        (let [a (f a (nth page i))]
-          (if (reduced? a) [@a nil] (recur (inc i) a)))))))
+  (let [seed? (identical? acc none)]
+    (if (and seed? (= 1 (count page)))
+      [(nth page 0) nx]
+      (let [a (if seed?
+                (pseq/reduce-chunk f (nth page 0) (chunk-view page 1 (count page)))
+                (pseq/reduce-chunk f acc page))]
+        (if (reduced? a) [@a nil] [a nx])))))
 
 (defn- reduce-source [f init [src pages?]]
   (fold-spin [src [f init pages?] [init src]]
@@ -632,13 +663,18 @@
                    ((xf g) rf)))
                f (rseq ops))))
 
-(defn- feed-page [st step page nx]
+(defn- feed-page [ops f st step page nx]
   (if step
     (let [[acc tail] (reduce-page step (:acc st) page nx)]
       (if tail (assoc st :acc acc :src tail) (source-ended (assoc st :acc acc))))
-    ;; Pending input at stage zero. The existing cut and completion
-    ;; rules discard the unread suffix when any stage stops.
-    (assoc st :stack [[0 page]] :src nx)))
+    ;; IChunk is indexed but need not be seqable. Let the driver stop
+    ;; before the next nth, including during a stateful stage's flush.
+    (unreduced
+     (pseq/reduce-chunk
+      (fn [st x]
+        (let [[tag st] (drive ops f (fed st x nx))]
+          (if (= :end tag) (reduced st) st)))
+      st page))))
 
 (defn- fold
   "The computation of `transduce`: from `init` when `seed?`, else from `(f)`,
@@ -658,7 +694,7 @@
                          :need (let [ready (engine/advance-fold! next-st)]
                                  (if-let [[v nx] (await (:src ready))]
                                    (recur (if pages?
-                                            (feed-page ready step v nx)
+                                            (feed-page ops f ready step v nx)
                                             (fed ready v nx)))
                                    (recur (source-ended ready))))))))))))
 
