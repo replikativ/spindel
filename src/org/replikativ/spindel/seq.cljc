@@ -739,7 +739,9 @@
     (cond
       next-p (assoc st :cursor tail :src next-p)
       (:phase st) st
-      :else (source-ended (dissoc st :cursor)))))
+      ;; EOF can follow successful steps in this same batch. A failing
+      ;; stage flush must resume after those steps.
+      :else (engine/advance-fold! (source-ended (dissoc st :cursor))))))
 
 (defn- fold
   "The computation of `transduce`: from `init` when `seed?`, else from `(f)`,
@@ -755,7 +757,10 @@
                      (:result st)
                      (let [[tag next-st] (drive ops f st)]
                        (case tag
-                         :end (recur (engine/advance-fold! {:result (f (:acc next-st))}))
+                         :end (do
+                                ;; Completion can fail after all stages have flushed.
+                                (engine/advance-fold! next-st)
+                                (recur (engine/advance-fold! {:result (f (:acc next-st))})))
                          :need (let [ready (engine/advance-fold! next-st)]
                                  (if-let [[v nx] (await (:src ready))]
                                    (recur (if mode
