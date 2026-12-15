@@ -112,5 +112,55 @@
         (is (true? (deref closed 5000 ::timeout)))
         (is (zero? @pulls))))))
 
+(deftest bounded-host-input
+  (with-world [w (sp/world)]
+    (doseq [size [1 2 32 128] n [0 1 31 32 33 127 128 129 256 257]]
+      (is (= (vec (range n))
+             (result (c/bounded-reduce conj [] (take n (iterate inc 0)) size)))))
+    (is (= [nil false] (result (c/bounded-reduce conj [] (list nil false) 1))))
+    (doseq [n [1 127 128 129 256 257]]
+      (let [seen (atom [])
+            input (map (fn [x]
+                         (when (>= x n) (throw (ex-info "over-read" {})))
+                         (swap! seen conj x)
+                         x)
+                       (iterate inc 0))
+            fold (c/bounded-reduce
+                  (fn [a x] (if (= (inc x) n) (reduced (conj a x)) (conj a x)))
+                  [] input 128)]
+        (is (empty? @seen))
+        (is (= (vec (range n)) (result fold) (result fold) @seen))))))
+
+(deftest direct-map-shares-demand-and-errors
+  (with-world [w (sp/world)]
+    (let [seen (atom [])
+          p (c/direct-map (fn [x]
+                            (swap! seen conj x)
+                            (if (= x 2) (throw (ex-info "stop" {})) x))
+                          (iterate inc 0))]
+      (is (= [] @seen))
+      (is (= [0 1] (result (sp/into [] (sp/take 2) p))))
+      (is (= [0 1] @seen))
+      (dotimes [_ 2]
+        (is (thrown-with-msg? Exception #"stop" (result (sp/into [] p)))))
+      (is (= [0 1 2] @seen)))))
+
+(deftest synchronous-traversal-in-a-fork
+  (with-world [parent (sp/world)]
+    (let [xs (take 257 (iterate inc 0))
+          calls (atom 0)
+          fold (c/bounded-reduce (fn [a x] (swap! calls inc) (+ a x)) 0 xs 128)
+          p (c/direct-map inc xs)
+          [v tail] (result p)]
+      (is (= 1 v))
+      (is (zero? @calls))
+      (with-world [child (sp/fork! parent)]
+        (is (= (reduce + xs) (result (sp/in-world child fold))))
+        (is (= 257 @calls))
+        (is (= 2 (first (result (sp/in-world child tail))))))
+      (is (= (reduce + xs) (result fold) (result fold)))
+      (is (= 514 @calls))
+      (is (= 2 (first (result tail)))))))
+
 (let [{:keys [fail error]} (run-tests 'check)]
   (when (pos? (+ fail error)) (System/exit 1)))
