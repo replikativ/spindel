@@ -59,6 +59,11 @@ repository and evaluate this setup first.
 The default world owns what you create at the REPL. Spindel's `await`
 shares a name with Clojure's operation on agents, hence the exclusion.
 
+Spindel runs on the JVM and in JavaScript via [ClojureScript](docs/portable-spins.md).
+The experimental [Jolt port](docs/getting-started.md#try-the-fork-on-jolt)
+runs the engine on Chez Scheme. To let scripts create tasks and spins in
+a world your application manages, see [Embedding Spindel in SCI](docs/sci-integration.md).
+
 ## ⏱️ Structured concurrency
 
 A **task** starts immediately and runs once. Inside a task, `await` suspends

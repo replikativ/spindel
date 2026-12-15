@@ -4,9 +4,10 @@
 application can run scripts it receives as data: user automations, agent
 code, notebook cells. `org.replikativ.spindel.sci` installs Spindel's body
 macros and effects into a forkable SCI context, so a script can create tasks
-and computations, await them, and run in a world like compiled code. On the
-JVM, run with the `:sci` alias to include the pinned `org.replikativ/sci`
-dependency.
+and computations, await them, and run in a world like compiled code. Start a
+JVM REPL with `clojure -M:sci` from the repository root. The alias adds the
+forkable `org.replikativ/sci` dependency. Keep `org.babashka/sci` off this
+classpath because it provides the same namespaces.
 
 ```clojure
 ;; no-check: needs the :sci alias
@@ -42,6 +43,15 @@ The host chooses which values, operations, and interop classes the interpreter c
 ## Interpreter selection across worlds
 
 By default a body uses the interpreter in which it was compiled. For per-world interpreter selection, pass `:select` to `install!` or call `ssci/set-resolver!`. The resolver receives the current world and the captured interpreter at start or resume. It must return an SCI interpreter of the same lineage, such as a `sci/fork` of the original context. Distinct Spindel worlds and distinct SCI interpreter heaps require their own fork operations. The resolver runs under the world gate and must return without waiting. If it returns nil, the run fails without entering SCI.
+
+For example, [Dvergr](https://github.com/replikativ/dvergr/blob/0bd511248492ca3bbdf10d4ddf8912b271330b39/src/dvergr/sandbox/interpreters.clj)
+registers interpreters by world and SCI lineage. A working context gets an
+`sci/fork` when Dvergr creates a managed child world. A task waiting in the
+parent can then resume in the child and call a function redefined there,
+while the parent keeps the original definition. The host must register the
+child interpreter before the task resumes. See the
+[resumption tests](../test/org/replikativ/spindel/tests/sci/world_test.clj)
+for a minimal registry and both delivery orders.
 
 ## Slice budget
 
