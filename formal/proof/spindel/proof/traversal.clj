@@ -110,3 +110,13 @@
     (case [miss] (exact (ih b)))
     (case [hit y] (simp only [private-page persistent-page ih append-law]))
     (case [fault e] (rfl))))
+
+(a/theorem reducer-retry [rf :- (=> Nat Nat FoldReply), again :- (=> Nat Nat FoldReply),
+                          a :- Nat, x :- Nat, tail :- Nat, failed :- (= (rf a x) FoldReply.retry)]
+  (= (resume-fold again (read-link rf a x tail)) (read-link again a x tail))
+  (cases h (again a x))
+  (all_goals (simp only [read-link failed resume-fold h])))
+
+(a/theorem source-retry [rf :- (=> Nat Nat FoldReply), e :- Nat]
+  (= (resume-fold rf (FoldMark.sticky e)) (FoldMark.sticky e))
+  (rfl))

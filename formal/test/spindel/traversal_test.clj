@@ -40,7 +40,7 @@
     (is (empty? (:output w)))))
 
 (deftest traversal-trust
-  (doseq [theorem '[walk-refinement partial-refinement private-page-refinement walk-no-demand walk-no-restart]]
+  (doseq [theorem '[walk-refinement partial-refinement private-page-refinement reducer-retry source-retry walk-no-demand walk-no-restart]]
     (is (empty? (trust/audit theorem)) (str theorem))))
 
 (deftest first-failure-stops-the-current-batch

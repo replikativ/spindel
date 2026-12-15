@@ -70,6 +70,41 @@
               [kind quota bad-p bad-f])))
       (finally (sp/release-world! w)))))
 
+(deftest retry-observations
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      (sp/with-world w
+        (doseq [generator? [true false]
+                source-error? [true false]
+                bad [1 127 128 129 1023 1024 1025]]
+          (let [before (reduce + (range bad))
+                mark (if source-error?
+                       [3 41]
+                       (t/read-link (fn [_] (fn [_] [2])) before bad (inc bad)))
+                expected (t/resume-fold (fn [a] (fn [x] [1 (+ a x)])) mark)
+                seen (atom [])
+                project (fn [x]
+                          (swap! seen conj x)
+                          (when (and source-error? (= x bad))
+                            (throw (ex-info "source" {:code 41})))
+                          x)
+                first? (atom true)
+                rf (fn [a x]
+                     (cond
+                       (< x bad) (+ a x)
+                       (compare-and-set! first? true false) (throw (ex-info "reduce" {:code 42}))
+                       :else (reduced (+ a x))))
+                h (if generator?
+                    (fuse (sp/reduce rf 0 (sp/map project (sp/aseq [i 0] [i (inc i)]))))
+                    (fuse (sp/reduce rf 0 (sp/map project (vec (range 1030))))))
+                observe #(try [1 (sp/value h 5000 ::timeout)]
+                              (catch Exception e [3 (:code (ex-data e))]))]
+            (is (= [3 (if source-error? 41 42)] (observe)))
+            (sp/rerun! h)
+            (is (= expected (observe)))
+            (is (= (range (inc bad)) @seen)))))
+      (finally (sp/release-world! w)))))
+
 (defn check []
   (let [{:keys [fail error] :as result} (clojure.test/run-tests 'spindel.oracle.traversal-test)]
     (assoc result :status (if (zero? (+ fail error)) :pass :divergence))))

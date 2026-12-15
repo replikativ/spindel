@@ -104,3 +104,27 @@
       miss (private-page view push t b)
       (hit y) (private-page view push t (push b y))
       (fault e) (PageResult.aborted e))))
+
+;; At a failed terminal fold, the ordinary reader owns an accumulator
+;; and a cached link. The batched reader saves only the failing boundary.
+(a/inductive FoldReply [] (advance [a Nat]) (finish [a Nat]) (retry))
+(a/inductive FoldMark []
+  (ready [a Nat] [cursor Nat]) (done [a Nat])
+  (pending [a Nat] [x Nat] [cursor Nat]) (sticky [err Nat]))
+
+(a/defn read-link [rf :- (=> Nat Nat FoldReply), a :- Nat, x :- Nat, tail :- Nat] FoldMark
+  (match (rf a x)
+    (advance b) (FoldMark.ready b tail)
+    (finish b) (FoldMark.done b)
+    retry (FoldMark.pending a x tail)))
+
+(a/defn resume-fold [rf :- (=> Nat Nat FoldReply), m :- FoldMark] FoldMark
+  (match m
+    (pending a x tail)
+    (match (rf a x)
+      (advance b) (FoldMark.ready b tail)
+      (finish b) (FoldMark.done b)
+      retry m)
+    (sticky e) m
+    (ready a cursor) m
+    (done a) m))
