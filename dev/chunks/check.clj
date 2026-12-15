@@ -65,11 +65,52 @@
           (sp/value-async (sp/in-world child reader) (fn [v err?] (deliver child-result [v err?])))
           (let [child-ok (deref b 5000 nil)]
             (is (fn? child-ok))
-            (when child-ok (child-ok [[1 2] nil]))
-            (is (= [[1 2] false] (deref child-result 5000 ::timeout)))
+            (when child-ok (child-ok [[:child] nil]))
+            (is (= [[:child] false] (deref child-result 5000 ::timeout)))
             (when parent-ok (parent-ok [[1 2] nil]))
             (is (= [[1 2] false] (deref parent-result 5000 ::timeout)))
             (is (= 2 @calls))))))))
+
+(deftest withdrawing-one-consumer-preserves-the-shared-read
+  (with-world [w (sp/world)]
+    (let [calls (atom 0)
+          started (promise)
+          page (source (fn [ok _] (swap! calls inc) (deliver started ok) nil))
+          pages (c/external-pages page)
+          abandoned (promise)
+          remaining (promise)
+          withdraw (sp/value-async (c/fold-pages conj [] pages)
+                                   (fn [v _] (deliver abandoned v)))
+          ok (deref started 5000 nil)]
+      (sp/value-async (c/fold-pages conj [] pages) (fn [v err?] (deliver remaining [v err?])))
+      (withdraw)
+      (is (fn? ok))
+      (when ok (ok [[nil false] nil]))
+      (is (= [[nil false] false] (deref remaining 5000 ::timeout)))
+      (is (not (realized? abandoned)))
+      (is (= 1 @calls)))))
+
+(deftest closing-world-waits-for-started-page
+  (doseq [reject? [false true]]
+    (let [w (sp/world)
+          started (promise)
+          closed (promise)
+          pulls (atom 0)
+          tail (source (fn [ok _] (swap! pulls inc) (ok nil)))
+          page (source (fn [ok fail] (deliver started [ok fail]) nil))
+          reader (sp/with-world w (c/fold-pages conj [] (c/external-pages page)))]
+      (sp/on-complete w #(deliver closed true))
+      (sp/value-async reader (fn [_ _]))
+      (let [[ok fail] (deref started 5000 nil)]
+        (sp/release-world! w)
+        (is (fn? ok))
+        (is (not (realized? closed)))
+        (when ok
+          (if reject?
+            (fail (ex-info "late read failure" {}))
+            (ok [[1] tail])))
+        (is (true? (deref closed 5000 ::timeout)))
+        (is (zero? @pulls))))))
 
 (let [{:keys [fail error]} (run-tests 'check)]
   (when (pos? (+ fail error)) (System/exit 1)))
