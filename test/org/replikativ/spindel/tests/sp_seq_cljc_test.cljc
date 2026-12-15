@@ -218,6 +218,11 @@
          (is (= [4 5 5 6] (now result)))
          (finally (sp/release-world! child)))))))
 
+(defn- offer! [s v]
+  ;; Test capacity and delivery at the commit point. An unrelated ingress
+  ;; (including GC) can make a host offer return :busy without writing.
+  (sp/host-call! (sp/current-world) #(sp/offer! s v)))
+
 (deftest for-preserves-the-source-subscription
   (in-world
    (fn []
@@ -229,13 +234,13 @@
            left (prices a)
            right (sp/for [factor [10] n b] (* factor n))]
        (try
-         (is (= :accepted (sp/offer! s 1)))
+         (is (= :accepted (offer! s 1)))
          (is (= 10 (first (now passive))))
-         (is (= :full (sp/offer! s 2)))
+         (is (= :full (offer! s 2)))
          (is (= 10 (first (now left))))
-         (is (= :full (sp/offer! s 2)))
+         (is (= :full (offer! s 2)))
          (is (= 10 (first (now right))))
-         (is (= :accepted (sp/offer! s 2)))
+         (is (= :accepted (offer! s 2)))
          (sp/close! s)
          (is (= [10 20] (all left)))
          (is (= [10 20] (all right)))
@@ -284,9 +289,9 @@
            result (sp/task (sp/await (sp/into [] xs)))]
        (is (= :stream (:kind (refusal #(sp/for [x s] x)))))
        (is (false? (sp/ready? xs)))
-       (sp/offer! s 2)
+       (is (= :accepted (offer! s 2)))
        (is (false? (sp/ready? xs)))
-       (sp/offer! s 3)
+       (is (= :accepted (offer! s 3)))
        (sp/close! s)
        (is (= [6] (now result)))))))
 
@@ -296,3 +301,81 @@
        (is (thrown? Exception
                     (macroexpand (list 'org.replikativ.spindel.core/for bindings 'x)))
            (pr-str bindings)))))
+
+(deftest vector-terminal-boundaries
+  (in-world
+   (fn []
+     (doseq [n [0 1 31 32 33 63 64 65 127 128 129 255 256 257]]
+       (let [xs (vec (range n))]
+         (is (= (reduce + xs) (now (sp/reduce + xs))))
+         (is (= xs (all xs)))
+         (is (= (into [] (comp (mapcat list) (filter odd?) (partition-all 7)) xs)
+                (now (sp/into [] (sp/comp (sp/mapcat list) (sp/filter odd?) (sp/partition-all 7)) xs))))))
+     (is (= [nil false [1 2]] (all [nil false [1 2]])))
+     (let [v (reduced 42)]
+       (is (identical? v (now (sp/reduce + [v])))))
+     (doseq [limit [1 31 32 33 63 64 65 127 128 129 255 256 257]]
+       (let [xs (vec (range 300))
+             check (fn [x] (if (< x limit) x (throw (ex-info "read past limit" {}))))
+             f (fn [a x] (let [v (conj a (check x))] (if (= limit (count v)) (reduced v) v)))]
+         (is (= (vec (range limit)) (now (sp/reduce f [] xs))))
+         (is (= (vec (range limit)) (now (sp/transduce (sp/map check) (completing f) [] xs))))
+         (is (= (into [] (comp (take limit) (partition-all 5)) xs)
+                (now (sp/into [] (sp/comp (sp/map check) (sp/take limit) (sp/partition-all 5)) xs))))))
+     (is (= [0 1 2] (now (sp/into [] (sp/take 3) (range))))))))
+
+(deftest vector-terminal-forks-and-completion
+  (in-world
+   (fn []
+     (let [xs (vec (range 297))
+           xf (sp/comp (sp/filter odd?) (sp/map inc) (sp/keep #(when (< % 70) %)))
+           rf (fn ([] []) ([a] (conj a :done)) ([a x] (conj a x)))
+           h (sp/transduce xf rf xs)
+           parts (sp/into [] (sp/partition-all 17) xs)
+           child (sp/fork! (sp/current-world))]
+       (try
+         (doseq [w [child (sp/current-world)]]
+           (is (= (conj (vec (range 2 70 2)) :done) (now (sp/in-world w h))))
+           (is (= (into [] (partition-all 17) xs) (now (sp/in-world w parts)))))
+         (finally (sp/release-world! child))))
+     (is (= [81] (now (sp/into [] (apply sp/comp (repeat 80 (sp/map inc))) [1])))))))
+
+(deftest terminal-folds-follow-the-realized-seq
+  (in-world
+   (fn []
+     (doseq [xs [(seq (vec (range 101))) (range 97 -15 -3)
+                 (map inc (vec (range 103))) (concat '(nil false) (vec (range 93)) '(:end))
+                 (list 1 2 3) "abc" (sorted-set 3 5 2)]]
+       (is (= (vec xs) (all xs)))
+       (is (= (into [] (partition-all 11) xs)
+              (now (sp/into [] (sp/partition-all 11) xs)))))
+     (is (= [0 1 2] (now (sp/into [] (sp/take 3) (iterate inc 0)))))
+     (let [seen (atom [])
+           src (lazy-seq
+                (swap! seen conj :head)
+                (concat (vec (range 64))
+                        (lazy-seq (throw (ex-info "read past last requested chunk" {})))))
+           h (sp/into [] (sp/take 64) src)]
+       (is (= [] @seen))
+       (is (= (vec (range 64)) (now h)))
+       (is (= [:head] @seen))))))
+
+#?(:jolt nil
+   :default
+   (deftest native-chunks-can-exceed-the-checkpoint-size
+     (in-world
+      (fn []
+        (let [b (chunk-buffer 297)
+              _ (dotimes [i 297] (chunk-append b i))
+              src (chunk-cons (chunk b) (list 297 298))]
+          (is (= 44551 (now (sp/reduce + src))))
+          (is (= (vec (range 299)) (all src)))
+          (is (= (into [] (comp (take 270) (partition-all 13)) (range 299))
+                 (now (sp/into [] (sp/comp (sp/take 270) (sp/partition-all 13)) src))))
+          (is (= (vec (range 130))
+                 (now (sp/reduce (fn [a x]
+                                   (cond
+                                     (< x 129) (conj a x)
+                                     (= x 129) (reduced (conj a x))
+                                     :else (throw (ex-info "read past reduced" {}))))
+                                 [] src)))))))))
