@@ -203,6 +203,11 @@
          (is (= [4 5 5 6] (now result)))
          (finally (sp/release-world! child)))))))
 
+(defn- offer! [s v]
+  ;; Test capacity and delivery at the commit point. An unrelated ingress
+  ;; (including GC) can make a host offer return :busy without writing.
+  (sp/host-call! (sp/current-world) #(sp/offer! s v)))
+
 (deftest for-preserves-the-source-subscription
   (in-world
    (fn []
@@ -214,13 +219,13 @@
            left (prices a)
            right (sp/for [factor [10] n b] (* factor n))]
        (try
-         (is (= :accepted (sp/offer! s 1)))
+         (is (= :accepted (offer! s 1)))
          (is (= 10 (first (now passive))))
-         (is (= :full (sp/offer! s 2)))
+         (is (= :full (offer! s 2)))
          (is (= 10 (first (now left))))
-         (is (= :full (sp/offer! s 2)))
+         (is (= :full (offer! s 2)))
          (is (= 10 (first (now right))))
-         (is (= :accepted (sp/offer! s 2)))
+         (is (= :accepted (offer! s 2)))
          (sp/close! s)
          (is (= [10 20] (all left)))
          (is (= [10 20] (all right)))
@@ -269,9 +274,9 @@
            result (sp/task (sp/await (sp/into [] xs)))]
        (is (= :stream (:kind (refusal #(sp/for [x s] x)))))
        (is (false? (sp/ready? xs)))
-       (sp/offer! s 2)
+       (is (= :accepted (offer! s 2)))
        (is (false? (sp/ready? xs)))
-       (sp/offer! s 3)
+       (is (= :accepted (offer! s 3)))
        (sp/close! s)
        (is (= [6] (now result)))))))
 
