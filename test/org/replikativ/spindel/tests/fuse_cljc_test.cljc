@@ -15,17 +15,21 @@
         expected (into [] (comp (filter odd?) (map inc)) xs)
         pages (atom 0)
         batches (atom 0)
+        reductions (atom 0)
+        reduce-fold exp/fold-reduce
         fold exp/fold-pages
         generate exp/fold-generator]
     (try
       (sp/with-world w
         (with-redefs [exp/fold-pages (fn [rf a v] (swap! pages inc) (fold rf a v))
+                      exp/fold-reduce (fn [f a project step init] (swap! reductions inc) (reduce-fold f a project step init))
                       exp/fold-generator (fn [rf a f s] (swap! batches inc) (generate rf a f s))]
           (is (= expected (result (fuse (sp/into [] (sp/for [x xs :when (odd? x)] (inc x)))))))
           (is (= expected (result (fuse (sp/into [] (sp/map inc (sp/filter odd? xs)))))))
           (is (= 2 @pages))
           (is (= (reduce + 0 expected) (result (fuse (sp/reduce + 0 (sp/map inc (sp/filter odd? xs)))))))
-          (is (= 3 @pages))
+          (is (= 1 @reductions))
+          (is (= 2 @pages))
           (let [seen (atom [])
                 visit (fn [x] (swap! seen conj x) x)
                 h (fuse (sp/into [] (sp/take 129 (sp/aseq [i 0] [(visit i) (inc i)]))))]
@@ -33,7 +37,7 @@
             (is (empty? @seen))
             (is (= (range 129) (result h) (result h) @seen)))
           (is (= [1] (result (fuse (sp/into [] (sp/for [x [0]] (sp/await (sp/task (inc x)))))))))
-          (is (= 3 @pages))))
+          (is (= 2 @pages))))
       (finally (sp/release-world! w)))))
 
 (deftest existing-reader-forks-at-park
@@ -80,3 +84,60 @@
           (is (= [3] (result h)))
           (is (= [0 1] @starts))))
       (finally (sp/release-world! w)))))
+
+(defn- outcome [h]
+  #?(:clj (try (result h) (catch clojure.lang.ExceptionInfo _ ::failed))
+     :cljs (result h)))
+
+(deftest failed-projection-is-cached
+  (doseq [sink [:into :take :reduce]]
+    (let [w (sp/world {:slice-ms 0})
+          seen (atom [])
+          xs (vec (range 1030))
+          project (fn [x]
+                    (swap! seen conj x)
+                    (when (= 1026 x) (throw (ex-info "projection" {})))
+                    x)]
+      (try
+        (sp/with-world w
+          (let [h (case sink
+                    :into (fuse (sp/into [] (sp/map project xs)))
+                    :take (fuse (sp/into [] (sp/take 1029 (sp/map project xs))))
+                    :reduce (fuse (sp/reduce + 0 (sp/map project xs))))]
+            (is (= ::failed (outcome h)))
+            (sp/rerun! h)
+            (is (= ::failed (outcome h)))
+            (is (= (range 1027) @seen))))
+        (finally (sp/release-world! w))))))
+
+(deftest retry-reducer-in-fork
+  (doseq [generator? [true false]]
+    (let [w (sp/world {:slice-ms 0})
+          stop (if generator? 130 1026)
+          seen (atom [])
+          attempts (atom 0)
+          project (fn [x] (swap! seen conj x) (when (< x stop) x))
+          rf (fn [a x]
+               (cond
+                 (some? x) (+ a x)
+                 (= 1 (swap! attempts inc)) (throw (ex-info "reducer" {}))
+                 :else (reduced a)))]
+      (try
+        (sp/with-world w
+          (let [h (if generator?
+                    (fuse (sp/reduce rf 0 (sp/map project (sp/aseq [i 0] [i (inc i)]))))
+                    (fuse (sp/reduce rf 0 (sp/map project (vec (range 1030))))))
+                expected (reduce + (range stop))]
+            (is (= ::failed (outcome h)))
+            (let [child (sp/fork! w)]
+              (try
+                (let [ch (sp/in-world child h)]
+                  (sp/rerun! ch)
+                  (is (= expected (result ch)))
+                  (is (= ::failed (outcome h))))
+                (finally (sp/release-world! child))))
+            (sp/rerun! h)
+            (is (= expected (result h)))
+            (is (= 3 @attempts))
+            (is (= (range (inc stop)) @seen))))
+        (finally (sp/release-world! w))))))

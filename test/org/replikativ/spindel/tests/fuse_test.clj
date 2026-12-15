@@ -196,3 +196,10 @@
          h (fuse (sp/into [] (sp/map f xs)))]
      (dotimes [_ 2]
        (is (= {:index 4097} (try (read-result h) (catch Exception e (ex-data e)))))))))
+
+(deftest deep-pipelines-fall-back
+  (binding [*ns* (the-ns 'org.replikativ.spindel.tests.fuse-test)]
+    (doseq [depth [32 33 256]]
+      (let [pipe (nth (iterate #(list 'sp/map 'inc %) [1]) depth)
+            form (list 'sp/into [] pipe)]
+        (is (= (> depth 32) (= form (macroexpand-1 (list 'fuse form)))))))))

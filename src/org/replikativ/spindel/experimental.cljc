@@ -6,29 +6,86 @@
             [org.replikativ.spindel.impl.engine :as engine #?@(:cljs [:include-macros true])]))
 
 (defn ^:no-doc fold-pages [rf seed xs]
-  (sq/reduce rf seed
-             (engine/aseq [v xs]
-                          (when (pos? (count v))
-                            (let [n (min 1024 (count v))]
-                              [(subvec v 0 n) (subvec v n)])))))
+  ;; Projection failures belong to the private source link. Rereading a
+  ;; failed link must not repeat the successful prefix of the page.
+  (sq/reduce (fn [_ a] a) seed
+             (engine/aseq [state [seed xs]]
+                          (let [[a v] state]
+                            (when (seq v)
+                              (let [n (min 1024 (count v))
+                                    b (rf a (subvec v 0 n))]
+                                [b (when-not (reduced? b) [b (subvec v n)])]))))))
 
 (defn ^:no-doc fold-vector [rf seed xs]
   (fold-pages (partial pseq/reduce-chunk rf) seed xs))
+
+(defn- checked-step [step s]
+  (let [out (step s)]
+    (if (or (nil? out) (and (vector? out) (= 2 (count out))))
+      out
+      (throw (engine/invalid-ex :aseq "an aseq step returns [value next-state] or nil" {:value out})))))
 
 (defn- batch [step rf a s]
   ;; A page bounds work, never lookahead. Nothing runs after reduced.
   (loop [a a, s s, left 128]
     (if (zero? left)
       [[false a] [a s]]
-      (let [out (step s)]
-        (cond
-          (nil? out) [[true a] nil]
-          (and (vector? out) (= 2 (count out)))
-          (let [b (rf a (nth out 0))]
-            (if (reduced? b)
-              [[true @b] nil]
-              (recur b (nth out 1) (dec left))))
-          :else (throw (engine/invalid-ex :aseq "an aseq step returns [value next-state] or nil" {:value out})))))))
+      (if-let [[x tail] (checked-step step s)]
+        (let [b (rf a x)]
+          (if (reduced? b)
+            [[true @b] nil]
+            (recur b tail (dec left))))
+        [[true a] nil]))))
+
+;; A seeded reduce has two independent failure boundaries. A failed
+;; producer/projection stays failed. A failed reducer must see exactly
+;; the same projected value and accumulator on retry, even in a fork.
+(def ^:private skipped #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- source-failure! [e]
+  (engine/advance-fold! [:error e])
+  (throw e))
+
+(defn- reduce-batch [rf project step a input p]
+  ;; Vector offsets stay local until a checkpoint. Generator steps already
+  ;; return a pair, so neither path allocates a projected pair per row.
+  (let [limit (if step 128 (min 1024 (count input)))]
+    (loop [a a, s input, i 0]
+      (if (= i limit)
+        (if (and (nil? step) (= i (count s)))
+          [:done a]
+          [:more a (if step s (subvec s i)) p])
+        (let [out (when step
+                    (try (checked-step step s)
+                         (catch #?(:clj Throwable :cljs :default) e (source-failure! e))))]
+          (if (and step (nil? out))
+            [:done a]
+            (let [v (try (project skipped (if step (nth out 0) (nth s i)))
+                         (catch #?(:clj Throwable :cljs :default) e (source-failure! e)))
+                  tail (if step (nth out 1) s)
+                  b (if (identical? skipped v)
+                      a
+                      (try (rf a v)
+                           (catch #?(:clj Throwable :cljs :default) e
+                             (engine/advance-fold! [:retry a (if step tail (subvec s (inc i))) p v])
+                             (throw e))))]
+              (if (reduced? b)
+                [:done @b]
+                (recur b tail (inc i))))))))))
+
+(defn ^:no-doc fold-reduce [rf seed project step init]
+  ;; Cold links provide scheduling boundaries. Only the fold checkpoint
+  ;; retains the current input. Successful rows need no individual commits.
+  (let [p0 (engine/aseq [s nil] [s nil])]
+    (engine/fold-spin [p0 [rf seed project step] [:more seed init p0]]
+                      (loop [[tag a s p v] (engine/fold-state)]
+                        (case tag
+                          :done a
+                          :error (throw a)
+                          :retry (let [b (rf a v)]
+                                   (recur (engine/advance-fold! (if (reduced? b) [:done @b] [:more b s p]))))
+                          :more (let [[_ nx] (engine/await p)]
+                                  (recur (engine/advance-fold! (reduce-batch rf project step a s nx)))))))))
 
 (defn ^:no-doc fold-generator [rf seed step init]
   (sq/reduce (fn [_ [done? a]] (if done? (reduced a) a)) seed
@@ -110,7 +167,10 @@
          (let [kind (op env form)]
            (cond
              (and (#{:map :filter} kind) (= 3 (count form)))
-             (recur (nth form 2) (conj stages [kind (second form) (gensym "callback")]))
+             ;; The emitted callback captures one local per stage. Avoid oversized
+             ;; JVM closure constructors and unbounded expression depth.
+             (when (< (count stages) 32)
+               (recur (nth form 2) (conj stages [kind (second form) (gensym "callback")])))
 
              (= :for kind)
              (when (and (= 3 (count form)) (vector? (second form)))
@@ -150,7 +210,7 @@
                                        (rseq stages))
                      sink (fn [add v]
                             (cond
-                              reduce? `(~rf ~acc ~v)
+                              reduce? v
                               take? `(let [out# (conj ~acc ~v)]
                                        (if (= (count out#) ~n) (reduced out#) out#))
                               :else `(~add ~acc ~v)))
@@ -178,6 +238,7 @@
                              ;; pulling, including advancing subscription credit.
                              ~@(when-not state [`(plain-vector? ~xs)]))
                       ~(cond
+                         reduce? `(fold-reduce ~rf ~seed ~callback ~(when state `(fn [~state] ~producer)) ~xs)
                          state `(fold-generator ~callback ~seed (fn [~state] ~producer) ~xs)
                          (and into? (not take?))
                          (collect-page env acc item (expression (emit-step `conj!)) seed xs)
