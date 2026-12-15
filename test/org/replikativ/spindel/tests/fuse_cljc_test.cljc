@@ -67,9 +67,9 @@
         (let [gate (sp/deferred)
               starts (atom [])
               p (sp/aseq [i 0]
-                          (when (< i 2)
-                            (swap! starts conj i)
-                            [(+ i (sp/await gate)) (inc i)]))
+                         (when (< i 2)
+                           (swap! starts conj i)
+                           [(+ i (sp/await gate)) (inc i)]))
               h (fuse (sp/into [] (sp/take 1 (sp/filter odd? p))))
               reader (sp/task (sp/await h))]
           (is (= [0] @starts))
