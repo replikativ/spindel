@@ -1,5 +1,5 @@
 (ns org.replikativ.spindel.missionary-comparison
-  "Synchronous JVM/Node reactive graph measurements against Missionary b.46.
+  "Synchronous JVM/Node reactive graph measurements against Missionary b.48.
    Both graphs use the same source changes and final observed values. Spindel
    retains forkable world state; Missionary's signal graph does not. The
    lifecycle kinds (l0, task-await, task-in-task) pair one-shot tasks with
@@ -331,7 +331,7 @@
     ;; cleanup: the source atom has no watch left (the graph is detached).
     ;; Whether each observing reduce terminated is reported, not required:
     ;; a cancelled subscriber of a derived m/signal does not terminate
-    ;; synchronously in b.46.
+    ;; synchronously in b.48.
     (let [terminated (count (filter (comp deref :terminated) observers))
           watches (count #?(:clj (.getWatches ^clojure.lang.IRef source-atom) :cljs (.-watches source-atom)))]
       (when-not (zero? watches)

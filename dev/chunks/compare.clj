@@ -1,4 +1,5 @@
 ;; clojure -J-Xmx1g -J-XX:ActiveProcessorCount=3 -M:bench dev/chunks/compare.clj [size warmup repeats]
+;; Append :bench-alpha to :bench for the latest core.async prerelease.
 ;; Same ordered outputs. Timings include construction and complete consumption,
 ;; excluding input vector, world creation/cleanup and validation. No external I/O.
 (ns compare
