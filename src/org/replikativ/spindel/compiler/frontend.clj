@@ -27,7 +27,7 @@
   ([ns locals form] (resolve-form ns locals form {}))
   ([ns locals form {:keys [project inspect-macro?]}]
    (let [effects (cps/effects)
-         expanding (volatile! #{})
+         expanding (volatile! [])
          next-id (volatile! -1)]
      (letfn [(block [env forms] [:do nil (mapv #(node env %) forms)])
              (bindings [env op pairs body]
@@ -56,7 +56,10 @@
              (expand [env form v q]
                ;; The ambient Clojure compiler may have entirely different
                ;; locals. Invoke the resolved macro with the inspected scope.
-               (if (contains? @expanding form)
+               ;; Never hash or compare forms by value. Even a quoted
+               ;; constant can have an effectful hashCode or be infinite.
+               (if (or (>= (count @expanding) 64)
+                       (some #(identical? form %) @expanding))
                  [:opaque-macro q (closure env form)]
                  (do
                    (vswap! expanding conj form)
@@ -65,7 +68,7 @@
                            expansion (binding [*ns* ns] (apply v form locals (rest form)))
                            body (node env expansion)]
                        (if (trusted-macros q) body [:macro q body]))
-                     (finally (vswap! expanding disj form))))))
+                     (finally (vswap! expanding pop))))))
              (call [env form]
                (let [[f & args] form
                      v (target ns env f)
@@ -86,12 +89,19 @@
                      (expand env form v q)
                      [:opaque-macro q (closure env form)])
                    :else (resolved :call [q f (when-not q (node env f))]))))
+             (try-part [env x]
+               (case (when (and (seq? x) (symbol? (first x))) (first x))
+                 catch (let [[_ _ name & body] x
+                             local (vswap! next-id inc)]
+                         [:host nil [(block (assoc env name local) body)]])
+                 finally [:host nil [(block env (rest x))]]
+                 (node env x)))
              (node [env x]
                (cond
                  (symbol? x) [:ref (get env x x)]
                  (and (seq? x) (seq x))
                  (let [[op & args] x]
-                   (case op
+                   (case (when (symbol? op) op)
                      quote [:quote (first args)]
                      var [:var]
                      do (block env args)
@@ -108,16 +118,15 @@
                                   scoped (into env (zipmap names (repeatedly #(vswap! next-id inc))))]
                               [:letfn (mapv #(node scoped %) (take-nth 2 (rest pairs)))
                                (block scoped body)])
-                     catch (let [[_ name & body] args
-                                 local (vswap! next-id inc)]
-                             [:host nil [(block (assoc env name local) body)]])
+                     try [:host (when (some #(and (seq? %) (= 'catch (first %))) args) x)
+                          (mapv #(try-part env %) args)]
+                     (catch finally) (call env x)
                      . (let [[obj member & more] args
                              operands (if (seq? member) (rest member) more)]
                          [:host nil (mapv #(node env %) (cons obj operands))])
-                     (try finally throw new set! monitor-enter monitor-exit)
-                     [:host (when (and (= op 'try) (some #(and (seq? %) (= 'catch (first %))) args)) x)
-                      (mapv #(node env %) args)]
-                     (if (special-symbol? op) [:opaque x] (call env x))))
+                     (throw new set! monitor-enter monitor-exit)
+                     [:host nil (mapv #(node env %) args)]
+                     (if (and (symbol? op) (special-symbol? op)) [:opaque x] (call env x))))
                  (map? x) [:map nil (mapv #(node env %) (mapcat identity x))]
                  (vector? x) [:vector nil (mapv #(node env %) x)]
                  (set? x) [:set nil (mapv #(node env %) x)]

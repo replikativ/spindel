@@ -60,3 +60,18 @@
                   '(. x (sensor 1))]]
     (is (not-any? #(and (vector? %) (= :effect (first %)))
                   (tree-seq coll? seq (inspect source))))))
+
+(defmacro fresh-cycle [] (list 'fresh-cycle))
+
+(deftest non-evaluating-inspection
+  (let [calls (atom 0)
+        delayed (lazy-seq (swap! calls inc) [1 2])]
+    (inspect (list 'when false (list 'quote delayed)))
+    (is (zero? @calls)))
+  (let [program (front/resolve-form (the-ns 'org.replikativ.spindel.tests.compiler-frontend-test)
+                                     [] '(fresh-cycle) {:inspect-macro? (constantly true)})]
+    (is (= :opaque-macro (first (nth (iterate last program) 64)))))
+  (doseq [name '[catch finally]]
+    (let [program (inspect (list 'let [name 'identity] (list name '(sensor 1))))]
+      (is (= [:call [nil name [:ref 0]] [[:effect `sensor [[:literal 1]]]]]
+             (get-in program [2 2 0]))))))
