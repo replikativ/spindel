@@ -42,3 +42,21 @@
     (is (= :unbound
            (try (control/verify! (assoc-in program [:body 2 1] [:use 2]) last nil)
                 (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))))
+
+(defmacro inspect-when [] (list 'quote (inspect '(when true 1))))
+(defmacro same-form [] &form)
+(defmacro locals-here [] (contains? &env 'x))
+
+(deftest inspection-scope
+  (let [when identity]
+    (is (= :if (first (inspect-when)))))
+  (let [expand #(front/resolve-form (the-ns 'org.replikativ.spindel.tests.compiler-frontend-test)
+                                    '[x] % {:inspect-macro? (constantly true)})]
+    (is (= [:literal true] (last (expand '(locals-here)))))
+    (is (= :opaque-macro (first (last (expand '(same-form)))))))
+  (is (= [:effect 'org.replikativ.spindel.impl.engine/append!]
+         (subvec (inspect '(sp/append! x 1)) 0 2)))
+  (doseq [source ['(try nil (catch Exception sensor (sensor 3)))
+                  '(. x (sensor 1))]]
+    (is (not-any? #(and (vector? %) (= :effect (first %)))
+                  (tree-seq coll? seq (inspect source))))))

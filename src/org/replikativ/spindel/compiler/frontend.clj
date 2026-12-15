@@ -19,13 +19,15 @@
 (defn resolve-form
   "Inspect a form in its defining namespace with the given lexical names.
   Snapshot registered breakpoints without invoking handlers or preparers.
-  Unknown macros remain opaque. A graph consumer can request inspection
+  Unknown macros remain opaque. Opted-in macro inspection supplies a
+  presence-only &env. It cannot supply compiler LocalBinding objects. A graph consumer can request inspection
   of additional macro bodies, which remain explicit boundaries. project
   receives the source form and the resolved call or effect, after operands
   have been visited in source order."
   ([ns locals form] (resolve-form ns locals form {}))
   ([ns locals form {:keys [project inspect-macro?]}]
    (let [effects (cps/effects)
+         expanding (volatile! #{})
          next-id (volatile! -1)]
      (letfn [(block [env forms] [:do nil (mapv #(node env %) forms)])
              (bindings [env op pairs body]
@@ -51,6 +53,19 @@
                                      clauses)]
                  [:closure (when (some second summaries) form)
                   (into [] (mapcat peek) summaries)]))
+             (expand [env form v q]
+               ;; The ambient Clojure compiler may have entirely different
+               ;; locals. Invoke the resolved macro with the inspected scope.
+               (if (contains? @expanding form)
+                 [:opaque-macro q (closure env form)]
+                 (do
+                   (vswap! expanding conj form)
+                   (try
+                     (let [locals (zipmap (keys env) (repeat true))
+                           expansion (binding [*ns* ns] (apply v form locals (rest form)))
+                           body (node env expansion)]
+                       (if (trusted-macros q) body [:macro q body]))
+                     (finally (vswap! expanding disj form))))))
              (call [env form]
                (let [[f & args] form
                      v (target ns env f)
@@ -60,12 +75,15 @@
                                   (if project (project form expr) expr)))]
                  (cond
                    (cps/opaque-scopes q) [:task nil (block env args)]
+                   ;; Task lowering rewrites append! to a suspending site.
+                   ;; Conservatively fence it even under nested body scopes.
+                   (= 'org.replikativ.spindel.impl.engine/append! (cps/canonical q))
+                   (resolved :effect (cps/canonical q))
                    ;; A registered breakpoint can itself be a macro.
                    (contains? effects q) (resolved :effect (cps/canonical q))
                    (:macro (meta v))
                    (if (or (trusted-macros q) (and inspect-macro? (inspect-macro? q)))
-                     (let [body (node env (binding [*ns* ns] (macroexpand-1 form)))]
-                       (if (trusted-macros q) body [:macro q body]))
+                     (expand env form v q)
                      [:opaque-macro q (closure env form)])
                    :else (resolved :call [q f (when-not q (node env f))]))))
              (node [env x]
@@ -90,7 +108,13 @@
                                   scoped (into env (zipmap names (repeatedly #(vswap! next-id inc))))]
                               [:letfn (mapv #(node scoped %) (take-nth 2 (rest pairs)))
                                (block scoped body)])
-                     (try catch finally throw new set! . monitor-enter monitor-exit)
+                     catch (let [[_ name & body] args
+                                 local (vswap! next-id inc)]
+                             [:host nil [(block (assoc env name local) body)]])
+                     . (let [[obj member & more] args
+                             operands (if (seq? member) (rest member) more)]
+                         [:host nil (mapv #(node env %) (cons obj operands))])
+                     (try finally throw new set! monitor-enter monitor-exit)
                      [:host (when (and (= op 'try) (some #(and (seq? %) (= 'catch (first %))) args)) x)
                       (mapv #(node env %) args)]
                      (if (special-symbol? op) [:opaque x] (call env x))))
