@@ -83,6 +83,9 @@
   '#{org.replikativ.spindel.core org.replikativ.spindel.yggdrasil org.replikativ.spindel.sci
      org.replikativ.spindel.dom.browser})
 
+(deftest for-exports-its-rendering-role
+  (is (= :for-form (:superficie/role (meta (find-var 'org.replikativ.spindel.core/for))))))
+
 (deftest the-name-table-covers-every-export
   (testing "every entry resolves to the implementation's own value or a forwarding macro"
     (doseq [[pub target] ms/public-names]
