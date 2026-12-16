@@ -14,7 +14,7 @@
 
 (def ^:private jvm-only
   "Defined on the JVM only, absent from the CLJS facade."
-  '#{await-complete await-joined value without-inline-turns})
+  '#{await-complete await-joined blocking-seq value without-inline-turns})
 
 (def ^:private functions
   '#{;; worlds and lifecycle
@@ -36,7 +36,7 @@
      ;; savepoint publications
      install-handlers! resume! abandon! instantiate consume! dispose! activate!
      ;; sequences
-     from-coll map filter keep mapcat take drop take-while partition-all dedupe reductions
+     from-coll blocking-seq map filter keep mapcat take drop take-while partition-all dedupe reductions
      concat merge latest take-latest reduce into sequence transduce comp cat
      ;; combinators and pub/sub
      parallel race timer timeout never demand! blocking accumulate attempt absolve
@@ -76,7 +76,7 @@
     close! [org.replikativ.spindel.savepoint close-op]})
 
 (deftest the-table-counts
-  (is (= 134 (count functions)))
+  (is (= 135 (count functions)))
   (is (= 11 (count macros)))
   (is (= 18 (count hidden)))
   (is (every? functions jvm-only)))
@@ -84,7 +84,7 @@
 #?(:clj
    (deftest the-jvm-facade-is-exactly-the-table
      (let [publics (ns-publics 'org.replikativ.spindel.core)]
-       (is (= 145 (count publics)))
+       (is (= 146 (count publics)))
        (is (= (into macros functions) (set (keys publics))))
        (is (= macros (set (keep (fn [[n v]] (when (:macro (meta v)) n)) publics)))))))
 
