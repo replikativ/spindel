@@ -313,6 +313,70 @@
            (is (= 4 @calls))
            (finally (sp/unpin! result))))))))
 
+#?(:jolt nil
+   :default
+   (deftest for-reuses-custom-chunk-reads
+     (in-world
+      (fn []
+        (let [reads (atom 0)
+              read-item (fn [] (swap! reads inc) 2)
+              c #?(:clj (reify clojure.lang.IChunk
+                          (count [_] 1)
+                          (nth [_ _] (read-item))
+                          (nth [_ _ _] (read-item)))
+                   :cljs (reify ICounted
+                           (-count [_] 1)
+                           IIndexed
+                           (-nth [_ _] (read-item))
+                           (-nth [_ _ _] (read-item))))
+              src (chunk-cons c ())
+              factor (sp/signal 2)
+              result (sp/spin
+                      (let [k (:new (sp/track factor))]
+                        (sp/for [x src] (* k x))))]
+          (sp/pin! result)
+          (try
+            (is (= [4] (all (now result))))
+            (reset! factor 3)
+            (is (= [6] (all (now result))))
+            (is (= 1 @reads))
+            (finally (sp/unpin! result))))))))
+
+#?(:cljs
+   (deftest for-wide-integer-ranges
+     (in-world
+      (fn []
+        (let [n 9007199254740990]
+          (is (= [(- n) 0 n] (all (sp/for [x (range (- n) (inc n) n)] x))))
+          (is (= [n 0 (- n)] (all (sp/for [x (range n (- (inc n)) (- n))] x)))))))))
+
+(deftest for-large-resident-inputs
+  (in-world
+   (fn []
+     (let [xs (vec (range 513))]
+       (doseq [src [xs (set xs) (zipmap xs xs) (apply list xs) (apply str xs)]]
+         (is (= (vec src) (all (sp/for [x src] x))))
+         (is (= [] (all (sp/for [x src :when false] x)))))))))
+
+#?(:jolt nil
+   :default
+   (deftest for-rejected-rows-yield-to-other-work
+     (in-world
+      (fn []
+        (let [xs (vec (range 1000))]
+          (doseq [src [xs (set xs) (zipmap xs xs) (apply list xs) (apply str xs)]]
+            (let [seen (atom 0)
+                  observed (atom nil)
+                  p (sp/for [x src
+                             :when (do
+                                     (when (= 1 (swap! seen inc))
+                                       (sp/task (reset! observed @seen)))
+                                     false)]
+                      x)]
+              (is (= [] (all p)))
+              (is (= (count src) @seen))
+              (is (and @observed (< @observed @seen))))))))))
+
 (deftest for-stops-at-the-first-error-and-memoizes-it
   (in-world
    (fn []

@@ -799,17 +799,69 @@
                (instance? cljs.core/List src)
                (string? src))))
 
+(defn- resident-page [src]
+  ;; Bound a run of rejected rows even on a large resident collection.
+  ;; Only stock, already resident collections can be read ahead this way.
+  (when (seq src)
+    (if (vector? src)
+      (let [n (min page-size (count src))]
+        [(subvec src 0 n) (subvec src n)])
+      (loop [s (seq src), out (transient []), left page-size]
+        (if (and s (pos? left))
+          (recur (next s) (conj! out (first s)) (dec left))
+          [(persistent! out) s])))))
+
+(defn- native-page [s]
+  ;; Only stock chunks have inert indexed reads. A custom chunk's nth
+  ;; belongs to the cached source link, even if the reader is replaced.
+  #?(:jolt nil
+     :clj (cond
+            (identical? (class s) clojure.lang.LongRange) (chunk-first s)
+            (or (identical? (class s) clojure.lang.ChunkedCons)
+                (identical? (class s) clojure.lang.PersistentVector$ChunkedSeq))
+            (let [c (chunk-first s)]
+              (when (and (identical? (class c) clojure.lang.ArrayChunk)
+                         (<= (count c) page-size))
+                c)))
+     :cljs (cond
+             ;; IntegerRange chunks use a computed count and indexed
+             ;; multiplication. Even safe endpoints can have an inexact span.
+             (instance? cljs.core/IntegerRange s)
+             (when (and (js/Number.isSafeInteger (.-start s))
+                        (js/Number.isSafeInteger (.-end s))
+                        (js/Number.isSafeInteger (.-step s))
+                        (js/Number.isSafeInteger (- (.-end s) (.-start s))))
+               (chunk-first s))
+
+             (and (chunked-seq? s)
+                  (or (instance? cljs.core/ChunkedCons s)
+                      (instance? cljs.core/ChunkedSeq s)
+                      (instance? cljs.core/Range s)))
+             (let [c (chunk-first s)]
+               (when (and (instance? cljs.core/ArrayChunk c)
+                          (<= (count c) page-size))
+                 c)))))
+
+(defn- for-pages [src]
+  (aseq [xs src]
+        (when-let [s (seq xs)]
+          (if-let [page (native-page s)]
+            [page (chunk-rest s)]
+            [[(first s)] (rest s)]))))
+
 (defn ^:no-doc for-source [src]
   ;; The first operand stays the original value or an adoptable position.
   ;; Public positions must never be interpreted as pages of input.
   (cond
-    (resident? src) [src false]
+    (resident? src) (if (<= (count src) page-size)
+                      [src false]
+                      [(aseq [xs src] (resident-page xs)) true])
     (or (nil? src) (engine/handle? src)) [(sequence src) false]
-    :else [(as-source src readoptable-pages) true]))
+    :else [(as-source src for-pages) true]))
 
 ;; An immutable page offset survives an await or fork. Only the last
 ;; input in this page advances to the next private position.
-(defn ^:no-doc page-item [[chunk i nx]]
+(defn ^:no-doc page-item [chunk i nx]
   (let [j (inc i)]
     [(nth chunk i) (if (< j (count chunk)) [chunk j nx] nx)]))
 
@@ -840,10 +892,10 @@
                `(if (engine/handle? ~pos)
                   (let [item# (await ~pos)]
                     (if (and ~pages item#)
-                      (page-item [(nth item# 0) 0 (nth item# 1)])
+                      (page-item (nth item# 0) 0 (nth item# 1))
                       item#))
                   (if ~pages
-                    (page-item ~pos)
+                    (page-item (nth ~pos 0) (nth ~pos 1) (nth ~pos 2))
                     (when-let [s# (seq ~pos)] [(first s#) (rest s#)]))))
              (level [[[binding source] & more]]
                (let [[mods nested] (split-with (cc/comp keyword? first) more)
