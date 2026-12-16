@@ -125,7 +125,7 @@
   [form target]
   (with-meta (cons target (rest form)) (meta form)))
 
-(def ^:private exported-meta [:doc :arglists :added ::scope :partial-cps/scope])
+(def ^:private exported-meta [:doc :arglists :added ::scope :partial-cps/scope :superficie/role])
 
 (defn- quoted-meta [m]
   (cond-> (select-keys m exported-meta)
