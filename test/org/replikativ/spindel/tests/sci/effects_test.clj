@@ -117,10 +117,11 @@
          ctx (s/interpreter {:bindings {'mb mb}})]
      (is (= [1 2] (v (ev w ctx "(task (await-all [(task 1) (task (sleep 1) 2)]))"))))
      (is (= :fast (v (ev w ctx "(task (await-any [(task (sleep 500) :slow) (task :fast)]))"))))
-     (let [t (ev w ctx "(task [(take! mb) (take! mb)])")]
-       (core/post! mb :a)
-       (core/post! mb :b)
-       (is (= [:a :b] (v t))))
+     ;; Either take can still be waiting to register when the sender runs.
+     (let [receiver (ev w ctx "(task [(take! mb) (take! mb)])")
+           sender (core/with-world w (core/task [(core/put! mb :a) (core/put! mb :b)]))]
+       (is (= [:a :b] (v receiver)))
+       (is (= [true true] (v sender))))
      (is (= 5 (v (ev w ctx "(task (savepoint :site 5))"))) "a savepoint without a handler is the identity")
      (core/release-world! w))))
 
