@@ -493,6 +493,9 @@
 (defn- run-check! [arg]
   (let [options (if arg (edn/read-string arg) {})
         summary (cond
+                  (:traversal? options)
+                  ((requiring-resolve 'spindel.oracle.traversal-test/check))
+
                   (:stream-credit? options)
                   ((requiring-resolve 'spindel.oracle.stream-test/check))
 

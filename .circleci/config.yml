@@ -246,6 +246,7 @@ jobs:
             cd formal && timeout 50m clojure -M:oracle
             '{:mailbox? true}'
             '{:stream-credit? true}'
+            '{:traversal? true}'
             '{:fork-write? true}'
             '{:inline-replay? true}'
             '{:count 32 :seconds 300}'

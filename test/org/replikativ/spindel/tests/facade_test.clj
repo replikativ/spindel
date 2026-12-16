@@ -45,6 +45,7 @@
   "The documented names of each public library namespace (design note §1.5),
    in the spellings of this revision."
   '{org.replikativ.spindel.diagnostics #{census}
+    org.replikativ.spindel.experimental #{fuse}
     org.replikativ.spindel.compiler #{register-effect-preparer! site-id}
     org.replikativ.spindel.compiler.frontend #{resolve-form}
     org.replikativ.spindel.compiler.control #{normalizer verify! partition-program}
