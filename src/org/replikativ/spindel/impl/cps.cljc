@@ -64,7 +64,7 @@
       ;; savepoint publications
       install-handlers! resume! abandon! instantiate consume! dispose! activate!]]
     [org.replikativ.spindel.seq
-     [from-coll for map filter keep mapcat take drop take-while partition-all dedupe
+     [from-coll blocking-seq for map filter keep mapcat take drop take-while partition-all dedupe
       reductions concat merge latest take-latest reduce into sequence transduce comp cat]]
     [org.replikativ.spindel.combinators
      [parallel race timer timeout never demand! blocking accumulate attempt absolve swap-await!]]

@@ -87,9 +87,10 @@ A position is a value: `(await p)` in a body returns `[v next-position]`, or nil
 | `latest`, `take-latest` | Read the newest realized element, or a sliding window of them. |
 | `reduce`, `into`, `transduce` | A computation of the fold, also over a collection: read it with `await` in a body, `@` at the JVM REPL or `value-async` on either host. `reduce` stops at `reduced`. |
 | `from-coll`, `sequence` | A position over a collection, or of a source transformed by a transducer. |
+| `blocking-seq` (JVM) | Read a position as a lazy Clojure seq on a host thread. |
 | `comp`, `cat` | Compose transducers; concatenate collections. |
 
-Each source argument is coerced once, when the sequence is made: a position is used as is; `nil` is a fresh position of the current world already at the end (ready at once, starting nothing; each coercion makes its own); any other plain Clojure value (a collection, a lazy seq, a string) is read lazily as by `from-coll`, and its elements must be replayable values. An empty collection is such a lazy position: it is ready only once a read realized it. A signal, task, computation, deferred, stream, mailbox or semaphore is refused with a hint, and so is any other value, such as a foreign asynchronous sequence. Transformers always return a position of their own, folds a computation. `partition-all` and `take-latest` take a positive integer size, refused at construction otherwise (`:reason :partition-size` and `:window`, with `:op` and `:value`). On CLJS a whole float such as `2.0` counts as an integer (JavaScript has one number type), so it is accepted there and refused on the JVM; the same holds for `semaphore`'s permit count. A permit count must also be one the host counts exactly: at most `Long/MAX_VALUE` on the JVM, `Number.MAX_SAFE_INTEGER` on CLJS (`{:type ::sp/invalid :reason :semaphore :value n}` otherwise). `(sp/sequence p)` is `p` itself, so a host read of it uses the world it was made in. Read another world's image through `in-world`. This holds even while the creation of `p` is still queued. A handle is checked when the sequence is made, by its kind and its lineage. A handle resolved from a reference whose row does not exist yet has no known kind. It is checked at its first read, through a new position. Whether a row is still live is checked when it is read. Functions given to them run synchronously in the step that realizes an element: they must be pure and must not await. For effectful work per element, write an `aseq` or a task over the positions.
+Each source argument is coerced once, when the sequence is made: a position is used as is; `nil` is a fresh position of the current world already at the end (ready at once, starting nothing; each coercion makes its own); any other plain Clojure value (a collection, a lazy seq, an eduction, a string) is read lazily as by `from-coll`, and its elements must be replayable values. An empty collection is such a lazy position: it is ready only once a read realized it. A signal, task, computation, deferred, stream, mailbox or semaphore is refused with a hint, and so is any other value, such as a foreign asynchronous sequence. Transformers always return a position of their own, folds a computation. `partition-all` and `take-latest` take a positive integer size, refused at construction otherwise (`:reason :partition-size` and `:window`, with `:op` and `:value`). On CLJS a whole float such as `2.0` counts as an integer (JavaScript has one number type), so it is accepted there and refused on the JVM; the same holds for `semaphore`'s permit count. A permit count must also be one the host counts exactly: at most `Long/MAX_VALUE` on the JVM, `Number.MAX_SAFE_INTEGER` on CLJS (`{:type ::sp/invalid :reason :semaphore :value n}` otherwise). `(sp/sequence p)` is `p` itself, so a host read of it uses the world it was made in. Read another world's image through `in-world`. This holds even while the creation of `p` is still queued. A handle is checked when the sequence is made, by its kind and its lineage. A handle resolved from a reference whose row does not exist yet has no known kind. It is checked at its first read, through a new position. Whether a row is still live is checked when it is read. Functions given to them run synchronously in the step that realizes an element: they must be pure and must not await. For effectful work per element, write an `aseq` or a task over the positions.
 
 Transducer state must be a value. A fork, a re-run, or the retry after `::forked` can continue the same unread tail, and each must start from the state that tail was reached with. A `clojure.core` transducer keeps hidden mutable state that they would share. With one argument fewer, `map`, `filter`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `partition-all` and `dedupe` (and `cat`) return transducers that satisfy this rule. Each is a Stage, an opaque value: `(xf rf)` is an ordinary `clojure.core` transducer, and `sp/comp`, `sequence`, `transduce` and `into` accept it. Compose them with `sp/comp` and run them with `sequence`, `transduce` or `into`:
 
@@ -105,6 +106,44 @@ Transducer state must be a value. A fork, a re-run, or the retry after `::forked
 ```
 
 `sp/comp`, `sequence`, `transduce` and `into` accept only these transducers. A `clojure.core` transducer, `clojure.core/comp` of them, or a function is refused before it runs. The check guards against mistakes. It is not a security boundary: an edited operation is either one the constructors make or is refused. They are still ordinary transducers for `clojure.core` consumers, as in `(into [] (sp/take 2) xs)`. Expansions (`mapcat`, `cat`) are consumed one item at a time, and completion and early termination follow `clojure.core/transduce` call for call.
+
+### Sharing work with Clojure and ClojureScript
+
+A Spindel transducer works in an ordinary `eduction`. You can also give
+a host eduction directly to Spindel as a source.
+
+```clojure
+(def pairs (eduction (sp/map inc) (partition-all 2) [1 2 3]))
+(into [] pairs)              ;; => [[2 3] [4]]
+(def shared (sp/sequence pairs))
+(def sizes (sp/map count shared))
+(def heads (sp/map first shared))
+```
+
+Each fresh traversal of `pairs` applies the transformations again. Both
+readers of `shared` reuse the same realized pairs in their world. Holding
+the head keeps the realized prefix reachable. For a single pass, use
+`(sp/into [] (sp/comp (sp/map inc) (sp/partition-all 2)) [1 2 3])`
+to fold without building a shared sequence of pairs.
+
+Host eductions follow the same rules as lazy seqs. Use pure synchronous
+transformations and replayable inputs. The host may realize a chunk ahead
+and share it across worlds. To suspend while producing elements, use
+`sp/for` or `sp/aseq`.
+
+On the JVM, `blocking-seq` lets a synchronous library consume an async
+position. For example, to collect the first ten odd values from `p`:
+
+```clojure
+(into [] (eduction (filter odd?) (take 10) (sp/blocking-seq p)))
+```
+
+Each unrealized step can block the consuming thread, including when
+printing the seq. Realize it only on a host thread outside Spindel bodies
+and callbacks. Keep the world alive while reading. For a child world,
+make a separate view with `(sp/blocking-seq (sp/in-world child p))`.
+Inside a body on either platform, use
+`(sp/await (sp/into [] (sp/comp (sp/filter odd?) (sp/take 10)) p))`.
 
 ## Combinators and pub/sub
 

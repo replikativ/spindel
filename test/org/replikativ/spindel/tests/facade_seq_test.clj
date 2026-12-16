@@ -382,3 +382,46 @@
             (is (= [0] (sp/value (sp/value parent 2000 ::timeout) 2000 ::timeout)))
             (finally (stop)))))
       (finally (sp/release-world! w)))))
+
+(deftest blocking-seq-is-an-explicit-host-view
+  (let [w (sp/world)]
+    (try
+      (sp/with-world w
+        (let [calls (atom [])
+              p (sp/for [x [nil false 3]]
+                  (sp/await (sp/task (sp/sleep 1) (swap! calls conj x) x)))
+              xs (sp/blocking-seq p)]
+          (is (empty? @calls))
+          (is (= [nil] (into [] (eduction (take 1) xs))))
+          (is (= [nil] @calls))
+          (is (= [[nil false] [3]] (into [] (eduction (partition-all 2) xs))))
+          (is (= [nil false 3] (vec xs) @calls)))
+        (is (empty? (sp/blocking-seq nil)))
+        (is (= [0 1] (into [] (eduction (take 2) (sp/blocking-seq (sp/from-coll (range)))))))
+        (let [p (sp/from-coll [1])
+              blocked (sp/spin (try (first (sp/blocking-seq p))
+                                    (catch Exception e (:reason (ex-data e)))))]
+          (is (= :host-call (sp/value blocked 2000 ::timeout))))
+        (let [p (sp/map (fn [_] (throw (ex-info "source failed" {}))) [1])]
+          (is (thrown-with-msg? Exception #"source failed" (first (sp/blocking-seq p))))))
+      (finally (sp/release-world! w)))))
+
+(deftest blocking-views-read-their-own-world
+  (let [w (sp/world)]
+    (try
+      (sp/with-world w
+        (let [s (sp/stream)
+              p (sp/position s)
+              parent-view (sp/blocking-seq p)
+              child (sp/fork! w)]
+          (try
+            (let [cs (sp/in-world child s)
+                  child-view (sp/blocking-seq (sp/in-world child p))]
+              (sp/append! s :parent)
+              (sp/close! s)
+              (sp/append! cs :child)
+              (sp/close! cs)
+              (is (= [:child] (vec child-view)))
+              (is (= [:parent] (vec parent-view))))
+            (finally (sp/release-world! child)))))
+      (finally (sp/release-world! w)))))

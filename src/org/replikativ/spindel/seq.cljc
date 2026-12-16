@@ -9,7 +9,7 @@
    **Sources.** Each source argument is coerced once, when the sequence is
    constructed (`seq-source`): a position is itself; `nil` is a fresh
    position already at the end (ready, starting nothing); any other plain
-   Clojure value (a collection, a lazy seq, a string) is read as by
+   Clojure value (a collection, a lazy seq, an eduction, a string) is read as by
    `from-coll`, its elements replayable values; a signal, cell, task, computation, deferred,
    stream, mailbox or semaphore is refused with a hint, and so is any other
    value, a foreign asynchronous sequence included. Transformers return a
@@ -102,7 +102,9 @@
     (nil? x) (engine/ended-link)
     (foreign-async-seq? x) (refuse (str "not a sequence: a foreign asynchronous sequence (" (type-name x) ")")
                                    {:input-type (type x)})
-    (or (coll? x) (seq? x) (string? x)) (from-collection x)
+    (or (coll? x) (seq? x) (string? x)
+        (instance? #?(:clj clojure.core.Eduction :cljs cljs.core/Eduction) x))
+    (from-collection x)
     :else (refuse (str "not a sequence: a " (type-name x)
                        (if (channel? x)
                          "; take from a channel in a task and append! to a stream"
@@ -713,6 +715,19 @@
                          (if-let [[v nx] (await (:src st))]
                            (recur (fed st v nx))
                            (recur (source-ended st)))))))))))
+
+#?(:clj
+   (defn ^:no-doc blocking-seq
+     "A lazy Clojure seq over a Spindel source. Each unrealized step blocks
+      the consuming host thread via value. Only realize outside bodies and
+      world callbacks. The view belongs to the position's world. Keep that
+      world live while reading and make a separate view for each fork."
+     [src]
+     (letfn [(read-position [p]
+               (lazy-seq
+                (when-let [[v tail] (engine/value p)]
+                  (cons v (read-position tail)))))]
+       (read-position (sequence src)))))
 
 (def ^:private stateless-xfs {:map cc/map :filter cc/filter :keep cc/keep})
 
