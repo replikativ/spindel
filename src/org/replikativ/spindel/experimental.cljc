@@ -179,7 +179,7 @@
                  (when (and (simple-symbol? x)
                             (or (= 2 (count bindings)) (and (= 4 (count bindings)) (= :when modifier)))
                             (direct? (bind-local env x) [pred body]))
-                   [src stages [x modifier pred body]])))
+                   [src stages [x modifier pred body (meta form)]])))
 
              (or (seq stages) (generator env form)) [form stages nil]))))
 
@@ -195,18 +195,20 @@
              (when-let [[src stages comprehension] (pipeline env pipe)]
                ;; Evaluate terminal operands then outer-to-inner callback expressions
                ;; exactly once. Dispatch before demanding the source.
-               (let [[x modifier pred body] comprehension
+               (let [[x modifier pred body site] comprehension
                      xs (gensym "source") acc (gensym "acc") item (gensym "item")
                      rf (gensym "rf") seed (gensym "seed") n (gensym "limit")
                      [state init producer] (generator env src)
-                     source (if state `(engine/aseq [~state ~xs] ~producer) xs)
+                     ;; Reactive adoption keys off the original creation sites,
+                     ;; including the site salt of macro-generated forms.
+                     source (if state (with-meta `(engine/aseq [~state ~xs] ~producer) (meta src)) xs)
                      bindings (vec (concat (if reduce? [rf (second form) seed (nth form 2)] [seed (second form)])
                                            (when take? [n (second input)])
                                            (mapcat (fn [[_ arg g]] [g arg]) stages)
                                            [xs (if state init src)]))
                      reference (reduce (fn [in [k _ g]]
                                          (if (= k :map) `(sq/map ~g ~in) `(sq/filter ~g ~in)))
-                                       (if x `(sq/for [~x ~source ~@(when modifier [:when pred])] ~body) source)
+                                       (if x (with-meta `(sq/for [~x ~source ~@(when modifier [:when pred])] ~body) site) source)
                                        (rseq stages))
                      sink (fn [add v]
                             (cond

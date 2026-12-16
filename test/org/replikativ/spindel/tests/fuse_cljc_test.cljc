@@ -141,3 +141,27 @@
             (is (= 3 @attempts))
             (is (= (range (inc stop)) @seen))))
         (finally (sp/release-world! w))))))
+
+(deftest fallback-keeps-distinct-creation-sites
+  ;; Pin across invalidations so the engine can reuse the previous branch.
+  ;; The source and captures coincide. Only the source sites distinguish them.
+  (let [w (sp/world {:slice-ms 0})]
+    (try
+      (sp/with-world w
+        (let [xs [1 2 3]
+              flag (sp/signal true)
+              rows (sp/spin
+                    (if (:new (sp/track flag))
+                      (sp/await (fuse (sp/into [] (sp/for [x xs] (inc x)))))
+                      (sp/await (fuse (sp/into [] (sp/for [x xs] (dec x)))))))
+              generated (sp/spin
+                         (if (:new (sp/track flag))
+                           (sp/await (fuse (sp/into [] (sp/aseq [i 0] (when (< i 3) [(inc i) (inc i)])))))
+                           (sp/await (fuse (sp/into [] (sp/aseq [i 0] (when (< i 3) [(dec i) (inc i)])))))))]
+          (sp/pin! rows)
+          (sp/pin! generated)
+          (doseq [on? [true false true false]]
+            (reset! flag on?)
+            (is (= (mapv (if on? inc dec) xs) (result rows)))
+            (is (= (mapv (if on? inc dec) (range 3)) (result generated))))))
+      (finally (sp/release-world! w)))))
