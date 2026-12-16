@@ -588,3 +588,23 @@
        (sp/rerun! h)
        (is (= [[0 1 2] [3 4 5] [6]] (now h)))
        (is (= [[0 1 2] [3 4 5] [6] [6]] @seen))))))
+
+(deftest host-eductions-as-sources
+  (in-world
+   (fn []
+     (let [xf (sp/comp (sp/map inc) (sp/partition-all 2))
+           xs (eduction xf [1 2 3])]
+       (is (= [[2 3] [4]] (into [] xs)))
+       (is (= [[2 3] [4]] (all xs)))
+       (is (= [2 1] (all (sp/map count xs))))
+       (is (= [2 4] (all (sp/for [pair xs] (first pair))))))
+     (let [calls (atom 0)
+           xs (eduction (map (fn [x] (swap! calls inc) x)) [nil false 2])
+           position (sp/sequence xs)]
+       (is (zero? @calls))
+       (is (= [nil false 2] (all position) (all position)))
+       (is (= 3 @calls) "one position shares realized results")
+       (is (= [nil false 2] (all xs)))
+       (is (= 6 @calls) "a fresh traversal reruns the host transformations"))
+     (is (= [] (all (eduction (map inc) []))))
+     (is (= [1 3 5] (all (sp/take 3 (eduction (filter odd?) (range)))))))))
