@@ -325,14 +325,12 @@
                  :else (engine/report! (str "savepoint " site " handler") e))))))))
 
 (defn- complete-now
-  "Runs `(f)`, a completion delivered synchronously at a site that returns
-   nothing to its caller (`start!`, `resume!`, or a close observer): its
-   continuation runs in a trampoline of its own. A CPS operation that
-   completes on the calling thread must return what its continuation
-   returned or run it to its end."
-  [f]
-  (binding [pcps/*in-trampoline* false]
-    (pcps/invoke-continuation f)))
+  "Deliver the callback now, even at a site that discards its return.
+   partial-cps drives a returned thunk or registers it with the active
+   trampoline. Forcing a fresh trampoline here grows the stack when a
+   loop awaits an already closed session."
+  [f value]
+  (pcps/invoke-continuation f value))
 
 (defn- watch-end!
   "Delivers the terminal event of the session's task as `w` sees it, once,
@@ -352,7 +350,7 @@
                                              v))))]
     (try (engine/observe! (engine/in-world w task) (fn [v err?] (f [v err?])))
          (catch #?(:clj Throwable :cljs :default) e
-           (if (hs/condition? e :released) (complete-now #(f [e true])) (throw e))))))
+           (if (hs/condition? e :released) (complete-now f [e true]) (throw e))))))
 
 (defn ^:no-doc handler-for
   "The handler selected for a site in this world."
@@ -430,12 +428,8 @@
             hs (handlers-now root nil)
             t (engine/with-world root (f))]
         (reset! (.-task ^Session s) t)
-        ;; With the root released meanwhile, this delivers its end at once and
-        ;; the driver's continuation runs here (`complete-now`), before the
-        ;; waiting worlds below are drained. Harmless: the task is known from
-        ;; the line above, so a fork the continuation resumes watches its own
-        ;; end directly (`watch-world-end!`), and a fork resumed while the task
-        ;; was being created is in `:waiting` and is watched below.
+        ;; A released root can deliver its end inline. Publish the task
+        ;; first so a handler resuming a fork can watch its end directly.
         (watch-end! s t root hs)
         ;; worlds that started continuing it while it was being created
         (doseq [[w hs] (first (reset-vals! (.-waiting ^Session s) nil))] (watch-end! s t w hs))
@@ -778,7 +772,7 @@
 (defn- notify-close! [[resolve reject] [tag error]]
   ((off-world
     (fn [_]
-      (try (complete-now #(if (= :ok tag) (resolve nil) (reject error)))
+      (try (if (= :ok tag) (complete-now resolve nil) (complete-now reject error))
            (catch #?(:clj Throwable :cljs :default) e
              (engine/report! "savepoint close continuation" e)))))
    nil))

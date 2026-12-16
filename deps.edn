@@ -23,7 +23,8 @@
         ;; AOT class file names stay under the 255-byte limit.
         ;; 0.1.77 discovers macro-generated effects in lexical scope and keeps
         ;; occurrence caching compatible with the restricted SCI interpreter.
-        org.replikativ/partial-cps {:mvn/version "0.1.80"}
+        ;; 0.1.82 drains dropped CPS bounces, including caught rejections.
+        org.replikativ/partial-cps {:mvn/version "0.1.82"}
         ;; is.simm/partial-cps is the same library under its old coordinates: two
         ;; jars with one set of namespaces, whichever comes first on the classpath
         ;; winning. Excluded until the libraries that pull it move over.
@@ -78,7 +79,7 @@
 
   :chunk-experiment
   {:extra-paths ["dev/chunks"]
-   :override-deps {org.replikativ/partial-cps {:mvn/version "0.1.80"}}}
+   :override-deps {org.replikativ/partial-cps {:mvn/version "0.1.82"}}}
 
   :bench {:extra-paths ["dev" "test"]
           :override-deps {org.clojure/clojure {:mvn/version "1.12.8"}}
@@ -110,7 +111,7 @@
   {:extra-paths ["test"]
    :replace-deps {org.clojure/tools.analyzer.jvm {:mvn/version "1.3.2"}
                   org.replikativ/logging {:mvn/version "0.1.3"}
-                  org.replikativ/partial-cps {:mvn/version "0.1.80"}
+                  org.replikativ/partial-cps {:mvn/version "0.1.82"}
                   org.replikativ/hasch {:mvn/version "0.4.104"}
                   org.clojure/test.check {:mvn/version "1.1.1"}
                   io.github.jolt-lang/time
