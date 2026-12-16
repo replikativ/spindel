@@ -34,7 +34,8 @@
                              (read-later s (fn [v]
                                              (is (= 1 v) "once")
                                              (core/release-world! w)
-                                             (done)))))))))
+                                             ;; cljs.test may start the next test inside this callback.
+                                             (js/setTimeout done 0)))))))))
 
 (deftest cb10-a-write-then-a-throw
   (async done*
@@ -45,6 +46,7 @@
              (let [a (core/signal 0)
                    ctl (render/render! :container (spin (el/div (str (iv/get-new (track a)))))
                                        (:discharge m))
+                   _ (is (= 1 (render/revision ctl)) "the initial render committed before the write")
                    thrown (try (batch (reset! a 1) (throw (ex-info "after the write" {}))) nil
                                (catch :default e (ex-message e)))]
                (is (= "after the write" thrown) "inline, the throw reaches the caller")
