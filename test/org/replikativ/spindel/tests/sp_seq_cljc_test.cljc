@@ -191,6 +191,50 @@
        (is (= [:source nil false 1] @seen)))
      (is (= [4999] (all (sp/for [x (vec (range 5000)) :when (= x 4999)] x)))))))
 
+(deftest for-collection-and-mixed-page-boundaries
+  (in-world
+   (fn []
+     (doseq [src [(list 1 nil false 3) "EDN" {:a 1 :b nil} #{1 2 3}
+                  (zipmap (range 50) (range 50)) (sorted-set 1 3 2)]]
+       (is (= (vec src) (all (sp/for [x src] x)))))
+     (let [vs [[0 1] [nil false] []]]
+       (is (= vs (all (sp/for [x (sp/from-coll vs)] x)))))
+     (doseq [n [0 1 31 32 33 127 128 129]]
+       (let [src (concat (list -1) (map identity (range n)) (take 3 (iterate inc n)))]
+         (is (= (vec (for [x src :when (odd? x) y [0 1] :while (< y 1)] [x y]))
+                (all (sp/for [x src :when (odd? x) y [0 1] :while (< y 1)] [x y])))))))))
+
+(deftest for-chunked-input-does-not-prefetch-effects
+  (in-world
+   (fn []
+     (let [seen (atom [])
+           body (atom [])
+           src (concat (range 65) (lazy-seq (throw (ex-info "past last chunk" {}))))
+           p (sp/for [x src :let [n (do (swap! seen conj x) x)] :when (odd? n)]
+               (do (swap! body conj n) (sp/await (sp/task n))))]
+       (is (empty? @seen))
+       (doseq [n [1 16 17 32]]
+         (is (= (vec (range 1 (* n 2) 2)) (all (sp/take n p))))
+         (is (= (vec (range (* n 2))) @seen)))
+       (is (= [1] (all (sp/take 1 p))))
+       (is (= (vec (range 64)) @seen))
+       (is (= (vec (range 1 64 2)) @body))))))
+
+(deftest for-forks-in-the-middle-of-an-input-page
+  (in-world
+   (fn []
+     (let [gate (sp/deferred)
+           p (sp/for [x (range 70) :when (>= x 14) :while (< x 34)]
+               (if (= x 15) (sp/await gate) x))
+           result (sp/task (sp/await (sp/into [] p)))
+           child (sp/fork! (sp/current-world))]
+       (try
+         (sp/deliver! (sp/in-world child gate) :child)
+         (is (= (assoc (vec (range 14 34)) 1 :child) (now (sp/in-world child result))))
+         (sp/deliver! gate :parent)
+         (is (= (assoc (vec (range 14 34)) 1 :parent) (now result)))
+         (finally (sp/release-world! child)))))))
+
 (deftest for-effects-in-sources-modifiers-and-body
   (in-world
    (fn []
@@ -249,7 +293,7 @@
 (deftest for-reuses-unchanged-inputs-and-replaces-changed-captures
   (in-world
    (fn []
-     (doseq [p [(sp/from-coll [1 2]) [1 2]]]
+     (doseq [p [(sp/from-coll [1 2]) [1 2] (range 1 3) (map identity (range 1 3))]]
        (let [refresh (sp/signal 0)
              factor (sp/signal 2)
              calls (atom 0)
@@ -268,6 +312,70 @@
            (is (= [3 6] (all (now result))))
            (is (= 4 @calls))
            (finally (sp/unpin! result))))))))
+
+#?(:jolt nil
+   :default
+   (deftest for-reuses-custom-chunk-reads
+     (in-world
+      (fn []
+        (let [reads (atom 0)
+              read-item (fn [] (swap! reads inc) 2)
+              c #?(:clj (reify clojure.lang.IChunk
+                          (count [_] 1)
+                          (nth [_ _] (read-item))
+                          (nth [_ _ _] (read-item)))
+                   :cljs (reify ICounted
+                           (-count [_] 1)
+                           IIndexed
+                           (-nth [_ _] (read-item))
+                           (-nth [_ _ _] (read-item))))
+              src (chunk-cons c ())
+              factor (sp/signal 2)
+              result (sp/spin
+                      (let [k (:new (sp/track factor))]
+                        (sp/for [x src] (* k x))))]
+          (sp/pin! result)
+          (try
+            (is (= [4] (all (now result))))
+            (reset! factor 3)
+            (is (= [6] (all (now result))))
+            (is (= 1 @reads))
+            (finally (sp/unpin! result))))))))
+
+#?(:cljs
+   (deftest for-wide-integer-ranges
+     (in-world
+      (fn []
+        (let [n 9007199254740990]
+          (is (= [(- n) 0 n] (all (sp/for [x (range (- n) (inc n) n)] x))))
+          (is (= [n 0 (- n)] (all (sp/for [x (range n (- (inc n)) (- n))] x)))))))))
+
+(deftest for-large-resident-inputs
+  (in-world
+   (fn []
+     (let [xs (vec (range 513))]
+       (doseq [src [xs (set xs) (zipmap xs xs) (apply list xs) (apply str xs)]]
+         (is (= (vec src) (all (sp/for [x src] x))))
+         (is (= [] (all (sp/for [x src :when false] x)))))))))
+
+#?(:jolt nil
+   :default
+   (deftest for-rejected-rows-yield-to-other-work
+     (in-world
+      (fn []
+        (let [xs (vec (range 1000))]
+          (doseq [src [xs (set xs) (zipmap xs xs) (apply list xs) (apply str xs)]]
+            (let [seen (atom 0)
+                  observed (atom nil)
+                  p (sp/for [x src
+                             :when (do
+                                     (when (= 1 (swap! seen inc))
+                                       (sp/task (reset! observed @seen)))
+                                     false)]
+                      x)]
+              (is (= [] (all p)))
+              (is (= (count src) @seen))
+              (is (and @observed (< @observed @seen))))))))))
 
 (deftest for-stops-at-the-first-error-and-memoizes-it
   (in-world
@@ -370,6 +478,8 @@
               src (chunk-cons (chunk b) (list 297 298))]
           (is (= 44551 (now (sp/reduce + src))))
           (is (= (vec (range 299)) (all src)))
+          (is (= [0 127 128 129 255 256 296 297 298]
+                 (all (sp/for [x src :when (#{0 127 128 129 255 256 296 297 298} x)] x))))
           (is (= (into [] (comp (take 270) (partition-all 13)) (range 299))
                  (now (sp/into [] (sp/comp (sp/take 270) (sp/partition-all 13)) src))))
           (is (= (vec (range 130))
