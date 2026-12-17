@@ -215,3 +215,57 @@
              (is (= 1 (:completed (work/snapshot p))))
              (finally (sp/release-world! child))))
          (finally (sp/release-world! w))))))
+
+(defn- latest-joins-before-replacing []
+  (sp/task
+   (let [started (sp/deferred)
+         cancelling (sp/deferred)
+         seen (atom [])
+         p (work/start! {:policy :latest :max-outstanding 2 :max-bytes 5 :size-of :bytes}
+                        (fn [{:keys [id]}]
+                          (swap! seen conj id)
+                          (when (= :first id)
+                            (sp/task
+                             (sp/external (fn [complete!]
+                                            (sp/deliver! started complete!)
+                                            (fn [] (sp/deliver! cancelling true) nil)))))))]
+     (is (= :accepted (work/offer! p {:id :first :bytes 3})))
+     (let [finish! (sp/await started)]
+       (is (= :full (work/offer! p {:id :over-budget :bytes 3})))
+       (is (= :accepted (work/offer! p {:id :second :bytes 1})))
+       (sp/await cancelling)
+       (is (= :accepted (work/offer! p {:id :third :bytes 2})))
+       (is (= :full (work/offer! p {:id :refused :bytes 3})))
+       (work/close! p)
+       (is (= [:first] @seen))
+       (is (= [1 1 5 1] ((juxt :running :queued :bytes :discarded) (work/snapshot p))))
+       (finish! nil))
+     (sp/await (work/completion p))
+     (is (= [:first :third] @seen))
+     (is (= [3 1 1 1 0] ((juxt :accepted :completed :cancelled :discarded :bytes) (work/snapshot p))))
+     :done)))
+
+(deftest latest-holds-capacity-until-physical-join
+  #?(:clj (run-scenario latest-joins-before-replacing nil)
+     :cljs (async done (run-scenario latest-joins-before-replacing done))))
+
+(defn- policy-limits []
+  (sp/task
+   (doseq [opts [{:policy :unknown :max-outstanding 2}
+                 {:policy :latest :max-outstanding 1}
+                 {:policy :latest :max-outstanding 2 :concurrency 2}]]
+     (is (= :work (try (work/start! opts identity) nil
+                       (catch #?(:clj Throwable :cljs :default) e (:reason (ex-data e)))))))
+   (let [seen (atom [])
+         p (work/start! {:policy :latest :max-outstanding 8} #(swap! seen conj %))]
+     (doseq [v [1 2 3]] (is (= :accepted (work/offer! p v))))
+     (work/close! p)
+     (is (= :closed (work/offer! p 4)))
+     (sp/await (work/completion p))
+     (is (= [3] @seen))
+     (is (= 2 (:discarded (work/snapshot p)))))
+   :done))
+
+(deftest latest-coalesces-before-dispatch
+  #?(:clj (run-scenario policy-limits nil)
+     :cljs (async done (run-scenario policy-limits done))))
