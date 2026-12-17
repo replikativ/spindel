@@ -135,10 +135,44 @@ Its callback takes the value and an error flag, like `observe!`'s:
 Call the function returned by `value-async` to withdraw the request. For continuing
 updates, `observe!` works the same way on both hosts.
 
+## Compile with Clojurific
+
+[Clojurific](https://github.com/WhimsicalCode/clojurific) compiles
+ClojureScript to native ES modules. It replaces the ClojureScript compiler,
+so select it with an alias that overrides `org.clojure/clojurescript`:
+
+```clojure
+;; no-check: deps.edn alias
+:clojurific {:extra-deps {com.whimsical/clojurific {:mvn/version "0.12.16"}}
+             :override-deps {org.clojure/clojurescript
+                             {:git/url "https://github.com/WhimsicalCode/clojurific"
+                              :git/sha "74aa340e084ea4ef2cdca543277d7ac74970bbbc"
+                              :deps/root "no-clojurescript"}}
+             :jvm-opts ["-Xss32m"]}
+```
+
+Build an entry namespace and run the module it writes:
+
+```sh
+clojure -M:clojurific -m cljf.esm build '{:main app.main :output-dir "out"}'
+node out/app/main.js
+```
+
+Spindel's ClojureScript test suite passes under Clojurific 0.12.16 on
+Node.js 24, as it does with shadow-cljs.
+
+A ClojureScript `^:async` function, such as the body of a `cljs.test/async`
+test, does not suspend at the same points under both compilers. The standard
+compiler wraps some expressions in `await`ed functions, so such a body can
+continue in a later microtask, after the world callback that started it has
+returned. Clojurific runs it to its first explicit `await`. Code that depends
+on which world is being processed (`render!` from a world callback, for
+example) must not rely on either.
+
 ## Try the fork on Jolt
 
 [Jolt](https://github.com/jolt-lang/jolt) runs Clojure on Chez Scheme.
-Spindel's experimental port runs the [README example](../README.md) without
+Spindel's port runs the [README example](../README.md) without
 a JVM. We tested [Jolt revision d2951b28a](https://github.com/jolt-lang/jolt/commit/d2951b28a)
 on Linux with Jolt's patched Chez Scheme 10.4.1. Jolt v0.8.34 predates the
 required binding frame and garbage collector fixes.

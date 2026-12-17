@@ -7,7 +7,7 @@
 [![CircleCI](https://circleci.com/gh/replikativ/spindel.svg?style=shield)](https://circleci.com/gh/replikativ/spindel)
 [![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
 
-**Reactive computations you can fork**, for Clojure and ClojureScript.
+**Reactive computations you can fork**, for Clojure, ClojureScript, Jolt and SCI.
 
 What happens if you fork a program while a task is waiting for input?
 In Spindel you can give it two different answers and keep both results.
@@ -59,10 +59,16 @@ repository and evaluate this setup first.
 The default world owns what you create at the REPL. Spindel's `await`
 shares a name with Clojure's operation on agents, hence the exclusion.
 
-Spindel runs on the JVM and in JavaScript via [ClojureScript](docs/portable-spins.md).
-The experimental [Jolt port](docs/getting-started.md#try-the-fork-on-jolt)
-runs the engine on Chez Scheme. To let scripts create tasks and spins in
-a world your application manages, see [Embedding Spindel in SCI](docs/sci-integration.md).
+Spindel supports:
+
+- **Clojure** on the JVM.
+- **ClojureScript**, compiled with the standard compiler or shadow-cljs, or
+  with [Clojurific](docs/getting-started.md#compile-with-clojurific) to
+  native ES modules. See [Writing spins in Clojure and ClojureScript](docs/portable-spins.md).
+- **[Jolt](docs/getting-started.md#try-the-fork-on-jolt)**, Clojure on
+  Chez Scheme, without a JVM.
+- **SCI**: scripts can create tasks and spins in a world your application
+  manages. See [Embedding Spindel in SCI](docs/sci-integration.md).
 
 ## ⏱️ Structured concurrency
 
