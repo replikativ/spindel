@@ -65,7 +65,9 @@
       install-handlers! resume! abandon! instantiate consume! dispose! activate!]]
     [org.replikativ.spindel.seq
      [from-coll blocking-seq for map filter keep mapcat take drop take-while partition-all dedupe
-      reductions concat merge latest take-latest reduce into sequence transduce comp cat]]
+      reductions concat merge latest take-latest reduce into sequence transduce comp cat
+      remove drop-while take-nth interpose map-indexed keep-indexed distinct partition-by replace
+      partition take-last drop-last interleave cycle first last count some every? group-by]]
     [org.replikativ.spindel.combinators
      [parallel race timer timeout never demand! blocking accumulate attempt absolve swap-await!]]
     [org.replikativ.spindel.pubsub

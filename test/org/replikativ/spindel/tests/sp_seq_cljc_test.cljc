@@ -24,6 +24,8 @@
 
 (defn- odd-double [x] (when (odd? x) (* 2 x)))
 (defn- self-repeat [x] (repeat x x))
+(defn- odd-index [i x] (when (odd? i) [i x]))
+(defn- even-num [x] (when (and (number? x) (even? x)) x))
 
 (deftest clojure-names-agree-with-clojure-core
   (in-world
@@ -50,9 +52,99 @@
               (sp/reductions (fn [a x] (if (> a 2) (reduced a) (+ a x))) 1 [2 3 4])
               (reductions (fn [a x] (if (> a 2) (reduced a) (+ a x))) 1 [2 3 4])]
              ["reductions, reduced init" (sp/reductions + (reduced 7) [1]) (reductions + (reduced 7) [1])]
-             ["nil elements" (sp/map identity [nil false nil]) (map identity [nil false nil])]]]
+             ["nil elements" (sp/map identity [nil false nil]) (map identity [nil false nil])]
+             ["remove" (sp/remove even? (range 7)) (remove even? (range 7))]
+             ["drop-while" (sp/drop-while neg? [-1 -2 0 -3]) (drop-while neg? [-1 -2 0 -3])]
+             ["drop-while, all" (sp/drop-while neg? [-1 -2]) (drop-while neg? [-1 -2])]
+             ["take-nth" (sp/take-nth 3 (range 10)) (take-nth 3 (range 10))]
+             ["take-nth 1" (sp/take-nth 1 [1 2]) (take-nth 1 [1 2])]
+             ["interpose" (sp/interpose :x [1 2 3]) (interpose :x [1 2 3])]
+             ["interpose, one" (sp/interpose :x [1]) (interpose :x [1])]
+             ["interpose, empty" (sp/interpose :x []) (interpose :x [])]
+             ["map-indexed" (sp/map-indexed vector [:a :b]) (map-indexed vector [:a :b])]
+             ["keep-indexed" (sp/keep-indexed odd-index [:a :b :c :d]) (keep-indexed odd-index [:a :b :c :d])]
+             ["distinct" (sp/distinct [1 2 1 nil 3 nil 2]) (distinct [1 2 1 nil 3 nil 2])]
+             ["partition-by" (sp/partition-by nil? [1 3 nil nil 5 false]) (partition-by nil? [1 3 nil nil 5 false])]
+             ["partition-by, empty" (sp/partition-by odd? []) (partition-by odd? [])]
+             ["replace" (sp/replace {1 :one nil :none} [1 2 nil 1]) (replace {1 :one nil :none} [1 2 nil 1])]
+             ["replace, vector" (sp/replace [:a :b] [0 1 2]) (replace [:a :b] [0 1 2])]
+             ["take-last" (sp/take-last 2 (range 5)) (take-last 2 (range 5))]
+             ["take-last, more" (sp/take-last 9 [1 2]) (take-last 9 [1 2])]
+             ["take-last 0" (sp/take-last 0 [1 2]) (take-last 0 [1 2])]
+             ["drop-last" (sp/drop-last [1 2 3]) (drop-last [1 2 3])]
+             ["drop-last 2" (sp/drop-last 2 (range 6)) (drop-last 2 (range 6))]
+             ["drop-last, more" (sp/drop-last 5 [1 2]) (drop-last 5 [1 2])]
+             ["drop-last 0" (sp/drop-last 0 [1 2]) (drop-last 0 [1 2])]
+             ["interleave" (sp/interleave [1 2 3] [:a :b :c :d]) (interleave [1 2 3] [:a :b :c :d])]
+             ["interleave, three" (sp/interleave [1 2] "ab" [nil nil]) (interleave [1 2] "ab" [nil nil])]
+             ["interleave, one" (sp/interleave [1 2]) (interleave [1 2])]
+             ["interleave, none" (sp/interleave) (interleave)]
+             ["cycle" (sp/take 7 (sp/cycle [1 2 3])) (take 7 (cycle [1 2 3]))]
+             ["cycle, empty" (sp/cycle []) (cycle [])]
+             ["cycle, nil" (sp/cycle nil) (cycle nil)]
+             ["cycle in a lockstep map"
+              (sp/map vector (range 5) (sp/cycle [:even :odd]))
+              (map vector (range 5) (cycle [:even :odd]))]]]
       (is (sp/handle? sp-result) (str label ": a position"))
       (is (= (vec core-result) (all sp-result)) label))))
+
+(deftest partitions-agree-with-clojure-core
+  (in-world
+   #(doseq [n [1 2 3]
+            step [1 2 3 5]
+            xs [[] [1] [1 2] (vec (range 7)) (vec (range 9))]
+            :let [label (pr-str n step xs)]]
+      (is (= (vec (partition n step xs)) (all (sp/partition n step xs))) (str "partition " label))
+      (is (= (vec (partition n step [:p] xs)) (all (sp/partition n step [:p] xs))) (str "partition, pad " label))
+      (is (= (vec (partition n step [] xs)) (all (sp/partition n step [] xs))) (str "partition, empty pad " label))
+      (is (= (vec (partition-all n step xs)) (all (sp/partition-all n step xs))) (str "partition-all " label))
+      (when (= n step)
+        (is (= (vec (partition n xs)) (all (sp/partition n xs))) (str "partition, n " label))))))
+
+(deftest terminal-operations-are-computations-with-clojure-semantics
+  (in-world
+   #(doseq [xs [[] [nil] [1] [1 2 3 4] [false 2 nil 4]]
+            :let [label (pr-str xs)]]
+      (is (= (first xs) (now (sp/first xs))) (str "first " label))
+      (is (= (last xs) (now (sp/last xs))) (str "last " label))
+      (is (= (count xs) (now (sp/count xs))) (str "count " label))
+      (is (= (some identity xs) (now (sp/some identity xs))) (str "some " label))
+      (is (= (some even-num xs) (now (sp/some even-num xs))) (str "some even " label))
+      (is (= (every? some? xs) (now (sp/every? some? xs))) (str "every? " label))
+      (is (= (group-by boolean xs) (now (sp/group-by boolean xs))) (str "group-by " label))
+      (is (= (count xs) (now (sp/count (sp/sequence xs)))) (str "count of a position " label)))))
+
+(deftest new-operations-read-on-demand
+  (in-world
+   #(let [reads (atom [])
+          src (fn [] (reset! reads []) (sp/aseq [n 0] (swap! reads conj n) [n (inc n)]))]
+      (is (= 0 (now (sp/first (src)))))
+      (is (= [0] @reads) "first reads one element")
+      (is (= 3 (now (sp/some (fn [x] (when (= x 3) x)) (src)))))
+      (is (= [0 1 2 3] @reads) "some stops at the first truthy value")
+      (is (false? (now (sp/every? neg? (src)))))
+      (is (= [0] @reads) "every? stops at the first falsy value")
+      (is (= [0 3] (all (sp/take 2 (sp/take-nth 3 (src))))))
+      (is (= [0 1 2 3] @reads) "take-nth reads the skipped elements of a later read only then")
+      (is (= [0 :x 1] (all (sp/take 3 (sp/interpose :x (src))))))
+      (is (= [0 1] @reads) "interpose reads an element only for the separator before it")
+      (is (= [0 1] (all (sp/take 2 (sp/drop-last 3 (src))))))
+      (is (= [0 1 2 3 4] @reads) "drop-last reads n elements ahead")
+      (is (= [[0 1 2] [2 3 4]] (all (sp/take 2 (sp/partition 3 2 (src))))))
+      (is (= [0 1 2 3 4] @reads) "an overlapping partition reads each element once")
+      (is (= [0] (all (sp/take 1 (sp/distinct (src))))))
+      (is (= [0] (all (sp/take 1 (sp/remove odd? (src))))))
+      (is (= [0 :a 1 :b] (all (sp/take 4 (sp/interleave (src) (sp/cycle [:a :b])))))))))
+
+(deftest cycle-reads-its-source-once
+  (in-world
+   #(let [reads (atom 0)
+          src (sp/aseq [n 0] (swap! reads inc) (when (< n 3) [n (inc n)]))
+          c (sp/cycle src)]
+      (is (= [0 1 2 0 1 2 0 1] (all (sp/take 8 c))))
+      (is (= 4 @reads) "three elements and the end, each read once")
+      (is (= [0 1 2 0] (all (sp/take 4 c))) "a position: every reader sees the same elements")
+      (is (= 4 @reads)))))
 
 (deftest folds-are-computations-with-clojure-semantics
   (in-world
@@ -608,3 +700,34 @@
        (is (= 6 @calls) "a fresh traversal reruns the host transformations"))
      (is (= [] (all (eduction (map inc) []))))
      (is (= [1 3 5] (all (sp/take 3 (eduction (filter odd?) (range)))))))))
+
+#?(:clj
+   (deftest a-forked-stateful-sequence-keeps-its-own-state
+     (let [w (sp/world)]
+       (try
+         (let [s (sp/with-world w (sp/stream))
+               q (sp/with-world w (sp/distinct (sp/position s)))
+               r (sp/with-world w (sp/partition-by odd? (sp/position s)))
+               ;; the Stage ops' states live in the staged driver's state
+               st (sp/with-world w (sp/sequence (sp/comp (sp/distinct) (sp/partition-by odd?) (sp/map-indexed vector))
+                                                (sp/position s)))]
+           (doseq [x [1 3 2 1 4 3 5]] (sp/append! s x))
+           (sp/close! s)
+           (let [[v nx] (sp/value q 2000 ::timeout)
+                 [run rnx] (sp/value r 2000 ::timeout)
+                 [sv snx] (sp/value st 2000 ::timeout)
+                 c (sp/fork! w)]
+             (is (= [0 [1 3]] sv))
+             (is (= [[1 [2 4]] [2 [5]]]
+                    (sp/with-world c (sp/value (sp/into [] (sp/in-world c snx)) 2000 ::timeout))
+                    (sp/with-world w (sp/value (sp/into [] snx) 2000 ::timeout)))
+                 "distinct's seen set, partition-by's run and the index continue in each world")
+             (is (= 1 v))
+             (is (= [1 3] run))
+             (is (= [3 2 4 5] (sp/with-world c (sp/value (sp/into [] (sp/in-world c nx)) 2000 ::timeout))) "the child")
+             (is (= [3 2 4 5] (sp/with-world w (sp/value (sp/into [] nx) 2000 ::timeout))) "the parent")
+             (is (= [[2] [1] [4] [3 5]]
+                    (sp/with-world c (sp/value (sp/into [] (sp/in-world c rnx)) 2000 ::timeout))
+                    (sp/with-world w (sp/value (sp/into [] rnx) 2000 ::timeout))))
+             (sp/release-world! c)))
+         (finally (sp/release-world! w))))))

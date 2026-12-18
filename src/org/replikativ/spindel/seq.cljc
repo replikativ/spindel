@@ -30,7 +30,10 @@
    is pure and returns replayable values, as does every function given to a
    Stage."
   (:refer-clojure :exclude [await map filter keep mapcat take drop take-while concat merge reduce into
-                            dedupe partition-all reductions sequence transduce cat comp for])
+                            dedupe partition-all reductions sequence transduce cat comp for
+                            remove drop-while take-nth interpose map-indexed keep-indexed distinct
+                            partition-by replace partition take-last drop-last interleave cycle
+                            first last count some every? group-by])
   (:require [clojure.core :as cc]
             [org.replikativ.spindel.impl.engine :as engine :refer [aseq await await-any fold-spin spin]]
             [is.simm.partial-cps.sequence :as pseq])
@@ -50,7 +53,7 @@
   [coll]
   (if (nil? coll)
     (engine/ended-link)
-    (aseq [s coll] (when-let [s (seq s)] [(first s) (rest s)]))))
+    (aseq [s coll] (when-let [s (seq s)] [(cc/first s) (rest s)]))))
 
 (defn- type-name [x] #?(:clj (if (nil? x) "nil" (.getName (class x))) :cljs (pr-str (type x))))
 
@@ -88,7 +91,7 @@
   #?(:jolt (when-let [n (find-ns 'clojure.core.async.impl.protocols)]
              (when-let [read-port (ns-resolve n 'ReadPort)]
                (satisfies? @read-port x)))
-     :clj (boolean (some #(= "clojure.core.async.impl.protocols.ReadPort" (.getName ^Class %)) (supers (class x))))
+     :clj (boolean (cc/some #(= "clojure.core.async.impl.protocols.ReadPort" (.getName ^Class %)) (supers (class x))))
      :cljs (let [c (some-> x .-constructor)]
              (and (some? c) (= "cljs.core.async.impl.channels/ManyToManyChannel" (.-cljs$lang$ctorStr c))))))
 
@@ -172,13 +175,18 @@
 
 (def ^:private op-arity
   "The ops: each name with its argument count."
-  {:map 1 :filter 1 :keep 1 :mapcat 1 :cat 0 :take 1 :drop 1 :take-while 1 :partition-all 1 :dedupe 0})
+  {:map 1 :filter 1 :keep 1 :mapcat 1 :cat 0 :take 1 :drop 1 :take-while 1 :partition-all 1 :dedupe 0
+   :drop-while 1 :take-nth 1 :interpose 1 :map-indexed 1 :keep-indexed 1 :distinct 0 :partition-by 1})
 
 (defn- op-init [op]
   (case (nth op 0)
     (:take :drop) (nth op 1)
     :partition-all []
     :dedupe none
+    :drop-while true
+    (:take-nth :map-indexed :keep-indexed) 0
+    :interpose false
+    :distinct #{}
     nil))
 
 (defn- op-step [op s x]
@@ -191,11 +199,25 @@
     :take (let [nn (dec s)] [nn (if (pos? s) :one :none) x (not (pos? nn))])
     :drop (if (pos? s) [(dec s) :none nil false] [s :one x false])
     :take-while (if ((nth op 1) x) [s :one x false] [s :none nil true])
-    :partition-all (let [acc (conj s x)] (if (= (nth op 1) (count acc)) [[] :one acc false] [acc :none nil false]))
-    :dedupe (if (= s x) [s :none nil false] [x :one x false])))
+    :partition-all (let [acc (conj s x)] (if (= (nth op 1) (cc/count acc)) [[] :one acc false] [acc :none nil false]))
+    :dedupe (if (= s x) [s :none nil false] [x :one x false])
+    :drop-while (if (and s ((nth op 1) x)) [s :none nil false] [false :one x false])
+    :take-nth (if (zero? s) [(dec (nth op 1)) :one x false] [(dec s) :none nil false])
+    :interpose (if s [s :many [(nth op 1) x] false] [true :one x false])
+    :map-indexed [(inc s) :one ((nth op 1) s x) false]
+    :keep-indexed (let [v ((nth op 1) s x)] (if (nil? v) [(inc s) :none nil false] [(inc s) :one v false]))
+    :distinct (if (contains? s x) [s :none nil false] [(conj s x) :one x false])
+    ;; the state: nil before the first input, then [run key]
+    :partition-by (let [k ((nth op 1) x)]
+                    (cond (nil? s) [[[x] k] :none nil false]
+                          (= k (nth s 1)) [[(conj (nth s 0) x) k] :none nil false]
+                          :else [[[x] k] :one (nth s 0) false]))))
 
 (defn- op-complete [op s]
-  (if (and (= :partition-all (nth op 0)) (seq s)) [:one s] [:none nil]))
+  (case (nth op 0)
+    :partition-all (if (seq s) [:one s] [:none nil])
+    :partition-by (if s [:one (nth s 0)] [:none nil])
+    [:none nil]))
 
 (defn- push-out
   "The rf of a host consumer applied to one stage output."
@@ -215,10 +237,12 @@
                    ([] (rf))
                    ([acc] (let [[tag out] (op-complete op @st)]
                             (rf (if (= :none tag) acc (unreduced (push-out rf acc tag out))))))
-                   ([acc x] (let [[s tag out stop?] (op-step op @st x)]
-                              (vreset! st s)
-                              (let [acc (push-out rf acc tag out)]
-                                (if stop? (ensure-reduced acc) acc)))))))
+                   ([acc x] (let [[s tag out stop?] (op-step op @st x)
+                                  _ (vreset! st s)
+                                  acc (push-out rf acc tag out)]
+                              ;; a refused output: no input is kept (see `cut`)
+                              (when (or stop? (reduced? acc)) (vreset! st nil))
+                              (if stop? (ensure-reduced acc) acc))))))
              rf (rseq ops)))
 
 (deftype ^:no-doc Stage [ops]
@@ -242,7 +266,7 @@
         ;; a tag is looked up, or printed, only when it is a keyword: an
         ;; edited tag may be any value (a lazy seq is not realized)
         (when-not (and (vector? op) (keyword? (nth op 0 nil))
-                       (some-> (op-arity (nth op 0)) inc (== (count op))))
+                       (some-> (op-arity (nth op 0)) inc (== (cc/count op))))
           (throw (engine/unsafe-transducer-ex (str "not a known Stage op: "
                                                    (let [tag (when (vector? op) (nth op 0 nil))]
                                                      (if (keyword? tag) (str tag) (str "a " (type-name (if (vector? op) tag op)))))
@@ -287,7 +311,7 @@
              (when-let [[vb nb] (await (nth ps 1))]
                [(f va vb) [na nb]])))))
   ([f src src2 & srcs]
-   (let [n (+ 2 (count srcs))]
+   (let [n (+ 2 (cc/count srcs))]
      (aseq [ps (engine/operands (user-sources :map (list* src src2 srcs)))]
            (loop [ps (args ps) i 0 vs [] nxs []]
              (if (< i n)
@@ -317,7 +341,7 @@
   (aseq [st (engine/operands [nil (seq-source src)])]
         (loop [buf (nth (args st) 0) p (nth (args st) 1)]
           (if-let [s (seq buf)]
-            [(first s) [(rest s) p]]
+            [(cc/first s) [(rest s) p]]
             (when-let [[v nx] (await p)]
               (recur (f v) nx))))))
 
@@ -365,20 +389,59 @@
     ;; infinite or throwing lazy seq passed by mistake)
     (throw (engine/invalid-ex reason (str (name op) " needs a positive integer size") {:op op :value n}))))
 
+(defn- windows
+  "Vectors of `n` elements starting every `step` elements. A shorter last
+   window, when the source ends inside one: dropped for `:drop`, each one for
+   `:all` (as `partition-all`), padded from `pad` for `:pad`."
+  [op n step tail pad src]
+  ;; the state: [carry skip next], `carry` the elements read for the next
+  ;; window (step < n), `skip` those to drop before it (step > n), next nil
+  ;; once the source ended. The carry is copied: a subvec would keep every
+  ;; earlier window reachable.
+  (aseq [st (engine/operands [[] 0 (user-source op src)])]
+        (let [[carry skip p] (args st)]
+          (loop [acc carry skip skip p p]
+            (cond
+              (and p (pos? skip)) (if-let [[_ nx] (await p)] (recur acc (dec skip) nx) (recur acc 0 nil))
+              (= n (cc/count acc)) [acc [(if (< step n) (cc/into [] (subvec acc step)) []) (max 0 (- step n)) p]]
+              p (if-let [[v nx] (await p)] (recur (conj acc v) 0 nx) (recur acc 0 nil))
+              (empty? acc) nil
+              :else (case tail
+                      :drop nil
+                      :all [acc [(if (< step (cc/count acc)) (cc/into [] (subvec acc step)) []) 0 nil]]
+                      :pad [(cc/into acc (cc/take (- n (cc/count acc))) pad) [[] 0 nil]]))))))
+
 (defn ^:no-doc partition-all
   "Vectors of `n` consecutive elements (a positive integer); the last may be
-   shorter. `(partition-all n)`: the Stage."
+   shorter. With `step` (a positive integer) a vector starts every `step`
+   elements, and each one that the end cuts short is kept, as
+   `clojure.core/partition-all`. `(partition-all n)`: the Stage."
   ([n] (stage :partition-all (positive-size! :partition-all :partition-size n)))
   ([n src]
    (positive-size! :partition-all :partition-size n)
    (aseq [p (user-source :partition-all src)]
          (when p
            (loop [p p acc []]
-             (if (= n (count acc))
+             (if (= n (cc/count acc))
                [acc p]
                (if-let [[v nx] (await p)]
                  (recur nx (conj acc v))
-                 (when (seq acc) [acc nil]))))))))
+                 (when (seq acc) [acc nil])))))))
+  ([n step src]
+   (windows :partition-all (positive-size! :partition-all :partition-size n)
+            (positive-size! :partition-all :step step) :all nil src)))
+
+(defn ^:no-doc partition
+  "Vectors of `n` consecutive elements, starting every `step` elements (`n`
+   by default), both positive integers. A last window shorter than `n` is
+   dropped, or with `pad` filled from it (and shorter if `pad` runs out)."
+  ([n src] (partition n n src))
+  ([n step src]
+   (windows :partition (positive-size! :partition :partition-size n) (positive-size! :partition :step step)
+            :drop nil src))
+  ([n step pad src]
+   (windows :partition (positive-size! :partition :partition-size n) (positive-size! :partition :step step)
+            :pad pad src)))
 
 (defn ^:no-doc dedupe
   "The elements that differ from their predecessor. `(dedupe)`: the Stage."
@@ -389,6 +452,114 @@
            (loop [p p]
              (when-let [[v nx] (await p)]
                (if (and (not (identical? none prev)) (= v prev)) (recur nx) [v [v nx]])))))))
+
+(defn ^:no-doc remove
+  "The elements for which `(pred v)` is falsy. `(remove pred)`: the Stage."
+  ([pred] (stage :filter (cc/complement pred)))
+  ([pred src]
+   (aseq [p (user-source :remove src)]
+         (loop [p p]
+           (when-let [[v nx] (await p)]
+             (if (pred v) (recur nx) [v nx]))))))
+
+(defn ^:no-doc drop-while
+  "The elements from the first for which `(pred v)` is falsy on.
+   `(drop-while pred)`: the Stage."
+  ([pred] (stage :drop-while pred))
+  ([pred src]
+   ;; the head's state is the source; a tail's, [next] once dropping ended
+   (aseq [st (user-source :drop-while src)]
+         (if (engine/handle? st)
+           (loop [p st]
+             (when-let [[v nx] (await p)]
+               (if (pred v) (recur nx) [v [nx]])))
+           (when-let [[v nx] (await (nth st 0))] [v [nx]])))))
+
+(defn ^:no-doc take-nth
+  "Every `n`th element (a positive integer), starting with the first.
+   `(take-nth n)`: the Stage."
+  ([n] (stage :take-nth (positive-size! :take-nth :step n)))
+  ([n src]
+   (positive-size! :take-nth :step n)
+   (aseq [st (engine/operands [0 (user-source :take-nth src)])]
+         (let [[k p] (args st)]
+           ;; the skipped elements are read on demand, by the next read
+           (loop [k k p p]
+             (when-let [[v nx] (await p)]
+               (if (pos? k) (recur (dec k) nx) [v [(dec n) nx]])))))))
+
+(defn ^:no-doc interpose
+  "The elements with `sep` between each two. `(interpose sep)`: the Stage."
+  ([sep] (stage :interpose sep))
+  ([sep src]
+   ;; a tail's state: [:more next] after an element, [:val v next] after a
+   ;; separator, `v` already read
+   (aseq [st (user-source :interpose src)]
+         (if (engine/handle? st)
+           (when-let [[v nx] (await st)] [v [:more nx]])
+           (case (nth st 0)
+             :more (when-let [[v nx] (await (nth st 1))] [sep [:val v nx]])
+             :val [(nth st 1) [:more (nth st 2)]])))))
+
+(defn ^:no-doc map-indexed
+  "`(f i v)` of each element and its index from 0. `(map-indexed f)`: the
+   Stage."
+  ([f] (stage :map-indexed f))
+  ([f src]
+   (aseq [st (engine/operands [0 (user-source :map-indexed src)])]
+         (let [[i p] (args st)]
+           (when-let [[v nx] (await p)] [(f i v) [(inc i) nx]])))))
+
+(defn ^:no-doc keep-indexed
+  "The non-nil values of `(f i v)`, the index counting every element.
+   `(keep-indexed f)`: the Stage."
+  ([f] (stage :keep-indexed f))
+  ([f src]
+   (aseq [st (engine/operands [0 (user-source :keep-indexed src)])]
+         (let [[i p] (args st)]
+           (loop [i i p p]
+             (when-let [[v nx] (await p)]
+               (let [x (f i v)] (if (nil? x) (recur (inc i) nx) [x [(inc i) nx]]))))))))
+
+(defn ^:no-doc distinct
+  "The elements not equal to an earlier one. The elements seen are kept in
+   the sequence's state. `(distinct)`: the Stage."
+  ([] (stage :distinct))
+  ([src]
+   (aseq [st (engine/operands [#{} (user-source :distinct src)])]
+         (let [[seen p] (args st)]
+           (loop [p p]
+             (when-let [[v nx] (await p)]
+               (if (contains? seen v) (recur nx) [v [(conj seen v) nx]])))))))
+
+(defn ^:no-doc partition-by
+  "Vectors of consecutive elements with the same `(f v)`, a new one each
+   time the value changes. `(partition-by f)`: the Stage."
+  ([f] (stage :partition-by f))
+  ([f src]
+   ;; a tail's state: [run key next], `run` holding the element that began
+   ;; it; nil after the last run
+   (aseq [st (user-source :partition-by src)]
+         (when-let [[run k p] (if (engine/handle? st)
+                                (when-let [[v nx] (await st)] [[v] (f v) nx])
+                                st)]
+           (loop [run run p p]
+             (if-let [[v nx] (await p)]
+               (let [k' (f v)]
+                 (if (= k k') (recur (conj run v) nx) [run [[v] k' nx]]))
+               [run nil]))))))
+
+(defn- replacing [smap]
+  (fn [x] (if-let [e (find smap x)] (val e) x)))
+
+(defn ^:no-doc replace
+  "The elements, each one that is a key of `smap` replaced by its value.
+   `(replace smap)`: the Stage."
+  ([smap] (stage :map (replacing smap)))
+  ([smap src]
+   (let [f (replacing smap)]
+     (aseq [p (user-source :replace src)]
+           (when-let [[v nx] (await p)] [(f v) nx])))))
 
 (defn ^:no-doc reductions
   "The intermediate values of reducing `src` with `f`, as Clojure's
@@ -422,9 +593,32 @@
         ;; a list: a tail's state must not share the head's vector
         (loop [ps (if (engine/operands? ps) (seq (apply list (engine/operands-vec ps))) ps)]
           (when ps
-            (if-let [[v nx] (await (first ps))]
+            (if-let [[v nx] (await (cc/first ps))]
               [v (cons nx (next ps))]
               (recur (next ps)))))))
+
+(defn ^:no-doc interleave
+  "The first element of each source in argument order, then the second of
+   each, …: sources read in lockstep, as by `map`, ending with the shortest,
+   and only whole rounds are given. `merge` interleaves by readiness."
+  ([] (engine/ended-link))
+  ([src] (aseq [p (user-source :interleave src)] (await p)))
+  ([src & srcs] (concat-1 identity (apply map vector (user-sources :interleave (cons src srcs))))))
+
+(defn ^:no-doc cycle
+  "The elements of `src` repeated without end; ended at once when `src` is
+   empty. Each round reads the same positions again, so `src` is realized
+   once. The result keeps `src`'s first position and with it every element
+   read, as `clojure.core/cycle` keeps its collection."
+  [src]
+  ;; a tail's state: [first next]
+  (aseq [st (user-source :cycle src)]
+        (let [[head p] (if (engine/handle? st) [st st] st)]
+          (loop [p p from-head? (engine/handle? st)]
+            (if-let [[v nx] (await p)]
+              [v [head nx]]
+              ;; ending at the first position: an empty source
+              (when-not from-head? (recur head true)))))))
 
 (defn- tagged
   "`[[i v] next]` per element of `src`, then `[[i end] nil]` once."
@@ -441,7 +635,7 @@
   [& srcs]
   (aseq [ps (engine/operands (cc/into [] (map-indexed tagged) (user-sources :merge srcs)))]
         (loop [ps (args ps)]
-          (let [live (vec (keep-indexed (fn [i p] (when p i)) ps))]
+          (let [live (vec (cc/keep-indexed (fn [i p] (when p i)) ps))]
             (when (seq live)
               (let [[[i v] nx] (await-any (mapv ps live))]
                 (if (identical? end v)
@@ -468,7 +662,7 @@
    added: a full window overwrites its oldest slot, so it never holds more
    than `n` elements."
   [[buf i] n x]
-  (let [c (count buf)]
+  (let [c (cc/count buf)]
     (if (<= (inc c) n) [(conj buf x) 0] [(assoc buf i x) (rem (inc i) c)])))
 
 (defn- ring-vec
@@ -494,11 +688,45 @@
                       [(ring-vec ring) nx]))
                   [(ring-vec ring) nx])))))))
 
+(defn ^:no-doc take-last
+  "The last `n` elements, read once `src` has ended; none for `n` <= 0,
+   which never reads `src`."
+  [n src]
+  ;; the head's state is the source; a tail's, the seq of the rest
+  (aseq [st (user-source :take-last src)]
+        (if (engine/handle? st)
+          (when (pos? n)
+            (loop [ring [[] 0] p st]
+              (if-let [[v nx] (await p)]
+                (recur (ring-add ring n v) nx)
+                (when-let [s (seq (ring-vec ring))] [(cc/first s) (rest s)]))))
+          (when-let [s (seq st)] [(cc/first s) (rest s)]))))
+
+(defn ^:no-doc drop-last
+  "All but the last `n` elements (1 by default): each is given once `n`
+   more have been read."
+  ([src] (drop-last 1 src))
+  ([n src]
+   ;; a tail's state: [buf i next], `buf` a ring of the `n` elements read
+   ;; ahead with `i` the oldest; next nil once `src` ended
+   (aseq [st (user-source :drop-last src)]
+         (let [[buf i p] (if (engine/handle? st)
+                           (loop [buf [] p st]
+                             (if (< (cc/count buf) n)
+                               (if-let [[v nx] (await p)] (recur (conj buf v) nx) [buf 0 nil])
+                               [buf 0 p]))
+                           st)]
+           (when p
+             (when-let [[v nx] (await p)]
+               (if (seq buf)
+                 [(nth buf i) [(assoc buf i v) (rem (inc i) (cc/count buf)) nx]]
+                 [v [buf i nx]])))))))
+
 (defn- chunk-view [chunk start stop]
   ;; reduce-chunk only needs count and indexed access. Preserve demand
   ;; for large leaves and for the tail of an unseeded reduction.
   (cond
-    (and (zero? start) (= stop (count chunk))) chunk
+    (and (zero? start) (= stop (cc/count chunk))) chunk
     (vector? chunk) (subvec chunk start stop) ; Jolt exposes vector leaves
     :else
     (reify
@@ -514,10 +742,10 @@
 (defn- reduce-page [f acc page nx]
   ;; The first element of an unseeded reduction is data, even if Reduced.
   (let [seed? (identical? acc none)]
-    (if (and seed? (= 1 (count page)))
+    (if (and seed? (= 1 (cc/count page)))
       [(nth page 0) nx]
       (let [a (if seed?
-                (pseq/reduce-chunk f (nth page 0) (chunk-view page 1 (count page)))
+                (pseq/reduce-chunk f (nth page 0) (chunk-view page 1 (cc/count page)))
                 (pseq/reduce-chunk f acc page))]
         (if (reduced? a) [@a nil] [a nx])))))
 
@@ -530,20 +758,20 @@
 (defn- initial-cursor [src]
   (if #?(:clj (identical? (class []) (class src))
          :cljs (instance? cljs.core/PersistentVector src))
-    (when (pos? (count src)) [nil src 0])
+    (when (pos? (cc/count src)) [nil src 0])
     [src]))
 
 (defn- pull [[src chunk i] left]
-  (let [more? (and chunk (< i (count chunk)))
+  (let [more? (and chunk (< i (cc/count chunk)))
         s (when-not more? (seq (if (and chunk src) (chunk-rest src) src)))]
     (cond
       (or more? (chunked-seq? s))
       (let [c (if more? chunk (chunk-first s))
             start (if more? i 0)
-            stop (min (+ start left) (count c))]
+            stop (min (+ start left) (cc/count c))]
         [:chunk (chunk-view c start stop) [(if more? src s) c stop]])
 
-      s [:one (first s) [(rest s)]])))
+      s [:one (cc/first s) [(rest s)]])))
 
 (defn- readoptable-pages [src]
   ;; The parent can retain this source while changing the fold's reducer
@@ -551,7 +779,7 @@
   ;; the links, independent of the replaceable fold cursor.
   (aseq [state (engine/operands [src])]
         (let [cursor (if (engine/operands? state)
-                       (initial-cursor (first (args state))) state)]
+                       (initial-cursor (cc/first (args state))) state)]
           (when-let [[kind x tail] (pull cursor page-size)]
             [(if (= :chunk kind) x [x]) tail]))))
 
@@ -635,8 +863,11 @@
 ;; :phase k :acc a}: `outs` still to be fed into op i (i = n: emitted, or
 ;; reduced into `acc` by the terminal `f`); `src` nil once the source ended or
 ;; was cut off; `phase` nil while reading the source, then the next op to
-;; complete (n: done). A stop (`reduced`) at op i drops the source and the
-;; remainders at ops <= i; those above are still delivered. Completion runs
+;; complete (n: done). A stop (`reduced`) at op i drops the source, and the
+;; remainders and states at ops <= i (so their completion flushes nothing:
+;; a clojure.core transducer whose output was refused keeps no input, as
+;; partition-by does not keep the one that began a new run); those above
+;; are still delivered. Completion runs
 ;; once per op, first to last, each flush passing through the later ops; a
 ;; stop during a flush cuts the rest of that flush.
 
@@ -644,19 +875,22 @@
   {:states (mapv op-init ops) :stack [] :src src :phase nil :acc acc})
 
 (defn- cut [st i]
-  (assoc st :stack (filterv (fn [[j _]] (> j i)) (:stack st)) :src nil :phase (or (:phase st) 0)))
+  (let [states (:states st)
+        k (min (inc i) (cc/count states))]
+    (assoc st :stack (filterv (fn [[j _]] (> j i)) (:stack st)) :src nil :phase (or (:phase st) 0)
+           :states (cc/into (vec (repeat k nil)) (subvec states k)))))
 
 (defn- drive
   "Runs the pure part of the driver until it emits an element
    ([:emit x st]), needs the source's next element ([:need st]) or ends
    ([:end st]). With a terminal `f`, emitted values are reduced into :acc."
   [ops f st]
-  (let [n (count ops)]
+  (let [n (cc/count ops)]
     (loop [st st]
       (let [stack (:stack st)]
         (if-let [[i outs] (peek stack)]
           (if-let [s (seq outs)]
-            (let [x (first s)
+            (let [x (cc/first s)
                   st (assoc st :stack (conj (pop stack) [i (rest s)]))]
               (if (== i n)
                 (if f
@@ -734,7 +968,7 @@
 (defn- stateless-step [ops f]
   ;; Only these transforms have no state or completion work. Bound the
   ;; nested call depth. Longer pipelines keep the iterative driver.
-  (when (and (<= (count ops) 32) (every? #(contains? stateless-xfs (first %)) ops))
+  (when (and (<= (cc/count ops) 32) (cc/every? #(contains? stateless-xfs (cc/first %)) ops))
     (cc/reduce (fn [rf [op g]]
                  (let [xf (get stateless-xfs op)]
                    ((xf g) rf)))
@@ -807,6 +1041,44 @@
    (reduce-source conj to (terminal-source :into src)))
   ([to xf src] (fold xf conj true to src)))
 
+(defn- first-step [_ x] (reduced x))
+(defn- last-step [_ x] x)
+(defn- count-step [n _] (inc n))
+
+(defn ^:no-doc first
+  "A computation of the first element of `src`, or nil when it is empty. It
+   reads one element."
+  [src]
+  (reduce-source first-step nil (terminal-source :first src)))
+
+(defn ^:no-doc last
+  "A computation of the last element of `src`, or nil when it is empty."
+  [src]
+  (reduce-source last-step nil (terminal-source :last src)))
+
+(defn ^:no-doc count
+  "A computation of the number of elements of `src`."
+  [src]
+  (reduce-source count-step 0 (terminal-source :count src)))
+
+(defn ^:no-doc some
+  "A computation of the first truthy `(pred v)`, or nil. It stops reading
+   there."
+  [pred src]
+  (reduce-source (fn [_ x] (when-let [r (pred x)] (reduced r))) nil (terminal-source :some src)))
+
+(defn ^:no-doc every?
+  "A computation of whether `(pred v)` is truthy for every element; true for
+   an empty `src`. It stops reading at the first falsy one."
+  [pred src]
+  (reduce-source (fn [_ x] (if (pred x) true (reduced false))) true (terminal-source :every? src)))
+
+(defn ^:no-doc group-by
+  "A computation of a map from each `(f v)` to the vector of the elements
+   with that value, in order."
+  [f src]
+  (reduce-source (fn [m x] (let [k (f x)] (assoc m k (conj (get m k []) x)))) {} (terminal-source :group-by src)))
+
 (defn- resident? [src]
   ;; Exact stock types only. A custom collection may run code in seq.
   #?(:jolt false
@@ -829,11 +1101,11 @@
   ;; Only stock, already resident collections can be read ahead this way.
   (when (seq src)
     (if (vector? src)
-      (let [n (min page-size (count src))]
+      (let [n (min page-size (cc/count src))]
         [(subvec src 0 n) (subvec src n)])
       (loop [s (seq src), out (transient []), left page-size]
         (if (and s (pos? left))
-          (recur (next s) (conj! out (first s)) (dec left))
+          (recur (next s) (conj! out (cc/first s)) (dec left))
           [(persistent! out) s])))))
 
 (defn- native-page [s]
@@ -846,7 +1118,7 @@
                 (identical? (class s) clojure.lang.PersistentVector$ChunkedSeq))
             (let [c (chunk-first s)]
               (when (and (identical? (class c) clojure.lang.ArrayChunk)
-                         (<= (count c) page-size))
+                         (<= (cc/count c) page-size))
                 c)))
      :cljs (cond
              ;; IntegerRange chunks use a computed count and indexed
@@ -864,7 +1136,7 @@
                       (instance? cljs.core/Range s)))
              (let [c (chunk-first s)]
                (when (and (instance? cljs.core/ArrayChunk c)
-                          (<= (count c) page-size))
+                          (<= (cc/count c) page-size))
                  c)))))
 
 (defn- for-pages [src]
@@ -872,13 +1144,13 @@
         (when-let [s (seq xs)]
           (if-let [page (native-page s)]
             [page (chunk-rest s)]
-            [[(first s)] (rest s)]))))
+            [[(cc/first s)] (rest s)]))))
 
 (defn ^:no-doc for-source [src]
   ;; The first operand stays the original value or an adoptable position.
   ;; Public positions must never be interpreted as pages of input.
   (cond
-    (resident? src) (if (<= (count src) page-size)
+    (resident? src) (if (<= (cc/count src) page-size)
                       [src false]
                       [(aseq [xs src] (resident-page xs)) true])
     (or (nil? src) (engine/handle? src)) [(sequence src) false]
@@ -888,7 +1160,7 @@
 ;; input in this page advances to the next private position.
 (defn ^:no-doc page-item [chunk i nx]
   (let [j (inc i)]
-    [(nth chunk i) (if (< j (count chunk)) [chunk j nx] nx)]))
+    [(nth chunk i) (if (< j (cc/count chunk)) [chunk j nx] nx)]))
 
 #?(:clj
    (defmacro ^:no-doc for
@@ -901,8 +1173,8 @@
       subscription. Subscribe in the consumer's scope before constructing
       the comprehension. A subscription created inside a step ends with it."
      [bindings body]
-     (when-not (and (vector? bindings) (seq bindings) (even? (count bindings))
-                    (not (keyword? (first bindings))))
+     (when-not (and (vector? bindings) (seq bindings) (even? (cc/count bindings))
+                    (not (keyword? (cc/first bindings))))
        (throw (IllegalArgumentException. "for requires a vector of one or more binding/source pairs")))
      (letfn [(modify [[[k v] & more :as mods] emit skip]
                (if (seq mods)
@@ -921,9 +1193,9 @@
                       item#))
                   (if ~pages
                     (page-item (nth ~pos 0) (nth ~pos 1) (nth ~pos 2))
-                    (when-let [s# (seq ~pos)] [(first s#) (rest s#)]))))
+                    (when-let [s# (seq ~pos)] [(cc/first s#) (rest s#)]))))
              (level [[[binding source] & more]]
-               (let [[mods nested] (split-with (cc/comp keyword? first) more)
+               (let [[mods nested] (split-with (cc/comp keyword? cc/first) more)
                      pos (gensym "pos") tail (gensym "tail")
                      pages (gensym "pages") input (gensym "input")]
                  `(let [[~input ~pages] (for-source ~source)]
@@ -945,4 +1217,4 @@
                                   (when-let [[~binding ~tail] ~(pull pos pages)]
                                     ~(modify mods [body tail] `(recur ~tail))))))
                        (meta &form)))))]
-       (level (partition 2 bindings)))))
+       (level (cc/partition 2 bindings)))))

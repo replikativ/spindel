@@ -17,7 +17,10 @@
 
    Several names shadow `clojure.core`: use this namespace through an alias."
   (:refer-clojure :exclude [await atom map filter keep mapcat take drop take-while partition-all
-                            dedupe concat merge reduce into reductions sequence transduce cat comp for])
+                            dedupe concat merge reduce into reductions sequence transduce cat comp for
+                            remove drop-while take-nth interpose map-indexed keep-indexed distinct
+                            partition-by replace partition take-last drop-last interleave cycle
+                            first last count some every? group-by])
   (:require [org.replikativ.spindel.impl.engine]
             [org.replikativ.spindel.seq]
             [org.replikativ.spindel.combinators]

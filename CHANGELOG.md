@@ -11,6 +11,16 @@ fill it. Check host write outcomes, since full destinations refuse
 writes. Pass `{:capacity :unbounded}` to either constructor to keep
 the previous behavior. See [Backpressure](docs/backpressure.md).
 
+More of Clojure's sequence library on positions: `remove`, `drop-while`,
+`take-nth`, `interpose`, `map-indexed`, `keep-indexed`, `distinct`,
+`partition-by` and `replace`, each also a transducer (Stage) with one argument
+fewer; `partition`, `partition-all` with a step, `take-last`, `drop-last`,
+`interleave` and `cycle`; and the folds `first`, `last`, `count`, `some`,
+`every?` and `group-by`. A size or step that is not a positive integer is
+refused with `:reason :step` for a step. A stop now drops the state of the
+transducers before it, so `partition-by` followed by a stop no longer flushes
+a run that `clojure.core/partition-by` would not.
+
 ## 0.2.203 (2026-12-08)
 
 0.2 replaces the execution-context runtime of 0.1.x with a new engine built
