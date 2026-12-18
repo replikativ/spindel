@@ -153,7 +153,13 @@
        (doseq [n [0 -1 0.5 nil]]
          (is (= [::sp/invalid :partition-size] (refusal #(sp/partition-all n p))) (pr-str n))
          (is (= [::sp/invalid :partition-size] (refusal #(sp/partition-all n))) (pr-str n))
-         (is (= [::sp/invalid :window] (refusal #(sp/take-latest n p))) (pr-str n)))
+         (is (= [::sp/invalid :window] (refusal #(sp/take-latest n p))) (pr-str n))
+         (is (= [::sp/invalid :partition-size] (refusal #(sp/partition n p))) (pr-str n))
+         (is (= [::sp/invalid :step] (refusal #(sp/partition 2 n p))) (pr-str n))
+         (is (= [::sp/invalid :step] (refusal #(sp/partition 2 n [:pad] p))) (pr-str n))
+         (is (= [::sp/invalid :step] (refusal #(sp/partition-all 2 n p))) (pr-str n))
+         (is (= [::sp/invalid :step] (refusal #(sp/take-nth n p))) (pr-str n))
+         (is (= [::sp/invalid :step] (refusal #(sp/take-nth n))) (pr-str n)))
        (doseq [n [0 0.5 -2]]
          (is (= [::sp/invalid :semaphore] (refusal #(sp/semaphore n))) (pr-str n)))
        ;; the permit count is one the host counts exactly
@@ -168,7 +174,10 @@
              data (fn [f] (try (f) nil (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e (ex-data e))))]
          (doseq [[nm f reason] [["partition-all 1" #(sp/partition-all trap) :partition-size]
                                 ["partition-all 2" #(sp/partition-all trap p) :partition-size]
-                                ["take-latest" #(sp/take-latest trap p) :window]]]
+                                ["take-latest" #(sp/take-latest trap p) :window]
+                                ["partition" #(sp/partition trap p) :partition-size]
+                                ["partition step" #(sp/partition 2 trap p) :step]
+                                ["take-nth" #(sp/take-nth trap p) :step]]]
            (let [d (data f)]
              (is (= [::sp/invalid reason] ((juxt :type :reason) d)) nm)
              (is (identical? trap (:value d)) (str nm ": the original value"))))

@@ -21,6 +21,7 @@
 (defn- odd-ten [x] (when (odd? x) (* 10 x)))
 (defn- some-copies [x] (repeat (mod x 3) x))
 (defn- small? [x] (< x 20))
+(defn- even-index-sum [i x] (when (even? i) (+ i x)))
 
 (def ^:private units
   "Stage/clojure.core twins from integers to integers."
@@ -35,7 +36,16 @@
    [:halve #(sp/map (fn [x] (quot x 2))) #(map (fn [x] (quot x 2)))]
    [:dedupe #(sp/dedupe) #(dedupe)]
    [:pairs-cat #(sp/comp (sp/partition-all 2) sp/cat) #(comp (partition-all 2) cat)]
-   [:triples-count #(sp/comp (sp/partition-all 3) (sp/map count)) #(comp (partition-all 3) (map count))]])
+   [:triples-count #(sp/comp (sp/partition-all 3) (sp/map count)) #(comp (partition-all 3) (map count))]
+   [:remove-even #(sp/remove even?) #(remove even?)]
+   [:drop-odd #(sp/drop-while odd?) #(drop-while odd?)]
+   [:nth2 #(sp/take-nth 2) #(take-nth 2)]
+   [:sep0 #(sp/interpose 0) #(interpose 0)]
+   [:plus-index #(sp/map-indexed +) #(map-indexed +)]
+   [:even-index #(sp/keep-indexed even-index-sum) #(keep-indexed even-index-sum)]
+   [:distinct #(sp/distinct) #(distinct)]
+   [:runs-count #(sp/comp (sp/partition-by odd?) (sp/map count)) #(comp (partition-by odd?) (map count))]
+   [:replace #(sp/replace {1 100 3 300}) #(replace {1 100 3 300})]])
 
 (defn- compositions
   "Every unit and pair of units, and a fixed spread of longer chains."
@@ -83,10 +93,12 @@
             source [identity sp/from-coll]
             :let [[labels stage xf] (build chain)
                   coll [1 2 3 3 4 5 6 7 8 9 10 11]
-                  core-log (atom []) sp-log (atom [])
+                  core-log (atom []) sp-log (atom []) host-log (atom [])
                   expected (transduce xf (recording core-log limit) coll)]]
-      (is (= expected (now (sp/transduce stage (recording sp-log limit) (source coll)))) (str labels))
-      (is (= @core-log @sp-log) (str labels " limit " limit)))))
+      (is (= expected (now (sp/transduce stage (recording sp-log limit) (source coll)))) (str (vec labels)))
+      (is (= @core-log @sp-log) (str (vec labels) " limit " limit))
+      (is (= expected (transduce stage (recording host-log limit) coll)) (str "host " (vec labels)))
+      (is (= @core-log @host-log) (str "host " (vec labels) " limit " limit)))))
 
 (deftest staging-fixed-cases
   (in-world

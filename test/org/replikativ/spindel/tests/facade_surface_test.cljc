@@ -38,6 +38,8 @@
      ;; sequences
      from-coll blocking-seq map filter keep mapcat take drop take-while partition-all dedupe reductions
      concat merge latest take-latest reduce into sequence transduce comp cat
+     remove drop-while take-nth interpose map-indexed keep-indexed distinct partition-by replace
+     partition take-last drop-last interleave cycle first last count some every? group-by
      ;; combinators and pub/sub
      parallel race timer timeout never demand! blocking accumulate attempt absolve
      swap-await! pub sub})
@@ -76,7 +78,7 @@
     close! [org.replikativ.spindel.savepoint close-op]})
 
 (deftest the-table-counts
-  (is (= 135 (count functions)))
+  (is (= 155 (count functions)))
   (is (= 11 (count macros)))
   (is (= 18 (count hidden)))
   (is (every? functions jvm-only)))
@@ -84,7 +86,7 @@
 #?(:clj
    (deftest the-jvm-facade-is-exactly-the-table
      (let [publics (ns-publics 'org.replikativ.spindel.core)]
-       (is (= 146 (count publics)))
+       (is (= 166 (count publics)))
        (is (= (into macros functions) (set (keys publics))))
        (is (= macros (set (keep (fn [[n v]] (when (:macro (meta v)) n)) publics)))))))
 
@@ -122,7 +124,7 @@
 #?(:cljs
    (deftest the-cljs-facade-is-exactly-the-table
      (let [publics (set (keys (ns-publics 'org.replikativ.spindel.core)))]
-       (is (= 130 (count publics)))
+       (is (= 150 (count publics)))
        (is (= (reduce disj functions jvm-only) publics))
        (is (not (contains? publics 'value)))
        (is (not-any? publics (keys hidden)))
