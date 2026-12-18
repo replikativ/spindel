@@ -702,32 +702,76 @@
      (is (= [1 3 5] (all (sp/take 3 (eduction (filter odd?) (range)))))))))
 
 #?(:clj
-   (deftest a-forked-stateful-sequence-keeps-its-own-state
-     (let [w (sp/world)]
-       (try
-         (let [s (sp/with-world w (sp/stream))
-               q (sp/with-world w (sp/distinct (sp/position s)))
-               r (sp/with-world w (sp/partition-by odd? (sp/position s)))
-               ;; the Stage ops' states live in the staged driver's state
-               st (sp/with-world w (sp/sequence (sp/comp (sp/distinct) (sp/partition-by odd?) (sp/map-indexed vector))
-                                                (sp/position s)))]
-           (doseq [x [1 3 2 1 4 3 5]] (sp/append! s x))
-           (sp/close! s)
-           (let [[v nx] (sp/value q 2000 ::timeout)
-                 [run rnx] (sp/value r 2000 ::timeout)
-                 [sv snx] (sp/value st 2000 ::timeout)
-                 c (sp/fork! w)]
-             (is (= [0 [1 3]] sv))
-             (is (= [[1 [2 4]] [2 [5]]]
-                    (sp/with-world c (sp/value (sp/into [] (sp/in-world c snx)) 2000 ::timeout))
-                    (sp/with-world w (sp/value (sp/into [] snx) 2000 ::timeout)))
-                 "distinct's seen set, partition-by's run and the index continue in each world")
-             (is (= 1 v))
-             (is (= [1 3] run))
-             (is (= [3 2 4 5] (sp/with-world c (sp/value (sp/into [] (sp/in-world c nx)) 2000 ::timeout))) "the child")
-             (is (= [3 2 4 5] (sp/with-world w (sp/value (sp/into [] nx) 2000 ::timeout))) "the parent")
-             (is (= [[2] [1] [4] [3 5]]
-                    (sp/with-world c (sp/value (sp/into [] (sp/in-world c rnx)) 2000 ::timeout))
-                    (sp/with-world w (sp/value (sp/into [] rnx) 2000 ::timeout))))
-             (sp/release-world! c)))
-         (finally (sp/release-world! w))))))
+   (deftest a-forked-stateful-sequence-continues-on-its-own-input
+     ;; Each world appends its own elements after the fork: a state shared
+     ;; between them, or one that missed a world's input, gives a result
+     ;; other than clojure.core's over that world's elements.
+     (let [before [1 1 3 2] parent-input [5 3 6] child-input [4 2 1 7]]
+       (doseq [[label make core-f]
+               [["distinct, partition-by" #(sp/partition-by odd? (sp/distinct %))
+                 #(vec (partition-by odd? (distinct %)))]
+                ["the same as Stages" #(sp/sequence (sp/comp (sp/distinct) (sp/partition-by odd?)) %)
+                 #(into [] (comp (distinct) (partition-by odd?)) %)]
+                ["map-indexed, interpose, take-nth"
+                 #(sp/sequence (sp/comp (sp/map-indexed vector) (sp/interpose :s) (sp/take-nth 2)) %)
+                 #(into [] (comp (map-indexed vector) (interpose :s) (take-nth 2)) %)]
+                ["drop-last" #(sp/drop-last 2 %) #(vec (drop-last 2 %))]
+                ["partition, overlapping and padded" #(sp/partition 3 1 [:p] %) #(mapv vec (partition 3 1 [:p] %))]
+                ["take-last" #(sp/take-last 2 %) #(vec (take-last 2 %))]]]
+         (let [w (sp/world)]
+           (try
+             (let [s (sp/with-world w (sp/stream {:capacity :unbounded}))
+                   p (sp/with-world w (make (sp/position s)))
+                   read-first (sp/with-world w (sp/task (sp/await p)))
+                   result (sp/with-world w (sp/task (sp/await (sp/into [] p))))]
+               (doseq [x before] (sp/append! s x))
+               ;; settled on the elements before the fork (take-last ends
+               ;; only with its source, so it has nothing to give yet)
+               (when-not (= "take-last" label)
+                 (is (some? (sp/value read-first 2000 ::timeout)) label))
+               (let [c (sp/fork! w)]
+                 (try
+                   (let [cs (sp/in-world c s)]
+                     (doseq [x child-input] (sp/append! cs x))
+                     (sp/close! cs))
+                   (doseq [x parent-input] (sp/append! s x))
+                   (sp/close! s)
+                   (is (= (core-f (concat before parent-input)) (sp/value result 2000 ::timeout)) (str label ": the parent"))
+                   (is (= (core-f (concat before child-input)) (sp/value (sp/in-world c result) 2000 ::timeout))
+                       (str label ": the child"))
+                   (finally (sp/release-world! c)))))
+             (finally (sp/release-world! w))))))))
+
+#?(:clj
+   (deftest a-rerun-adopts-folds-and-replace-over-the-same-inputs
+     ;; A computation re-run by an unrelated signal: a fold or sequence made
+     ;; again from the same function and source is adopted, so its function
+     ;; is not called again.
+     (let [calls (atom 0)
+           counted (fn [x] (swap! calls inc) x)
+           three? (fn [x] (swap! calls inc) (= x 3))
+           not-three? (fn [x] (swap! calls inc) (not= x 3))
+           smap {1 :one}
+           src [1 2 3]]
+       (doseq [[label make expected]
+               [["replace" #(sp/into [] (sp/map counted (sp/replace smap src))) [:one 2 3]]
+                ["some" #(sp/some three? src) true]
+                ["some over a position" #(sp/some three? (sp/map identity src)) true]
+                ["every?" #(sp/every? not-three? (sp/map identity src)) false]
+                ["group-by" #(sp/group-by counted src) {1 [1] 2 [2] 3 [3]}]
+                ["count" #(sp/count (sp/map counted src)) 3]
+                ["first" #(sp/first (sp/map counted src)) 1]]]
+         (reset! calls 0)
+         (let [w (sp/world)]
+           (try
+             (sp/with-world w
+               (let [a (sp/signal 1)
+                     c (sp/spin (do (sp/track a) (sp/await (make))))
+                     stop (sp/observe! c (fn [_ _]))]
+                 (is (= expected (sp/value c 2000 ::timeout)) label)
+                 (let [n @calls]
+                   (sp/write! a 2)
+                   (is (= expected (sp/value c 2000 ::timeout)) label)
+                   (is (= n @calls) (str label ": adopted, its function not called again")))
+                 (stop)))
+             (finally (sp/release-world! w))))))))

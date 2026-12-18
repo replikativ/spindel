@@ -387,7 +387,8 @@
     n
     ;; a constant message: printing `n` could force user input (an
     ;; infinite or throwing lazy seq passed by mistake)
-    (throw (engine/invalid-ex reason (str (name op) " needs a positive integer size") {:op op :value n}))))
+    (throw (engine/invalid-ex reason (str (name op) " needs a positive integer " (if (= :step reason) "step" "size"))
+                              {:op op :value n}))))
 
 (defn- windows
   "Vectors of `n` elements starting every `step` elements. A shorter last
@@ -557,9 +558,10 @@
    `(replace smap)`: the Stage."
   ([smap] (stage :map (replacing smap)))
   ([smap src]
-   (let [f (replacing smap)]
-     (aseq [p (user-source :replace src)]
-           (when-let [[v nx] (await p)] [(f v) nx])))))
+   ;; captures `smap` itself, so a re-run with the same map adopts
+   (aseq [p (user-source :replace src)]
+         (when-let [[v nx] (await p)]
+           [(if-let [e (find smap v)] (val e) v) nx]))))
 
 (defn ^:no-doc reductions
   "The intermediate values of reducing `src` with `f`, as Clojure's
@@ -833,28 +835,33 @@
     (let [[a tail] (consume f acc (or cursor (initial-cursor input)) retry!)]
       [a (when tail nx) tail])))
 
-(defn- reduce-source [f init [src mode]]
-  (fold-spin [src [f init mode] [init src]]
-             (loop [[acc p cursor] (saved-fold)]
-               (if p
-                 (if-let [[v nx] (await p)]
-                   (recur (engine/advance-fold!
-                           (cond
-                             mode (let [[a next-p tail] (consume-page mode f acc v nx cursor
-                                                                      (fn [a item] (engine/advance-fold! [a p item])))]
-                                    [(if (identical? a none) (f) a) next-p tail])
-                             (identical? acc none) [v nx]
-                             :else (let [a (f acc v)] (if (reduced? a) [@a nil] [a nx])))))
-                   (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
-                 acc))))
+(defn- reduce-source
+  "The fold of `src` with the reducer `(make arg)`. `make` and `arg` are the
+   fold's inputs, so a re-run with the same ones (a top-level `make`, the
+   user's own function as `arg`) adopts the fold."
+  [make arg init [src mode]]
+  (fold-spin [src [make arg init mode] [init src]]
+             (let [f (make arg)]
+               (loop [[acc p cursor] (saved-fold)]
+                 (if p
+                   (if-let [[v nx] (await p)]
+                     (recur (engine/advance-fold!
+                             (cond
+                               mode (let [[a next-p tail] (consume-page mode f acc v nx cursor
+                                                                        (fn [a item] (engine/advance-fold! [a p item])))]
+                                      [(if (identical? a none) (f) a) next-p tail])
+                               (identical? acc none) [v nx]
+                               :else (let [a (f acc v)] (if (reduced? a) [@a nil] [a nx])))))
+                     (recur (engine/advance-fold! [(if (identical? acc none) (f) acc) nil])))
+                   acc)))))
 
 (defn ^:no-doc reduce
   "A lazy, memoized computation reducing an immutable sequence. A pure
    reducer starts from init or the first element (calling (f) for an empty
    source without init). A reduced accumulator ends the fold, unwrapped.
    A rerun reuses completed steps and resumes at the next unread position."
-  ([f src] (reduce-source f none (terminal-source :reduce src)))
-  ([f init src] (reduce-source f init (terminal-source :reduce src))))
+  ([f src] (reduce-source identity f none (terminal-source :reduce src)))
+  ([f init src] (reduce-source identity f init (terminal-source :reduce src))))
 
 ;; ---------------------------------------------------------------------------
 ;; The staged driver: `sequence`, `transduce`, `into` with a Stage.
@@ -1038,46 +1045,49 @@
   "A computation of `to` with every element of `src` added (`conj`), or
    every element transformed by the Stage `xf`."
   ([to src]
-   (reduce-source conj to (terminal-source :into src)))
+   (reduce-source identity conj to (terminal-source :into src)))
   ([to xf src] (fold xf conj true to src)))
 
 (defn- first-step [_ x] (reduced x))
 (defn- last-step [_ x] x)
 (defn- count-step [n _] (inc n))
+(defn- some-step [pred] (fn [_ x] (when-let [r (pred x)] (reduced r))))
+(defn- every-step [pred] (fn [_ x] (if (pred x) true (reduced false))))
+(defn- group-step [f] (fn [m x] (let [k (f x)] (assoc m k (conj (get m k []) x)))))
 
 (defn ^:no-doc first
   "A computation of the first element of `src`, or nil when it is empty. It
    reads one element."
   [src]
-  (reduce-source first-step nil (terminal-source :first src)))
+  (reduce-source identity first-step nil (terminal-source :first src)))
 
 (defn ^:no-doc last
   "A computation of the last element of `src`, or nil when it is empty."
   [src]
-  (reduce-source last-step nil (terminal-source :last src)))
+  (reduce-source identity last-step nil (terminal-source :last src)))
 
 (defn ^:no-doc count
   "A computation of the number of elements of `src`."
   [src]
-  (reduce-source count-step 0 (terminal-source :count src)))
+  (reduce-source identity count-step 0 (terminal-source :count src)))
 
 (defn ^:no-doc some
   "A computation of the first truthy `(pred v)`, or nil. It stops reading
    there."
   [pred src]
-  (reduce-source (fn [_ x] (when-let [r (pred x)] (reduced r))) nil (terminal-source :some src)))
+  (reduce-source some-step pred nil (terminal-source :some src)))
 
 (defn ^:no-doc every?
   "A computation of whether `(pred v)` is truthy for every element; true for
    an empty `src`. It stops reading at the first falsy one."
   [pred src]
-  (reduce-source (fn [_ x] (if (pred x) true (reduced false))) true (terminal-source :every? src)))
+  (reduce-source every-step pred true (terminal-source :every? src)))
 
 (defn ^:no-doc group-by
   "A computation of a map from each `(f v)` to the vector of the elements
    with that value, in order."
   [f src]
-  (reduce-source (fn [m x] (let [k (f x)] (assoc m k (conj (get m k []) x)))) {} (terminal-source :group-by src)))
+  (reduce-source group-step f {} (terminal-source :group-by src)))
 
 (defn- resident? [src]
   ;; Exact stock types only. A custom collection may run code in seq.

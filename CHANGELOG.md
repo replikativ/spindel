@@ -17,9 +17,8 @@ More of Clojure's sequence library on positions: `remove`, `drop-while`,
 fewer; `partition`, `partition-all` with a step, `take-last`, `drop-last`,
 `interleave` and `cycle`; and the folds `first`, `last`, `count`, `some`,
 `every?` and `group-by`. A size or step that is not a positive integer is
-refused with `:reason :step` for a step. A stop now drops the state of the
-transducers before it, so `partition-by` followed by a stop no longer flushes
-a run that `clojure.core/partition-by` would not.
+refused, with `:reason :step` for a step. As in clojure.core, a transducer
+whose output a later stop refuses keeps no input, so it flushes nothing.
 
 ## 0.2.203 (2026-12-08)
 
