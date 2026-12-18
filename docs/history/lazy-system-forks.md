@@ -1,0 +1,233 @@
+# Design draft: every fork forks its systems, lazily
+
+Status: draft for review (2026-12-18). Not normative. Touches
+`src/org/replikativ/spindel/yggdrasil.cljc` (the adapter, not engine core)
+and, if we pick option H2 below, one small engine extension point.
+
+## Problem
+
+A Spindel world can hold registered Yggdrasil systems (Datahike, Geschichte
+worktrees, CRDT sets). Today only `ygg/fork!` makes a world that can branch
+them. Every other fork is *unmanaged* (F10): `sp/fork!`, the `fork` effect,
+savepoint `instantiate`/`consume!` and `fork-world!`. An unmanaged world:
+
+- cannot resolve a system for writing (`system` throws `::unmanaged-world`);
+- reads a system only at its nearest managed ancestor's *recorded base*
+  (`view`), and is refused (`::no-frozen-base`) when that ancestor registered
+  the system itself, because the registering world records no base.
+
+Consequences:
+
+- Foerster particles under `:world-policy :fork` cannot see a caller's
+  systems at all. They are savepoint instances of a plain fork of the caller.
+- In a dvergr room, `smc-infer` with a model that writes a file fails with
+  "Current world has no filesystem" in every particle.
+
+On Spindel 0.1 a registered system was a signal-like value in the world.
+Every fork overlaid it, so particles wrote to their own branches. The 0.2
+port dropped this by accident.
+
+## Goal
+
+One forking mechanism. Every fork of a world forks its systems, and pays
+nothing until it writes:
+
+- a world that never writes a system pays nothing beyond today's fork;
+- its reads see the system as of the fork cut, like any inherited row;
+- its first write branches the store lazily at that cut, which is the
+  existing `branch!` path that dvergr relies on since #503;
+- every durable branch is discoverable for crash recovery (dvergr's journal);
+- no durable branch outlives an abandoned world beyond a bounded, named
+  window.
+
+Non-goal: a second, in-memory speculation tier. Rejected 2026-12-18.
+
+## Design
+
+### D1. A system's head is world state
+
+Today `[::systems sid]` is `{:base b :meta m}`, with `b` nil in the
+registering world. Add `:head`, the snapshot id the world currently sees:
+
+- in the registering world, the canonical handle's head;
+- in a branched world, its overlay's head;
+- otherwise, inherited.
+
+Because `:head` lives in world state, every engine fork copies it at the cut
+through MVCC, with the same race rule as a signal (spec "Which value does a
+fork inherit?"): a store commit belongs to the cut iff its head was
+committed to the world's state before the cut. The store holds the content;
+the world holds the version.
+
+How the head gets into world state:
+
+- **W1, writes through the layer (primary).** `ygg/write!` (new; also used
+  by dvergr's workspace gate and Foerster's helpers) resolves the handle,
+  runs the write, then stamps `:head` with `swap-world!` before returning.
+  An offloaded body write therefore stamps before the body continues, so
+  before the run's next savepoint. To check: host ingress order of
+  `swap-world!` versus the offload's completion.
+- **W2, host writes not through the layer.** A `Watchable` watch on
+  canonical and overlay handles stamps the head asynchronously after each
+  commit. That is "the write committed after the cut" for any fork that
+  races it, which is allowed by the fork semantics.
+
+Reads: `view` in any world opens `as-of :head` on the nearest handle. This
+removes `::no-frozen-base`: the head is the frozen base.
+
+### D2. The first write mints a holder
+
+The "refuse unmanaged" branch of `holder-for-write!` / `system` goes away.
+In a world with an inherited holder and no own holder, the first `system`
+call:
+
+1. mints a holder for `w`, marked **lazy**;
+2. registers a settlement record under the world's **durable anchor**
+   (D3), with `:bases {sid {:snapshot head}}` taken from `w`'s state;
+3. branches with the existing `branch!`, which opens an overlay at the base
+   on the anchor's handle (D4).
+
+Single flight per world, as in `branch!` today. A world that never writes
+never reaches this.
+
+### D3. Lazy records hang off a durable anchor, not off their fork parent
+
+Particles are consumed: `copy!` ends the source particle's world, and F11
+discards the unsettled children of a world that ends. A lazy record
+therefore never names another lazy holder as its parent. Its parent is the
+nearest **durable** managed ancestor: a world made by `ygg/fork!` or a
+registering world, such as dvergr's room or Run fork, or the application
+world Foerster forked from. The chain of inherited holder keys finds it.
+The lineage between particles is kept only as data in the record
+(`:derived-from`), for recovery and diagnostics.
+
+Consequences:
+
+- Overlays never stack per resampling generation (D4).
+- A lazy record inherits the anchor record's policies: `:journal`,
+  `:locate`, `:before-cleanup`. dvergr's fork journal therefore gets a row,
+  with locators, when a particle branches, before its first write lands, and
+  `recover!` after a crash discards it like any other row.
+- F11 still applies at the anchor. When the room, Run or caller world ends,
+  every unsettled lazy branch under it is discarded.
+
+### D4. Where a branch opens is separate from where it settles
+
+`branch!` today opens the overlay "over the immediate parent's handle", and
+the record's parent is that same holder. A lazy record separates the two:
+
+- **Settlement parent:** the durable anchor (D3).
+- **Open-at holder:** the nearest ancestor holder whose handle contains the
+  base commit. That is the anchor for a first-generation particle, and the
+  branched ancestor particle for a resampled descendant of a writer. It is
+  recorded as `:open-at` in the record.
+
+Checked in a REPL on 2026-12-18 (Spindel 5b7bc068, Yggdrasil 0.3.52):
+
+- **Datahike shares one store.** An overlay opened on the root handle at a
+  commit made on a sibling fork's branch sees the sibling's write, and still
+  sees it after the sibling is discarded. For Datahike, `:open-at` can
+  always be the anchor, so overlays never stack.
+- **Geschichte overlays are separate workspaces.** Each one has its own
+  commit catalog. `overlay-at root-handle commit-on-sibling` fails with
+  "Unknown Geschichte historical snapshot". Here `:open-at` must be the
+  ancestor's holder, and that holder must still exist when the descendant
+  first writes. D5's default keeps it until the anchor settles. A Geschichte
+  overlay is a physical copy at the commit; check whether it outlives the
+  holder it was opened at.
+- **Convergent overlays (CRDT sets):** clones over one content-addressed
+  store, presumably like Datahike. Still to check.
+
+### D5. When a lazy branch may go away
+
+A lazy branch's commit can be the base of descendants that have not
+written yet. Deleting the branch ref is fine; collecting its commits is
+not, while such a descendant lives.
+
+- **Default: bulk at the anchor.** Lazy branches live until the anchor
+  settles, or until the owner prunes them explicitly (P1). That matches
+  F11, needs no reference counting, and bounds the window to one inference
+  or Run.
+- **P1: explicit prune.** `ygg/discard!` on a lazy record (`ygg/fork-of w`
+  finds it). Foerster knows its particle ancestry and can discard the branch
+  of a particle with no live descendant, at each resampling step. dvergr
+  discards an Attempt's branch when the Attempt is abandoned.
+- **Store GC** must treat commits named by live records (`:bases`,
+  `:derived-from` heads) as roots. To check that `datahike_cleanup` and the
+  Geschichte cleanup only delete refs and leave collection to a separate,
+  root-aware pass.
+
+Rejected for now: counting live descendants per lazy holder. It needs an
+engine notification per derived world (H2), and it would put a cost on
+every pure fork.
+
+### D6. Body access
+
+B7 stays: `system`, `view` and `write!` are host operations. Models reach
+them through offloaded work, as dvergr's IO tier does (H2/H3). Foerster adds
+small helpers that capture `(sp/current-world)` in the body and await an
+offload calling `ygg/view` / `ygg/write!` on that world.
+
+### H. Engine changes
+
+- **H1 (none, preferred).** D1–D6 need no engine change: heads ride in world
+  state, and lazy minting happens at the first `system` call.
+- **H2 (only if D5's counting is wanted).** A host-side derivation callback
+  `(on-derive parent child)`, queued as a completion item. Not proposed now.
+
+## Compatibility
+
+- **dvergr.** `ygg/fork!`, merge, discard, recover and the journal are
+  unchanged. Room, Run and Attempt forks are durable anchors. Particles
+  inside them branch lazily, are journaled through the anchor's
+  `:journal`, and are discarded with the Attempt or Run or explicitly. A
+  pure Attempt still makes no branch. Files: sandbox writes through
+  `workspace-write!` call `ygg/write!` on the particle world; a writing
+  particle gets its own Geschichte workspace on its first write. Open:
+  external binaries on the fallback allowlist need a physical directory,
+  and nested worktree mounts.
+- **F10 changes meaning.** "An unmanaged world resolves no store for
+  writing" becomes "an unmanaged world becomes lazily managed on its first
+  write, under its durable anchor". `view` of an unmanaged world reads at
+  the inherited `:head`. Spec §9 "Managed store settlement" and the
+  yggdrasil namespace doc need updating.
+
+## Formal impact
+
+`formal/src/spindel/layer2/settlement.clj` models one holder: register,
+seal, world done, host done, ack, delete, hooks. A lazy record is a `register`
+under the anchor that happens late, at the first write instead of at fork
+time. The existing rule "a racing fork registers before the seal or fails
+construction" already covers it. The anchor's deletion still waits for every
+registered child's acknowledgement. New obligation: a first write in a world
+whose anchor is sealed fails cleanly (`::fork-not-open`), and the write does
+not land. No layer-1 change.
+
+## Tests
+
+- A Foerster particle per system kind (g-set, Datahike, Geschichte):
+  - each writing particle sees its own writes;
+  - siblings and the caller do not;
+  - resampled copies inherit the head;
+  - a pure particle makes no branch;
+  - the caller is unchanged after inference;
+  - every lazy branch is discarded at inference end, or adopted with
+    `merge!`.
+- The races of D1: a write versus a fork cut, and an offload stamp versus
+  the next savepoint.
+- Crash recovery: kill between mint and discard; `recover!` from the journal
+  finds and discards the branch.
+- Fork-cost benchmark with a Datahike arm: writing versus pure particles.
+
+## Open questions
+
+1. W1 ordering: settled. `swap-world!` is synchronous host ingress and
+   returns the new state. In 2,000 runs of a task that stamped a value from
+   an offload and read it after resuming, every read saw it (REPL,
+   2026-12-18). Still to confirm against the spec's host-ingress rules (§5.0).
+2. Adoption: is adopting a particle `merge!` of its lazy record into the
+   anchor? Merging needs the record to be a direct child of the anchor,
+   which D3 guarantees.
+3. Should pure-reader worlds get a cheap `view` cache per head?
+4. ClojureScript: the layer's resolution and settlement are JVM-only. Do
+   lazy forks stay JVM-only too?
