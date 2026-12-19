@@ -32,7 +32,7 @@
         ;; independent of temporary parents (#30). A Maven version, so the
         ;; published pom carries it.
         ;; 0.3.52 includes adapter-defined exact checkpoint origins and preflight (#33).
-        org.replikativ/yggdrasil {:mvn/version "0.3.52"
+        org.replikativ/yggdrasil {:mvn/version "0.4.65"
                                   :exclusions [is.simm/partial-cps]}
         org.replikativ/hasch {:mvn/version "0.4.104"}}
 
@@ -124,7 +124,7 @@
   ;; Add to :jolt-test to run the Yggdrasil-backed diagnostics.
   :jolt-diagnostics
   {:extra-deps {org.replikativ/yggdrasil
-                {:mvn/version "0.3.52"
+                {:mvn/version "0.4.65"
                  :exclusions [is.simm/partial-cps crisptrutski/boot-cljs-test]}}}
 
   :cljs {:extra-paths ["test"]
