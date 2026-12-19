@@ -146,8 +146,13 @@ Checked in a REPL on 2026-12-18 (Spindel 5b7bc068, Yggdrasil 0.3.52):
   separate question: "an origin conveys neither authorization nor GC
   retention", so D5's root rule applies to Datahike commits named by
   `:head`.
-- **Convergent overlays (CRDT sets):** clones over one content-addressed
-  store, presumably like Datahike. Still to check.
+- **Other adapters.** Spindel pins Yggdrasil 0.3.52. Its adapters are
+  Datahike, Geschichte, Git, btrfs, ZFS, overlayfs, Dolt, lakeFS, Iceberg,
+  IPFS and podman. The convergent CRDT overlay is newer (0.4.x), and comes in
+  with the Yggdrasil bump. Rule for every adapter: `:head` must name a
+  store-level version that an overlay opened on the anchor can resolve, as
+  a checkpoint does. An adapter without one supports only first-generation
+  lazy branches. It refuses a base from a sibling with a clear error.
 
 ### D5. When a lazy branch may go away
 
