@@ -111,30 +111,41 @@ Consequences:
 - F11 still applies at the anchor. When the room, Run or caller world ends,
   every unsettled lazy branch under it is discarded.
 
-### D4. Where a branch opens is separate from where it settles
+### D4. Branches open on the anchor at a sibling's commit
 
 `branch!` today opens the overlay "over the immediate parent's handle", and
-the record's parent is that same holder. A lazy record separates the two:
-
-- **Settlement parent:** the durable anchor (D3).
-- **Open-at holder:** the nearest ancestor holder whose handle contains the
-  base commit. That is the anchor for a first-generation particle, and the
-  branched ancestor particle for a resampled descendant of a writer. It is
-  recorded as `:open-at` in the record.
+the record's parent is that same holder. A lazy record keeps both on the
+anchor: it settles there (D3), and its overlay opens on the anchor's handle
+at `:head`, which may be a commit made on a sibling's or ancestor's branch.
+That works because every overlay of a system shares the store, provided
+`:head` names a store-level version. Overlays therefore never stack per
+resampling generation.
 
 Checked in a REPL on 2026-12-18 (Spindel 5b7bc068, Yggdrasil 0.3.52):
 
 - **Datahike shares one store.** An overlay opened on the root handle at a
   commit made on a sibling fork's branch sees the sibling's write, and still
-  sees it after the sibling is discarded. For Datahike, `:open-at` can
-  always be the anchor, so overlays never stack.
-- **Geschichte overlays are separate workspaces.** Each one has its own
-  commit catalog. `overlay-at root-handle commit-on-sibling` fails with
-  "Unknown Geschichte historical snapshot". Here `:open-at` must be the
-  ancestor's holder, and that holder must still exist when the descendant
-  first writes. D5's default keeps it until the anchor settles. A Geschichte
-  overlay is a physical copy at the commit; check whether it outlives the
-  holder it was opened at.
+  sees it after the sibling is discarded.
+- **Geschichte: use checkpoint origins, not logical snapshots.** Each
+  workspace is a Datahike branch with its own logical commit catalog, so a
+  *logical* snapshot taken on a sibling is unknown at the root ("Unknown
+  Geschichte historical snapshot"). But all workspaces share one Datahike
+  store. A **checkpoint origin** `{:version 1 :kind :datahike :commit
+  <datahike-commit> :source {:store … :repository …}}`, taken on the
+  sibling's branch and passed as `{:checkpoint origin}`, opens from the root
+  handle. The resulting workspace:
+  - sees the sibling's committed files and its uncommitted worktree state;
+  - leaves the root unchanged;
+  - survives the sibling's discard.
+
+  Yggdrasil 0.3.52 and Geschichte main already support this. No Geschichte
+  change is needed. For Geschichte, `:head` is therefore the checkpoint
+  origin of the workspace's current Datahike commit. Missing: an exported helper that returns a system's
+  current checkpoint origin. The test builds it by hand, from
+  `d/commit-id`, the store identity and the repository id. Retention is a
+  separate question: "an origin conveys neither authorization nor GC
+  retention", so D5's root rule applies to Datahike commits named by
+  `:head`.
 - **Convergent overlays (CRDT sets):** clones over one content-addressed
   store, presumably like Datahike. Still to check.
 
