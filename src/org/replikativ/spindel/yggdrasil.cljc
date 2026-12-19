@@ -5,14 +5,25 @@
    caller makes durable.
 
    State. A world's state holds plain data only: `[::holder]`, the key of its
-   host entry, and `[::systems sid]` = `{:base b :meta m}` (`b` nil in the world
-   that registered the system and holds its canonical handle, else
-   `{:snapshot id}` or `{:checkpoint origin}`). Handles, overlays, policies and
-   settlement records live in host registries keyed by that holder key; a
-   world is *managed* when it is the world its holder entry names. An engine
-   fork the layer did not make inherits its parent's holder key and is
-   unmanaged: it reads its nearest managed ancestor's stores at their
-   recorded bases (`view`) and cannot resolve them for writing (`system`).
+   host entry, `[::anchor]` in a lazily managed world (below), and
+   `[::systems sid]` = `{:base b :head v :meta m}`: `b` nil in the world that
+   registered the system and holds its canonical handle, else `{:snapshot
+   id}` or `{:checkpoint origin}`; `v` the version the world sees, in the same
+   shape (the `:head` policy's `(f handle)`, by default the handle's snapshot
+   id), recorded at registration, at a branch, by `write!` and `sync-heads!`.
+   Handles, overlays, policies and settlement records live in host registries
+   keyed by that holder key; a world is *managed* when it is the world its
+   holder entry names.
+
+   An engine fork the layer did not make (`core/fork!`, savepoint instances
+   and copies) inherits its parent's state, so it reads every system at the
+   version recorded there at the fork (`view`). Its first write (`system`,
+   `write!`, `register!`, `fork!`) makes it managed lazily (F10): a
+   settlement record under its *anchor*, the nearest ancestor the layer made
+   with `fork!` or registered in, and an overlay at the inherited version on
+   the nearest handle of the anchor's line. Such a record settles by discard
+   only: its anchor's end or discard discards it (F11), or `discard!` of
+   `(fork-of w)`; a world that never writes pays nothing.
 
    Settlement records are host atoms (`Fork`'s `:record`), plain data plus a
    few closures under this namespace's keys. Statuses: `:open`, `:settling`,
@@ -307,14 +318,99 @@
     (throw (refusal ::fork-not-open (str op ": the fork's settlement is not open")
                     {:fork/id (:fork/id @rec) :status (:status @rec)}))))
 
+(defn- head-of
+  "The version handle `h` of `sid` is at, as a base: the `:head` policy's
+   `(f h)` (registered at `hk` or an ancestor), by default `{:snapshot id}`.
+   Nil when the system has no version a fork could open at."
+  [hk sid h]
+  (try (if-let [f (:head (policy-of hk sid))]
+         (f h)
+         (when (satisfies? yp/Snapshotable h)
+           (some->> (yp/snapshot-id h) str (hash-map :snapshot))))
+       (catch #?(:clj Throwable :cljs :default) _ nil)))
+
+(defn- stamp-head!
+  "Records in `w`'s state the version `w` sees of `sid` (`:head`): what an
+   engine fork made after this inherits and branches at (F10)."
+  [w hk sid h]
+  (when-let [head (head-of hk sid h)]
+    (engine/swap-world! w (fn [s] (if (get-in s [::systems sid])
+                                    (assoc-in s [::systems sid :head] head)
+                                    s)))))
+
+(defn- anchor-key
+  "The holder key of the durable world an unmanaged `w` settles under: the
+   nearest ancestor the layer made with `fork!` or registered in (F10)."
+  [state]
+  (or (::anchor state) (::holder state)))
+
+(defn- lazy-systems
+  "The systems a lazily managed world starts with: each at the version its
+   state records (`:head`, else its `:base`). A system with neither is left
+   out: it has no version to branch at."
+  [state]
+  (into {} (keep (fn [[sid {:keys [base head meta]}]]
+                   (when-let [b (or head base)] [sid {:base b :meta meta}])))
+        (::systems state)))
+
+(defn- lazy-holder!
+  "Makes the unmanaged world `w` managed on its first write (F10): a
+   settlement record under its anchor, with the anchor record's `:journal`
+   and `:before-cleanup`, at the versions `w`'s state records. Called under
+   `holder-lock` with `w` holding no holder of its own."
+  [w op]
+  (let [state (engine/world-state w)
+        ahk (anchor-key state)
+        ae (entry ahk)
+        aw (entry-world ae)]
+    (when-not (and ae aw (engine/descendant? w aw))
+      (throw (refusal ::no-managed-ancestor (str op ": the world's anchor is gone (F10)") {})))
+    (let [arec (:record @ae)
+          id (random-uuid)
+          syss (lazy-systems state)
+          rec (atom {:fork/id id :parent ahk :parent-fork (:fork-id @ae) :status :constructing
+                     :lazy? true :derived-from (::holder state)
+                     :parent-world-id (engine/world-id aw) :child-world-id (engine/world-id w)
+                     :plan nil :done #{} :cleaned #{} :children #{} :owner nil :meta nil
+                     ::journal (some-> arec deref ::journal)
+                     ::before-cleanup (some-> arec deref ::before-cleanup)})
+          hk (volatile! nil)]
+      (locking claim-lock
+        (when (or (:complete? @ae) (engine/complete-mark? aw))
+          (throw (refusal ::parent-ended (str op ": the anchor's world ended") {})))
+        (check-record-open! arec op)
+        (swap! ae assoc-in [:obligations id] (observe-progress! rec)))
+      (try
+        (let [k (vreset! hk (mint-holder! w id ahk rec))]
+          (swap! rec assoc :child k)
+          (swap! (entry k) assoc :systems syss)
+          (engine/swap-world! w assoc ::holder k ::anchor ahk)
+          (journal! rec :created (assoc @rec :status :open))
+          (locking claim-lock
+            (when (and arec (unsettled? (:fork/id @arec)))
+              (swap! arec update :children conj id))
+            (swap! rec assoc :status :open)
+            (swap! settlements assoc id rec))
+          k)
+        (catch #?(:clj Throwable :cljs :default) t
+          (when-let [k @hk]
+            (drop-holder! k)
+            #?(:clj (.remove ^java.util.Map world-holders w) :cljs (.delete world-holders w))
+            (try (engine/swap-world! w assoc ::holder (::holder state))
+                 (catch #?(:clj Throwable :cljs :default) _ nil)))
+          (locking claim-lock (swap! ae update :obligations dissoc id))
+          (signal-progress! ahk)
+          (throw t))))))
+
 (defn- holder-for-write!
-  "`w`'s own holder, minted when `w` has none; refused in an unmanaged world."
+  "`w`'s own holder: minted when `w` has none, lazily under its anchor in an
+   unmanaged world (F10)."
   [w op]
   (or (own-holder w)
       (locking holder-lock
         (or (own-holder w)
             (if (inherited-holder w)
-              (throw (refusal ::unmanaged-world (str op ": a world the layer did not make (F10)") {}))
+              (lazy-holder! w op)
               (let [hk (mint-holder! w nil nil nil)]
                 (engine/swap-world! w assoc ::holder hk)
                 hk))))))
@@ -344,7 +440,9 @@
         (throw (refusal ::already-registered "register!: the world already has this system" {:sid sid})))
       (swap! e #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] sys)))
       (if policy (swap! policies assoc [hk sid] policy) (swap! policies dissoc [hk sid])))
-    (try (engine/swap-world! w assoc-in [::systems sid] {:base nil :meta meta})
+    (try (let [head (head-of hk sid sys)]
+           (engine/swap-world! w assoc-in [::systems sid]
+                               (cond-> {:base nil :meta meta} head (assoc :head head))))
          (catch #?(:clj Throwable :cljs :default) t
            (locking claim-lock
              (swap! e #(-> % (update :systems dissoc sid) (update :handles dissoc sid)))
@@ -412,7 +510,11 @@
   [w]
   (if (own-holder w)
     w
-    (let [anc (entry-world (entry (inherited-holder w)))]
+    (let [state (try (engine/world-state w)
+                     (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+                       (if (released-ex? e) nil (throw e))))
+          anc (or (entry-world (entry (::holder state)))
+                  (entry-world (entry (anchor-key state))))]
       (when (and anc (engine/descendant? w anc)) anc))))
 
 (defn status
@@ -446,6 +548,9 @@
     (cond
       (= :settling st)
       (refusal ::settling "another settlement holds the fork" {:fork/id id :operation (:operation r)})
+      (and (:lazy? r) (#{:merge :transfer :partition} op))
+      (refusal ::lazy-fork (str (name op) ": a lazily managed world's branches are discarded, not settled (F10)")
+               {:fork/id id})
       (= :partitioned st)
       (refusal ::partitioned "the fork is partitioned: settle its leaves" {:fork/id id :leaves (:leaves r)})
       (#{:merged :discarded} st)
@@ -601,10 +706,25 @@
          (yp/overlay-at-checkpoint ph cp {:sync? true :mode :frozen})
          (yp/overlay-at ph (:snapshot base) {:sync? true})))
 
+     (defn- nearest-handle
+       "The handle of `sid` at `hk` or its nearest ancestor holder that has
+        one, branching none."
+       [hk sid]
+       (loop [k hk n 0]
+         (let [m (some-> (entry k) deref)]
+           (cond
+             (or (nil? m) (> n 10000)) (throw (unknown-system sid))
+             (get-in m [:handles sid]) (get-in m [:handles sid])
+             :else (recur (:parent m) (inc n))))))
+
      (defn- branch!
        "The first resolution of an inherited system in a fork: an owned
-        overlay at the recorded base, over the immediate parent's handle (F4).
-        Single-flight per holder and system."
+        overlay at the recorded base, over the immediate parent's handle (F4),
+        which branches the parent first if it has not. A lazily managed
+        world's overlay opens on the nearest handle of its anchor's line at
+        the version it inherited, which may be a commit of a sibling's branch
+        (F10): every overlay of a system shares its store. Single-flight per
+        holder and system."
        [hk sid]
        (let [e (entry hk)
              p (promise)
@@ -621,7 +741,9 @@
                (check-record-open! record "system")
                (when-not (entry parent)
                  (throw (refusal ::parent-ended "system: the parent's holder is gone" {:sid sid})))
-               (let [ph (resolve-system! parent sid)
+               (let [ph (if (and record (:lazy? @record))
+                          (nearest-handle parent sid)
+                          (resolve-system! parent sid))
                      ov (open-overlay ph base)
                      h (ovl/overlay-system ov)
                      ;; the settlement claim serializes with this install: a
@@ -644,6 +766,8 @@
                           (swap! e #(-> % (update :handles dissoc sid) (update :overlays dissoc sid)))
                           (try (yp/discard! ov) (catch Throwable _ nil))
                           (throw t))))
+                 (when-let [w (entry-world e)]
+                   (try (stamp-head! w hk sid h) (catch Throwable _ nil)))
                  (deliver p [h nil])
                  h))
              (catch Throwable t
@@ -662,9 +786,12 @@
        "The handle world `w` uses for system `sid`. In a fork the first call
         branches the store at the base recorded at the fork (an owned overlay
         over the immediate parent's handle, which branches the parent first if
-        it has not); later calls return the same handle. Refused in an
-        unmanaged world (F10), in a body or under a world's gate (B7), and for
-        an unbranched system of a fork whose settlement is not `:open`."
+        it has not); later calls return the same handle. In an unmanaged world
+        the first call makes it managed under its anchor and branches at the
+        version its state records (F10). Refused in a body or under a world's
+        gate (B7), and for an unbranched system of a fork whose settlement is
+        not `:open`. Write through `write!` (or call `sync-heads!`) so that
+        engine forks made afterwards see the write."
        [w sid]
        (host-only! "system")
        (if-let [hk (own-holder w)]
@@ -672,9 +799,35 @@
            (resolve-system! hk sid)
            (throw (refusal ::fork-not-open "system: the fork is settled and its world complete" {:sid sid})))
          (if (inherited-holder w)
-           (throw (refusal ::unmanaged-world "system: a world the layer did not make resolves no store for writing (F10)"
-                           {:sid sid}))
+           (do (when-not (get (lazy-systems (engine/world-state w)) sid)
+                 (throw (if (get-in (engine/world-state w) [::systems sid])
+                          (refusal ::no-frozen-base "system: the world records no version of this system (F10)" {:sid sid})
+                          (unknown-system sid))))
+               (resolve-system! (holder-for-write! w "system") sid))
            (throw (unknown-system sid)))))
+
+     (defn sync-heads!
+       "Records in `w`'s state the version each system handle `w` holds is
+        at, for engine forks made afterwards (F10). Needed after writes not
+        made through `write!`, e.g. directly on a registered handle."
+       [w]
+       (host-only! "sync-heads!")
+       (when-let [hk (own-holder w)]
+         (doseq [[sid h] (some-> (entry hk) deref :handles)]
+           (stamp-head! w hk sid h)))
+       nil)
+
+     (defn write!
+       "Calls `(f handle)` with the handle world `w` uses for `sid` (`system`),
+        then records the version the handle is at in `w`'s state, so engine
+        forks of `w` made afterwards inherit the write (F10). Returns what `f`
+        returns. A host operation (B7): a body reaches it through `offload`."
+       [w sid f]
+       (host-only! "write!")
+       (let [h (system w sid)
+             r (f h)]
+         (stamp-head! w (own-holder w) sid h)
+         r))
 
      (defn- as-of-base
        "A read-only view of `sid` at `base`, through the nearest holder from
@@ -692,10 +845,10 @@
      (defn view
        "A read-only view of system `sid` in world `w` that never branches: `w`'s
         handle when it has one, else the store at `w`'s recorded base (`as-of`).
-        An unmanaged world reads its nearest managed ancestor's store at the
-        base that ancestor recorded (F10); it is refused (`::no-frozen-base`)
-        when that ancestor registered the system itself, and a world with no
-        managed ancestor reads none."
+        An unmanaged world reads at the version its state recorded at its fork
+        (F10), never an ancestor's moving head; a world with no managed
+        ancestor reads none. A checkpoint version has no read-only view
+        (`::no-view`)."
        [w sid]
        (host-only! "view")
        (if-let [hk (own-holder w)]
@@ -704,18 +857,21 @@
                (if-let [s (get-in m [:systems sid])]
                  (as-of-base hk sid (:base s))
                  (throw (unknown-system sid)))))
-         (let [ihk (inherited-holder w)
-               anc (entry-world (entry ihk))]
+         (let [state (engine/world-state w)
+               ihk (::holder state)
+               ahk (anchor-key state)
+               anc (entry-world (entry ahk))]
            (when-not (and anc (engine/descendant? w anc))
              (throw (refusal ::no-managed-ancestor "view: the world has no managed ancestor (F10)" {:sid sid})))
-           (let [s (get-in (engine/world-state w) [::systems sid])]
+           (let [s (get-in state [::systems sid])
+                 version (or (:head s) (:base s))]
              (cond
                (nil? s) (throw (unknown-system sid))
-               (:base s) (as-of-base ihk sid (:base s))
-               ;; the ancestor registered the system: there is no frozen
-               ;; base, and its moving head is never read (F10, review 9)
+               ;; the version recorded at the fork, never an ancestor's
+               ;; moving head (F10, review 9)
+               version (as-of-base (if (entry ihk) ihk ahk) sid version)
                :else (throw (refusal ::no-frozen-base
-                                     "view: the managed ancestor recorded no base for this system (F10)"
+                                     "view: the world records no version of this system (F10)"
                                      {:sid sid})))))))
 
      (defn snapshot-ids
@@ -731,15 +887,15 @@
          (if-let [e (entry (own-holder w))]
            (let [{:keys [systems handles]} @e]
              (into {} (map (fn [[sid {:keys [base]}]] [sid (token handles sid base)])) systems))
-           (into {} (map (fn [[sid {:keys [base]}]] [sid (token {} sid base)]))
+           (into {} (map (fn [[sid {:keys [base head]}]] [sid (token {} sid (or head base))]))
                  (get (engine/world-state w) ::systems)))))
 
      ;; ------------------------------------------------------------------------
      ;; Forks
 
-     (defn- base-of [pe sid]
+     (defn- base-of [phk pe sid]
        (if-let [h (get-in pe [:handles sid])]
-         {:snapshot (str (yp/snapshot-id h))}
+         (or (head-of phk sid h) {:snapshot (str (yp/snapshot-id h))})
          (get-in pe [:systems sid :base])))
 
      (defn- check-base! [sid base]
@@ -805,12 +961,13 @@
                                                                init-state (assoc :init-state init-state))))
                          pm @pe
                          syss (into {} (map (fn [[sid {m :meta}]]
-                                              [sid {:base (or (get bases sid) (base-of pm sid)) :meta m}]))
+                                              [sid {:base (or (get bases sid) (base-of phk pm sid)) :meta m}]))
                                     (:systems pm))
                          hk (mint-holder! child id phk rec)]
                      (vreset! chk hk)
                      (swap! rec assoc :child hk :child-world-id (engine/world-id child))
-                     (engine/swap-world! child #(-> % (assoc ::holder hk) (assoc ::systems syss)))
+                     (engine/swap-world! child #(-> % (assoc ::holder hk) (dissoc ::anchor)
+                                                    (assoc ::systems (update-vals syss (fn [s] (assoc s :head (:base s)))))))
                      (swap! (entry hk) assoc :systems syss)
                      (journal! rec :created (assoc @rec :status :open))
                      ;; After successful journaling the admission must publish.

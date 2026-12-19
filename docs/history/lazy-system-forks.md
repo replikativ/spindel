@@ -1,6 +1,6 @@
 # Design draft: every fork forks its systems, lazily
 
-Status: draft for review (2026-12-18). Not normative. Touches
+Status: accepted 2026-12-18 and implemented on this branch (spec §9 "Engine forks of worlds with stores"). Not normative; kept as the design record. Touches
 `src/org/replikativ/spindel/yggdrasil.cljc` (the adapter, not engine core)
 and, if we pick option H2 below, one small engine extension point.
 

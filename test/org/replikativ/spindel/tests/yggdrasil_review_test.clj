@@ -245,14 +245,15 @@
       (is (= "child-b" (val-in b :x)))
       (done! w))))
 
-(deftest f9-an-engine-fork-of-the-registering-world-has-no-frozen-base
+(deftest f9-an-engine-fork-of-the-registering-world-reads-its-recorded-version
   (with-stores
     (let [kb (dh-system "kb")
           w (root [kb])]
       (put! kb :x "before")
+      (ygg/sync-heads! w)
       (let [u (core/fork! w)]
         (put! kb :x "after")
-        (is (= ::ygg/no-frozen-base (caught #(ygg/view u "kb"))) "NEGATIVE: it read the moving head")
+        (is (= "before" (val-in (ygg/view u "kb") :x)) "NEGATIVE: it read the moving head")
         (done! u w)))))
 
 (deftest f10-settled-children-leave-their-parents-record

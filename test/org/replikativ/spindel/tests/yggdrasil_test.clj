@@ -67,14 +67,20 @@
               (is (= "a" (val-in db :a)))
               (is (nil? (val-in db :b)) "the parent's write after the fork")
               (is (nil? (val-in db :c)) "NEGATIVE: the ancestor's live handle was read"))))
-        (testing "system, registration and layer forks are refused there"
-          (is (= ::ygg/unmanaged-world (caught #(ygg/system u "kb"))))
-          (is (= ::ygg/unmanaged-world (caught #(ygg/register! u (dh-system "x") {}))))
-          (is (= ::ygg/unmanaged-world (caught #(ygg/fork! u {})))))
-        (testing "an engine fork of the registering world has no frozen base to read"
+        (testing "an engine fork of the registering world reads the version recorded there"
           (is (identical? w (ygg/managed-ancestor r)))
-          (is (= ::ygg/no-frozen-base (caught #(ygg/view r "kb"))))
-          (is (= ::ygg/unmanaged-world (caught #(ygg/system r "kb")))))
+          (let [db (ygg/view r "kb")]
+            (is (nil? (val-in db :a)) "registered before the write, which was not recorded")
+            (is (nil? (val-in db :b)) "NEGATIVE: it read the moving head")))
+        (testing "a first write makes an engine fork managed lazily, under its anchor (F10)"
+          (let [h (ygg/system u "kb")
+                lf (ygg/fork-of u)]
+            (is (:lazy? (ygg/describe lf)))
+            (is (= (core/world-id c) (:parent-world-id (ygg/describe lf))) "its anchor is the layer fork")
+            (is (= "a" (val-in h :a)))
+            (is (nil? (val-in h :c)) "at the version recorded at the fork, not the ancestor's live handle")
+            (is (some? (ygg/register! u (dh-system "x") {})) "registration in a lazily managed world")
+            (is (ygg/fork-handle? (ygg/fork! u {})) "a layer fork of a lazily managed world")))
         (testing "a world with no managed ancestor resolves nothing"
           (let [fresh (core/world)]
             (is (nil? (ygg/managed-ancestor fresh)))
