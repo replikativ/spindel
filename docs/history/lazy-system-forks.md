@@ -104,8 +104,9 @@ The lineage between particles is kept only as data in the record
 Consequences:
 
 - Overlays never stack per resampling generation (D4).
-- A lazy record inherits the anchor record's policies: `:journal`,
-  `:locate`, `:before-cleanup`. dvergr's fork journal therefore gets a row,
+- A lazy record inherits the anchor record's `:meta` and `:journal` (and
+  `:locate` through the parent chain), not `:before-cleanup` or `:on-discard`,
+  which act on the anchor's runtime (dvergr review, 2026-12-18). dvergr's fork journal therefore gets a row,
   with locators, when a particle branches, before its first write lands, and
   `recover!` after a crash discards it like any other row.
 - F11 still applies at the anchor. When the room, Run or caller world ends,
@@ -246,3 +247,16 @@ not land. No layer-1 change.
 3. Should pure-reader worlds get a cheap `view` cache per head?
 4. ClojureScript: the layer's resolution and settlement are JVM-only. Do
    lazy forks stay JVM-only too?
+
+## Changes after review (2026-12-18)
+
+- dvergr: `:before-cleanup` closes the anchor room's runtime, so lazy records
+  must not inherit it; they inherit `:meta` (dvergr keys journal rows by it).
+- dvergr: a merge, transfer or partition of the anchor discards its lazy
+  children after its claim (reason `:parent-settled`) instead of refusing
+  with `::open-children`, so engine forks anywhere in a Run do not block its
+  merge.
+- W2 (watching handles) is dropped: neither the Datahike nor the Geschichte
+  adapter implements `Watchable`. Callers that write handles directly call
+  `sync-heads!` (optionally for one system); measured at about 12 µs per call
+  against about 2.3 ms per Datahike transaction (memory store).

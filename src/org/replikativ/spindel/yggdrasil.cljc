@@ -355,8 +355,9 @@
 
 (defn- lazy-holder!
   "Makes the unmanaged world `w` managed on its first write (F10): a
-   settlement record under its anchor, with the anchor record's `:journal`
-   and `:before-cleanup`, at the versions `w`'s state records. Called under
+   settlement record under its anchor, with the anchor record's `:meta` and
+   `:journal` (not its `:before-cleanup` or `:on-discard`, which act on the
+   anchor's runtime), at the versions `w`'s state records. Called under
    `holder-lock` with `w` holding no holder of its own."
   [w op]
   (let [state (engine/world-state w)
@@ -371,9 +372,12 @@
           rec (atom {:fork/id id :parent ahk :parent-fork (:fork-id @ae) :status :constructing
                      :lazy? true :derived-from (::holder state) :scope (::scope state)
                      :parent-world-id (engine/world-id aw) :child-world-id (engine/world-id w)
-                     :plan nil :done #{} :cleaned #{} :children #{} :owner nil :meta nil
-                     ::journal (some-> arec deref ::journal)
-                     ::before-cleanup (some-> arec deref ::before-cleanup)})
+                     :plan nil :done #{} :cleaned #{} :children #{} :owner nil
+                     ;; the anchor's data and journal, so the caller's rows find
+                     ;; a lazy branch; not its `:before-cleanup` or `:on-discard`,
+                     ;; which act on the anchor's own runtime
+                     :meta (some-> arec deref :meta)
+                     ::journal (some-> arec deref ::journal)})
           hk (volatile! nil)]
       (locking claim-lock
         (when (or (:complete? @ae) (engine/complete-mark? aw))
@@ -531,8 +535,14 @@
 ;; ---------------------------------------------------------------------------
 ;; Settlement records: claims and transitions
 
-(defn- unsettled-children [r]
+(defn- unblocking-children [r]
   (keep #(get @settlements %) (:children r)))
+
+(defn- blocking-children
+  "The unsettled children that block a merge, transfer or partition of `r`:
+   lazy ones do not, they are discarded once the claim holds (F10)."
+  [r]
+  (remove #(:lazy? @%) (unblocking-children r)))
 
 (defn- claim-refusal
   "Why `op` cannot claim record `r` (nil when it can)."
@@ -566,10 +576,10 @@
       (and (#{:merge :transfer :partition} op)
            (some #(= :constructing (:status @%)) (vals (:obligations @(entry (:child r))))))
       (refusal ::open-children "a fork of this fork is under construction" {:fork/id id})
-      (and (#{:merge :transfer :partition} op) (seq (unsettled-children r)))
+      (and (#{:merge :transfer :partition} op) (seq (blocking-children r)))
       (refusal ::open-children "the fork has unsettled forks: settle them first (F4)"
-               {:fork/id id :children (mapv #(:fork/id @%) (unsettled-children r))})
-      (and (= :discard op) (not internal?) (some #(= :settling (:status @%)) (unsettled-children r)))
+               {:fork/id id :children (mapv #(:fork/id @%) (blocking-children r))})
+      (and (= :discard op) (not internal?) (some #(= :settling (:status @%)) (unblocking-children r)))
       (refusal ::children-settling "a fork of this fork is settling" {:fork/id id})
       (and (#{:transfer :partition} op) (not (some-> (entry (:child r)) entry-world engine/complete-mark?)))
       (refusal ::runtime-live (str (name op) ": the fork's runtime has not ended") {:fork/id id}))))
@@ -825,15 +835,18 @@
          w))
 
      (defn sync-heads!
-       "Records in `w`'s state the version each system handle `w` holds is
-        at, for engine forks made afterwards (F10). Needed after writes not
-        made through `write!`, e.g. directly on a registered handle."
-       [w]
-       (host-only! "sync-heads!")
-       (when-let [hk (own-holder w)]
-         (doseq [[sid h] (some-> (entry hk) deref :handles)]
-           (stamp-head! w hk sid h)))
-       nil)
+       "Records in `w`'s state the version each system handle `w` holds (or
+        only `sid`'s) is at, for engine forks made afterwards (F10). Needed
+        after writes not made through `write!`, e.g. directly on a registered
+        handle: one snapshot id and one world-state write per system."
+       ([w] (sync-heads! w nil))
+       ([w sid]
+        (host-only! "sync-heads!")
+        (when-let [hk (own-holder w)]
+          (doseq [[k h] (some-> (entry hk) deref :handles)
+                  :when (or (nil? sid) (= sid k))]
+            (stamp-head! w hk k h)))
+        nil))
 
      (defn write!
        "Calls `(f handle)` with the handle world `w` uses for `sid` (`system`),
@@ -1381,6 +1394,14 @@
              [:precheck-refused (refusal ::precheck-refused "merge: the precheck refused" {}) {}]))
          (catch Throwable t [:precheck t {}])))
 
+     (defn- discard-lazy-children!
+       "Discards the lazily managed children of a record a merge, transfer or
+        partition claimed (F10/F11): they settle by discard only."
+       [rec]
+       (doseq [c (filter #(:lazy? @%) (unblocking-children @rec))]
+         (try (parent-ended! c :parent-settled)
+              (catch Throwable _ nil))))
+
      (defn- run-merge! [fork opts]
        (let [rec (:record fork)
              child (:world fork)]
@@ -1441,6 +1462,7 @@
          (if (= :merged (:status @rec))
            (status fork)
            (do (claim! rec :merge opts)
+               (discard-lazy-children! rec)
                (swap! rec assoc ::resume (select-keys opts [:guard :close :on-merge :deadline-ms :force?]))
                (run-merge! fork opts)))))
 
@@ -1449,7 +1471,7 @@
                         (doseq [child (some-> (entry (:child @rec)) deref :obligations vals)
                                 :when (= :constructing (:status @child))]
                           (swap! child assoc ::parent-ended :parent-discarded))
-                        (vec (unsettled-children @rec)))]
+                        (vec (unblocking-children @rec)))]
          (doseq [c children]
            (try (parent-ended! c :parent-discarded)
                 (catch Throwable _ nil)))))
@@ -1683,6 +1705,7 @@
          (if (and (= :transferred (:status r)) (= owner (:owner r)))
            fork
            (do (claim! rec :transfer opts)
+               (discard-lazy-children! rec)
                (if-not (parent-live? @rec)
                  (let [ex (refused-ex rec :parent-ended nil {})]
                    (swap! rec assoc ::parent-ended :parent-ended)
@@ -1737,7 +1760,8 @@
                                {:unknown (remove all named) :omitted (remove (set named) all)})))
              ;; the leaves inherit the record this call claimed (its status
              ;; and owner), not the one read before the claim (review 1)
-             (let [claimed (claim! rec :partition opts)]
+             (let [claimed (claim! rec :partition opts)
+                   _ (discard-lazy-children! rec)]
                (when-not (parent-live? @rec)
                  (let [ex (refused-ex rec :parent-ended nil {})]
                    (swap! rec assoc ::parent-ended :parent-ended)
@@ -1793,7 +1817,7 @@
      [fork]
      (host-only! "abandon!")
      (letfn [(abandon-rec! [rec]
-               (doseq [c (unsettled-children @rec)] (abandon-rec! c))
+               (doseq [c (unblocking-children @rec)] (abandon-rec! c))
                (let [hk (:child @rec)]
                  (locking claim-lock
                    (let [r @rec st (:status r) id (:fork/id r)]

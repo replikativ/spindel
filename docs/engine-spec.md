@@ -2862,7 +2862,9 @@ Its first write registers a settlement record late, under its *anchor*:
 the nearest ancestor that a layer `fork!` made or that registered the
 system. This is the racing-fork rule above, with the record admitted at
 first write instead of at construction. The record inherits the anchor
-record's journal and pre-cleanup action, and it settles by discard only.
+record's meta and journal, not its pre-cleanup or discard actions, and it
+settles by discard only. A merge, transfer or partition of the anchor
+discards its lazy children once its claim holds; they never block it.
 The anchor's end or discard discards it, like any child (F11), and so does the end of a world marked with `scope!` that the fork derives from. The fork's
 overlay opens on the nearest handle of the anchor's line, at the inherited
 version. Every overlay of a system shares its store, so that version may

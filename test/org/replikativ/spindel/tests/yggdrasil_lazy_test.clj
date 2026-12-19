@@ -88,27 +88,34 @@
     (let [kb (dh-system "kb")
           w (root [kb])
           journal (atom [])
-          af (ygg/fork! w {:journal #(swap! journal conj %)})
+          cleanups (atom [])
+          af (ygg/fork! w {:meta {:room :r1}
+                           :journal #(swap! journal conj %)
+                           :before-cleanup #(swap! cleanups conj %)})
           a (:world af)
           ps (vec (repeatedly 3 #(core/fork! a)))]
       (put-via! (ps 0) "kb" :x "0")
       (put-via! (ps 2) "kb" :x "2")
       (let [lazy (filter #(= :created (:event %)) @journal)]
-        (testing "a lazy record journals through its anchor's hook"
+        (testing "a lazy record journals through its anchor's hook, with its meta"
           (is (= 3 (count lazy)) "the anchor's own row and two lazy rows")
           (is (= 2 (count (filter :lazy? lazy))))
+          (is (every? #(= {:room :r1} (:meta %)) lazy))
           (is (every? #(get-in % [:locators "kb" :base]) (filter :lazy? lazy)))))
       (testing "the anchor did not branch"
         (is (nil? (get-in (ygg/locators af) ["kb" :branch]))))
       (testing "a pure fork made no record"
         (is (nil? (ygg/fork-of (ps 1)))))
-      (testing "discarding the anchor discards every lazy branch"
-        (let [fs (keep ygg/fork-of ps)]
-          (is (= ::ygg/open-children (caught #(ygg/merge! af {}))) "NEGATIVE: merged over open lazy branches")
+      (let [fs (keep ygg/fork-of ps)]
+        (testing "a merge of the anchor discards its lazy branches first"
           (apply done! ps)
-          (ygg/discard! af {})
-          (is (eventually #(every? (fn [f] (= :discarded (st f))) fs)))
-          (is (some #(and (:lazy? %) (= :discarded (:event %))) @journal))))
+          (is (= :merged (:status (ygg/merge! af {}))))
+          (is (every? #(= :discarded (st %)) fs))
+          (is (every? #(= :parent-settled (:reason (ygg/status %))) fs))
+          (is (some #(and (:lazy? %) (= :discarded (:event %))) @journal)))
+        (testing "the anchor's :before-cleanup ran for the anchor only"
+          (is (eventually #(seq @cleanups)))
+          (is (= #{(:id af)} (set (map :fork/id @cleanups))))))
       (done! w))))
 
 (deftest a-body-writes-through-offload
