@@ -369,7 +369,7 @@
           id (random-uuid)
           syss (lazy-systems state)
           rec (atom {:fork/id id :parent ahk :parent-fork (:fork-id @ae) :status :constructing
-                     :lazy? true :derived-from (::holder state)
+                     :lazy? true :derived-from (::holder state) :scope (::scope state)
                      :parent-world-id (engine/world-id aw) :child-world-id (engine/world-id w)
                      :plan nil :done #{} :cleaned #{} :children #{} :owner nil :meta nil
                      ::journal (some-> arec deref ::journal)
@@ -805,6 +805,24 @@
                           (unknown-system sid))))
                (resolve-system! (holder-for-write! w "system") sid))
            (throw (unknown-system sid)))))
+
+     (defn scope!
+       "Scopes the lazy branches made in engine forks of `w` to `w`'s
+        lifetime: when `w` completes, every unsettled record lazily made in a
+        world forked from `w` after this call is discarded (F11, with reason
+        `:scope-ended`), whatever its anchor. For a short-lived world many
+        forks derive from, such as one inference's frozen caller fork. Not a
+        host operation: callable wherever `w` may be forked. Returns `w`."
+       [w]
+       (let [id (random-uuid)]
+         (engine/swap-world! w assoc ::scope id)
+         (engine/on-complete
+          w (fn []
+              (run-later!
+               #(doseq [rec (records-where :scope id)]
+                  (try (parent-ended! rec :scope-ended)
+                       (catch Throwable _ nil))))))
+         w))
 
      (defn sync-heads!
        "Records in `w`'s state the version each system handle `w` holds is

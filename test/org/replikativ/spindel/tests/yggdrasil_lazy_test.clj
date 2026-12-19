@@ -159,3 +159,24 @@
         (is (nil? (text-in ws "p.txt")))
         (is (nil? (text-in ws "c.txt")))
         (done! c w)))))
+
+(deftest a-scope-discards-the-lazy-branches-of-its-forks
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          s (ygg/scope! (core/fork! w))
+          ps (vec (repeatedly 3 #(core/fork! s)))
+          _ (put-via! (ps 0) "kb" :x "0")
+          _ (put-via! (ps 1) "kb" :x "1")
+          fs (keep ygg/fork-of ps)
+          outside (core/fork! w)]
+      (put-via! outside "kb" :x "outside")
+      (is (= 2 (count fs)))
+      (is (every? #(= :open (st %)) fs))
+      (done! s)
+      (testing "the scope's end discards the lazy branches made under it"
+        (is (eventually #(every? (fn [f] (= :discarded (st f))) fs))))
+      (testing "a lazy branch outside the scope stays"
+        (is (= :open (st (ygg/fork-of outside)))))
+      (done! outside w))))

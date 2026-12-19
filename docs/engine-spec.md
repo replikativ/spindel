@@ -2863,7 +2863,7 @@ the nearest ancestor that a layer `fork!` made or that registered the
 system. This is the racing-fork rule above, with the record admitted at
 first write instead of at construction. The record inherits the anchor
 record's journal and pre-cleanup action, and it settles by discard only.
-The anchor's end or discard discards it, like any child (F11). The fork's
+The anchor's end or discard discards it, like any child (F11), and so does the end of a world marked with `scope!` that the fork derives from. The fork's
 overlay opens on the nearest handle of the anchor's line, at the inherited
 version. Every overlay of a system shares its store, so that version may
 lie on a sibling's or an ended ancestor's branch. Such a version must
