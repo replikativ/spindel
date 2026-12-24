@@ -468,7 +468,8 @@
    (defn- jolt-free-variables [enclosing body]
      ;; Analyze the body as a closure over the actual enclosing locals.
      (let [ctx (jolt-host/ctx-for-ns (str (ns-name *ns*)))
-           ast (jolt-ana/analyze-in ctx (list 'fn* [] body) {} (map name enclosing))]
+           ast (jolt-ana/analyze ctx (list 'fn* [] body)
+                                 {:locals (into #{} (map name) enclosing)})]
        (into #{} (comp (map symbol) (filter enclosing)) (:free-names ast))))
    :clj
    (defn- clj-free-variables
