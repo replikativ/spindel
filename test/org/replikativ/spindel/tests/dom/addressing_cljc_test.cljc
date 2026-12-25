@@ -10,6 +10,7 @@
             [org.replikativ.spindel.core :as core :refer [spin task track await]]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.impl.dom.addressing :as addr]
+            [org.replikativ.spindel.impl.hash :as h]
             [org.replikativ.spindel.dom.elements :as el]
             [org.replikativ.spindel.tests.dom.addressing-fixture :as fx]
             #?(:clj [org.replikativ.spindel.testing.verify :as verify]))
@@ -439,3 +440,34 @@
                  (is (= [1 {:k "old"} :local :awaited 3 {:k "new"} 4] @out) "each var read where it was written")
                  (replace-table! {:k "old"})
                  (done)))))))
+
+(deftest remembered-addresses-are-the-hashes
+  ;; Values that are equal, or print alike, and hash apart. Each address is
+  ;; the hash of its inputs whatever was asked before, also after more
+  ;; addresses than are remembered.
+  (let [values [nil 0 (* -1 0) 1 -1 1.5 "" "1" "a" ":a" "s1:a" :a :a/b (keyword nil "a/b") "a/b" 'a true false
+                [] '() [1] '(1) (seq [1]) [[1] 2] [1 [2]] [1 2] (subvec [0 1 2] 1) #{1} {:a 1}
+                [nil 1] ["a" "b"] ["a1:b"] (first {1 2})
+                #uuid "10000000-0000-4000-8000-000000000001" "10000000-0000-4000-8000-000000000001"]
+        locs [{:file "a" :line 1 :column 2} {:file "a" :line 12 :column nil} {:file "a" :line nil :column 12}
+              {:file "a" :line 1 :column 2 :end 3} {:line 1 :column 2} {:file "a" :line 1 :col 2}]
+        check (fn []
+                (doseq [x values]
+                  (is (= (str "slot-" (h/content-hash [3 x])) (addr/sub-slot 3 x)))
+                  (is (= (keyword (str "keyed-" (h/content-hash [:p :keyed x]))) (addr/keyed-child-address :p x)))
+                  (doseq [loc locs]
+                    (is (= (keyword (str "el-" (h/content-hash [loc x 0]))) (addr/element-address loc x 0)))
+                    (is (= (keyword (str "el-" (h/content-hash [loc :p x]))) (addr/element-address loc :p x))))))]
+    (check)
+    (check)
+    #?(:cljs (do (dotimes [i 20000] (addr/sub-slot :rollover i)) (check)))))
+
+#?(:cljs
+   (deftest an-update-does-not-hash-again
+     ;; The same keyword object, so it was not computed twice: the inputs the
+     ;; element macros, `for` and `ifor-each` pass.
+     (let [loc (fn [] {:file "a.cljs" :line 14 :column 16})]
+       (doseq [slot [0 1 "slot-a" nil] parent [nil :el-a]]
+         (is (identical? (addr/element-address (loc) parent slot) (addr/element-address (loc) parent slot))))
+       (doseq [k [0 7 "3:4" :a #uuid "10000000-0000-4000-8000-000000000001" [1 "b"]]]
+         (is (identical? (addr/keyed-child-address :el-a k) (addr/keyed-child-address :el-a k)))))))

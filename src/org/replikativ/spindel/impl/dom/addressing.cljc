@@ -31,24 +31,81 @@
             #?(:clj [clojure.string :as str])
             #?(:clj [replikativ.logging :as log])))
 
+;; ---------------------------------------------------------------------------
+;; Known addresses (JavaScript)
+;;
+;; A rerun asks for the addresses of the previous one again, and a SHA-256
+;; per element dominates an update there. Only what the name below tells apart
+;; exactly is remembered: Clojure equality does not suffice, a list equals a
+;; vector and hashes differently.
+
+#?(:cljs
+   (defn- exact-name
+     "A string that names the hashed value `x` exactly, or nil when `x` holds
+      anything but nil, strings, keywords, integers, booleans, UUIDs and
+      vectors of these."
+     [x]
+     (cond
+       (nil? x) "_"
+       (string? x) (str "s" (.-length x) ":" x)
+       (keyword? x) (let [q (namespace x) n (name x)]
+                      (str "k" (if (nil? q) "" (str (.-length q))) ":" q (.-length n) ":" n))
+       (number? x) (when (js/Number.isSafeInteger x) (str "n" x ";"))
+       (boolean? x) (if x "t" "f")
+       (uuid? x) (str "u" (.-uuid x) ";")
+       (vector? x)
+       (reduce (fn [acc e] (if-some [n (exact-name e)] (str acc n) (reduced nil)))
+               (str "v" (count x) ":") x)
+       :else nil)))
+
+#?(:cljs (def ^:private ^:const generation-size 8192))
+#?(:cljs (def ^:private young (volatile! (js/Map.))))
+#?(:cljs (def ^:private old (volatile! (js/Map.))))
+
+#?(:cljs
+   (defn- remembered
+     "`(make)`, or its earlier result for `name` (nil: not remembered). Holds at
+      most two generations: a full one replaces the older, and a hit there
+      carries over."
+     [name make]
+     (if (nil? name)
+       (make)
+       (let [hit (.get @young name)]
+         (if (some? hit)
+           hit
+           (let [v (or (.get @old name) (make))]
+             (when (>= (.-size @young) generation-size)
+               (vreset! old @young)
+               (vreset! young (js/Map.)))
+             (.set @young name v)
+             v))))))
+
 (defn ^:no-doc element-address
   "The address of the element at source location `loc` (a map of :file
    :line :column) under `parent` (an address, nil at the root) in `slot`."
   [loc parent slot]
-  (keyword (str "el-" (h/content-hash [loc parent slot]))))
+  (let [make #(keyword (str "el-" (h/content-hash [loc parent slot])))]
+    #?(:clj (make)
+       :cljs (remembered (when (and (= 3 (count loc)) (contains? loc :file) (contains? loc :line) (contains? loc :column))
+                           (some->> (exact-name [(:file loc) (:line loc) (:column loc) parent slot]) (str "el")))
+                         make))))
 
 (defn ^:no-doc keyed-child-address
   "The address of a child keyed by `k` under `parent`: independent of its
    position."
   [parent k]
-  (keyword (str "keyed-" (h/content-hash [parent :keyed k]))))
+  (let [make #(keyword (str "keyed-" (h/content-hash [parent :keyed k])))]
+    #?(:clj (make)
+       :cljs (remembered (some->> (exact-name [parent k]) (str "keyed")) make))))
 
 (defn ^:no-doc sub-slot
   "A slot under `slot` told apart by `x` (an item index, a read count):
    a string, compared by value where a computation captures it (a
    capture is compared by identity or as a scalar)."
   [slot x]
-  (str "slot-" (h/content-hash [slot x])))
+  (let [make #(str "slot-" (h/content-hash [slot x]))]
+    #?(:clj (make)
+       :cljs (remembered (some->> (exact-name [slot x]) (str "slot")) make))))
 
 (defn ^:no-doc check-keys!
   "Throws unless the item keys `ks` of a keyed list are distinct and
