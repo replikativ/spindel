@@ -59,4 +59,21 @@ To bound an SCI adapter activation's elapsed time at SCI polling points, set `:s
 
 A hard abort can skip or truncate interpreted finalizers. Effects already performed persist. The budget applies to elapsed time at polling points and does not limit memory allocation.
 
+## Around each activation
+
+A task's code runs in several activations, on whichever thread resumes it. To account for what it uses, pass `:around` to `install!`: `(fn [world interpreter run] ...)` is called for each activation and must call `(run)` once, on the same thread, and return its value.
+
+```clojure
+;; no-check: needs the :sci alias
+(def nanos (atom {}))
+
+(ssci/install! ctx
+               {:around (fn [w _interpreter run]
+                          (let [t (System/nanoTime)]
+                            (try (run)
+                                 (finally (swap! nanos update w (fnil + 0) (- (System/nanoTime) t))))))})
+```
+
+It runs under the world gate, so it must not wait for another turn of the world. When one task's code runs another's directly, the calls nest.
+
 See [World scopes](world-scopes.md) for ownership and cleanup in the host.

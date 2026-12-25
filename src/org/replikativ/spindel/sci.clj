@@ -331,7 +331,7 @@
                     (let [target (select cfg w ctx)
                           run (sci/continuation-context-fn (sci/retarget-continuation-context cc target)
                                                            (fn [] (vreset! entered true) (force-all (f))))]
-                      (run))
+                      (if-let [around (:around @cfg)] (around w target run) (run)))
                     (catch Throwable t
                       (cond (aget a 5) a          ; aborted: abandoned below
                             @entered (throw (unwrap t))
@@ -878,6 +878,12 @@
    - `:on-abandon` – called once, off the gate, with `{:world :run-id
      :regions :budget-ms}` when an activation is hard-aborted (`:regions`:
      how many open finally regions were closed without their finalizers).
+   - `:around` – `(around world interpreter run)` runs every activation: it
+     calls `(run)` once, on this thread, and returns its value or throws
+     what it throws. For a host that observes what interpreted code uses
+     where it runs, such as thread or heap accounting. Under the world's
+     gate, like `:select`. An activation nested on the stack (another run's)
+     nests its own call. When it throws before `run`, the run is refused.
 
    Code then acts in the world the host selects (`core/with-world`) or, inside a
    body, in the world of the slice. The retired namespaces
@@ -886,7 +892,7 @@
    names, each with the current spelling; `eval-string` rejects a program
    that names one before evaluating any form."
   ([ctx] (install! ctx {}))
-  ([ctx {:keys [select effects slice-budget-ms on-abandon] :as opts}]
+  ([ctx {:keys [select effects slice-budget-ms on-abandon around] :as opts}]
    (lineage ctx)
    (when (::config @(:env ctx))
      (throw (ex-info "spindel.sci is already installed in this SCI context" {:type ::installed})))
@@ -900,7 +906,9 @@
                      {:type ::invalid-options})))
    (when-not (or (nil? on-abandon) (ifn? on-abandon))
      (throw (ex-info ":on-abandon is nil or a function" {:type ::invalid-options})))
-   (let [cfg (atom {:select select :effects {} :slice-budget-ms slice-budget-ms :on-abandon on-abandon})
+   (when-not (or (nil? around) (ifn? around))
+     (throw (ex-info ":around is nil or a function" {:type ::invalid-options})))
+   (let [cfg (atom {:select select :effects {} :slice-budget-ms slice-budget-ms :on-abandon on-abandon :around around})
          a (abi cfg ctx)
          ms (macros cfg a)]
      (swap! cfg assoc :abi a)
