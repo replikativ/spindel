@@ -188,3 +188,42 @@
        (with-redefs-fn {#'cache/flatten-slot (fn [slot] (swap! steps inc) (flatten-slot slot))}
          #(commit/commit-update! discharge store tree tree))
        (is (<= @steps (* 4 n)) (str @steps " slot flattenings for " n " slots")))))
+
+(defn- next-int [seed n] (let [s (mod (+ (* 1103515 @seed) 12345) 2147483)] (vreset! seed s) (mod s n)))
+
+(defn- random-tree
+  "A tree over distinct addresses of `pool`, which reuses some subtrees of
+   `old` as the identical value, in place or moved."
+  [seed pool old]
+  (let [used (volatile! #{})
+        subtrees (vec (filter dom-core/vnode? (tree-seq dom-core/vnode? #(mapcat (fn [s] (cache/flatten-slot s)) (:slots %)) old)))
+        claim! (fn [] (let [a (nth pool (next-int seed (count pool)))] (when-not (@used a) (vswap! used conj a) a)))
+        build (fn build [depth]
+                (let [kept (when (seq subtrees) (nth subtrees (next-int seed (count subtrees)))) addrs (when kept (commit/tree-addrs kept))]
+                  (if (and kept (zero? (next-int seed 3)) (not-any? @used addrs))
+                    (do (vswap! used into addrs) kept)
+                    (when-let [a (claim!)]
+                      (apply vn :div a
+                             (for [_ (range (if (pos? depth) (next-int seed 4) 0))]
+                               (case (next-int seed 5)
+                                 0 nil
+                                 1 (dom-text "t")
+                                 2 (when-let [f (claim!)]
+                                     (let [items (vec (keep (fn [_] (build (dec depth))) (range (next-int seed 4))))]
+                                       (assoc (frag/keyed-fragment items nil) :addr f :keys (mapv :addr items))))
+                                 (build (dec depth)))))))))]
+    (loop [] (or (build 3) (recur)))))
+
+(deftest retiring-skips-only-what-both-trees-hold
+  (testing "the dead addresses are the full difference, however the trees
+            share, move and drop subtrees"
+    (let [seed (volatile! 7) pool (mapv #(keyword (str "el-" %)) (range 60))]
+      (loop [n 0 prev (random-tree seed pool nil) shared 0]
+        (if (= n 1500)
+          (is (< 50 shared) "the trees do share subtrees")
+          (let [new' (random-tree seed pool prev)
+                {:keys [discharge]} (mock/make-mock)
+                expected (reduce disj (commit/tree-addrs prev) (commit/tree-addrs new'))
+                dead (set (commit/retire-dead! discharge (cache/new-store) prev new'))]
+            (when (not= expected dead) (is (= expected dead) (str "pair " n)))
+            (recur (inc n) new' (cond-> shared (some (set (map :value (:slots prev))) (filter :addr (map :value (:slots new')))) inc))))))))

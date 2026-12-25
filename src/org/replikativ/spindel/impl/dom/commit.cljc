@@ -106,13 +106,38 @@
 
     :else #{}))
 
+(defn- changed-addrs
+  "Adds to [before after] the addresses `prev` and `new` claim, without the
+   subtrees both hold as the identical value: an address claimed there is
+   claimed by both. Pairs elements of one address slot by slot and keyed
+   items by address; everything unpaired is walked in full."
+  [[before after :as acc] prev new]
+  (let [addr (fn [x] (when (or (frag/keyed-fragment? x) (vnode/vnode? x)) (:addr x)))
+        pair (fn [acc prevs news]
+               (let [olds (into {} (keep (fn [x] (when-let [a (addr x)] [a x]))) prevs)
+                     kept (into #{} (comp (keep addr) (filter olds)) news)
+                     acc (reduce (fn [acc x] (if (kept (addr x)) acc (changed-addrs acc x nil))) acc prevs)]
+                 (reduce (fn [acc x] (changed-addrs acc (when-let [a (addr x)] (olds a)) x)) acc news)))]
+    (cond
+      (identical? prev new) acc
+      (nil? new) [(into before (tree-addrs prev)) after]
+      (nil? prev) [before (into after (tree-addrs new))]
+      (or (nil? (addr new)) (not= (addr prev) (addr new))) [(into before (tree-addrs prev)) (into after (tree-addrs new))]
+      (and (frag/keyed-fragment? prev) (frag/keyed-fragment? new))
+      (pair acc (frag/fragment-items prev) (frag/fragment-items new))
+      (and (vnode/vnode? prev) (vnode/vnode? new))
+      (let [values #(into [] (comp (remove (fn [s] (= :nil (:type s)))) (map :value)) (vnode-slots %))]
+        (pair acc (values prev) (values new)))
+      :else [(into before (tree-addrs prev)) (into after (tree-addrs new))])))
+
 (defn ^:no-doc retire-dead!
   "After a commit: every address `prev-vdom` claimed that `new-vdom` does
    not is dead; its caches and its registry entry go. Returns the dead
    addresses."
   [discharge store prev-vdom new-vdom]
   (when prev-vdom
-    (let [dead (clojure.set/difference (tree-addrs prev-vdom) (tree-addrs new-vdom))]
+    (let [[before after] (changed-addrs [#{} #{}] prev-vdom new-vdom)
+          dead (clojure.set/difference before after)]
       (doseq [a dead]
         (cache/evict! store a)
         (disch/remove-element! discharge a))

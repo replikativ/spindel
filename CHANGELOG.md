@@ -11,6 +11,11 @@ fill it. Check host write outcomes, since full destinations refuse
 writes. Pass `{:capacity :unbounded}` to either constructor to keep
 the previous behavior. See [Backpressure](docs/backpressure.md).
 
+An update no longer walks the parts of the page it left alone. After a
+commit the addresses that disappeared are found by comparing only the
+subtrees that changed, instead of collecting every address of the old and
+the new tree.
+
 More of Clojure's sequence library on positions: `remove`, `drop-while`,
 `take-nth`, `interpose`, `map-indexed`, `keep-indexed`, `distinct`,
 `partition-by` and `replace`, each also a transducer (Stage) with one argument
