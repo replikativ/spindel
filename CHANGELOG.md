@@ -20,6 +20,9 @@ fewer; `partition`, `partition-all` with a step, `take-last`, `drop-last`,
 refused, with `:reason :step` for a step. As in clojure.core, a transducer
 whose output a later stop refuses keeps no input, so it flushes nothing.
 
+In the browser, an update reuses the element addresses of earlier ones
+instead of hashing every element again. Addresses keep their values.
+
 ## 0.2.203 (2026-12-08)
 
 0.2 replaces the execution-context runtime of 0.1.x with a new engine built
