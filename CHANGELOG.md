@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+`org.replikativ.spindel.sci/install!` takes `:around`, a host function called
+around every activation of interpreted code, so that a host can account for the
+time or memory of a task on whichever thread it runs.
+
 **Breaking change for producers.** `(sp/mailbox)` now defaults to
 rendezvous (capacity zero) and `(sp/stream)` to 32 unread elements.
 A missing or `nil` capacity selects the default. If you post before a
