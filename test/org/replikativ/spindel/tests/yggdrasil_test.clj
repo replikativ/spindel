@@ -523,3 +523,47 @@
           (is (= :discarded (:status (ygg/discard! f {}))))
           (is (= ::ygg/invalid-base (caught #(ygg/fork! w {:bases {"repo" {:checkpoint (atom 1)}}}))))))
       (done! w))))
+
+(deftest a-fork-inherits-what-its-parent-got-later
+  (with-stores
+    (let [kb (dh-system "kb") late (dh-system "late") early (dh-system "early")
+          w (root [kb])
+          f (ygg/fork! w {})
+          c (:world f)]
+      (put! late :a "a")
+      (put! early :a "a")
+      (let [then {:snapshot (str (yp/snapshot-id early))}]
+        (put! early :b "b")
+        (is (= ::ygg/unknown-system (caught #(ygg/inherit! c "late"))) "the parent must have it")
+        (doseq [system [late early]] (ygg/register! w system {:meta {:type :kb}}))
+        (is (= {"kb" nil} (ygg/systems c)) "a fork doesn't get it by itself")
+        (is (= "late" (ygg/inherit! c "late")))
+        (ygg/inherit! c "early" then)
+        (is (= {"kb" nil "late" {:type :kb} "early" {:type :kb}} (ygg/systems c)))
+        (is (= {:base then} (get (ygg/locators f) "early")) "nothing branched yet"))
+      (put! late :b "b")
+      (is (= ["a" nil] (map #(val-in (ygg/view c "late") %) [:a :b])) "the base is the parent's snapshot now")
+      (is (= ["a" nil] (map #(val-in (ygg/view c "early") %) [:a :b])) "or the one it was given")
+      (testing "a fork of the fork has it, and its writes go one step at a time"
+        (let [g (ygg/fork! c {})]
+          (put! (ygg/system (:world g) "late") :c "c")
+          (ygg/merge! g {}))
+        (is (= "c" (val-in (ygg/system c "late") :c)))
+        (is (nil? (val-in late :c)))
+        (is (= #{"late"} (set (:done (ygg/merge! f {})))))
+        (is (= ["b" "c"] (map #(val-in late %) [:b :c]))))
+      (done! w))))
+
+(deftest inheriting-is-refused-where-it-has-no-meaning
+  (with-stores
+    (let [w (root [(dh-system "kb")])
+          f (ygg/fork! w {})
+          c (:world f)]
+      (ygg/register! w (dh-system "late") {})
+      (is (= ::ygg/not-a-fork (caught #(ygg/inherit! w "late"))))
+      (is (= ::ygg/already-registered (caught #(ygg/inherit! c "kb"))))
+      (is (= ::ygg/invalid-base (caught #(ygg/inherit! c "late" {:snapshot nil}))))
+      (is (= ::ygg/inherited-system (caught #(do (ygg/inherit! c "late") (ygg/unregister! c "late")))))
+      (ygg/discard! f {})
+      (is (contains? #{::ygg/fork-not-open ::ygg/not-a-fork ::ygg/parent-ended} (caught #(ygg/inherit! c "late"))))
+      (done! w))))

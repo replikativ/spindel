@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+`org.replikativ.spindel.yggdrasil/inherit!` gives an open fork a system that
+its parent registered after the fork was made, so that a long-lived fork
+doesn't have to be made again to reach it.
+
 `org.replikativ.spindel.sci/install!` takes `:around`, a host function called
 around every activation of interpreted code, so that a host can account for the
 time or memory of a task on whichever thread it runs.
