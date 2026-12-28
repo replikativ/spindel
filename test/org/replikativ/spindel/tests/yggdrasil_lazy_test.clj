@@ -274,6 +274,7 @@
           kb2 (dh-system "kb2")
           gate (atom false)
           fut (atom nil)
+          interleaved (atom false)
           w* (promise)
           w (root [kb {:policy {:head
                                 (fn [h]
@@ -285,13 +286,15 @@
                                       (reset! fut (future (ygg/unregister! @w* "kb")
                                               ;; a head policy naming no version
                                                           (ygg/register! @w* kb2 {:id "kb" :policy {:head (constantly nil)}})))
-                                      (eventually #(identical? kb2 (get-in @(#'ygg/entry hk) [:handles "kb"])) 10000)))
+                                      (reset! interleaved
+                                              (eventually #(identical? kb2 (get-in @(#'ygg/entry hk) [:handles "kb"])) 10000))))
                                   {:snapshot (str (yp/snapshot-id h))})}}])
           _ (deliver w* w)
           p (ygg/plan (core/world-state w))
           _ (reset! gate true)
           a (ygg/write-planned! w p "kb" #(put! % :old "old"))]
-      (deref @fut 10000 nil)
+      (is @interleaved "the registration ran while the head was read")
+      (is (not= ::timeout (deref @fut 10000 ::timeout)))
       (core/swap-world! w ygg/commit (:commit a))
       (is (nil? (get-in (core/world-state w) [::ygg/systems "kb" :head]))
           "NEGATIVE: the first registration's head was recorded for the second")
