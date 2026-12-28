@@ -45,6 +45,7 @@
 (defonce ^:private holders (atom {}))       ; holder key -> entry atom
 (defonce ^:private policies (atom {}))      ; [holder key, sid] -> policy map
 (defonce ^:private settlements (atom {}))   ; fork id -> record atom, unsettled only
+(defonce ^:private live-scopes (atom #{}))  ; ids of `scope!` worlds not yet complete
 (defonce ^:private world-holders            ; managed world -> its holder key
   #?(:clj (java.util.Collections/synchronizedMap (java.util.WeakHashMap.))
      :cljs (js/WeakMap.)))
@@ -382,6 +383,9 @@
       (locking claim-lock
         (when (or (:complete? @ae) (engine/complete-mark? aw))
           (throw (refusal ::parent-ended (str op ": the anchor's world ended") {})))
+        (when-let [sc (::scope state)]
+          (when-not (contains? @live-scopes sc)
+            (throw (refusal ::scope-ended (str op ": the world's scope ended") {}))))
         (check-record-open! arec op)
         (swap! ae assoc-in [:obligations id] (observe-progress! rec)))
       (try
@@ -390,11 +394,18 @@
           (swap! (entry k) assoc :systems syss)
           (engine/swap-world! w assoc ::holder k ::anchor ahk)
           (journal! rec :created (assoc @rec :status :open))
-          (locking claim-lock
-            (when (and arec (unsettled? (:fork/id @arec)))
-              (swap! arec update :children conj id))
-            (swap! rec assoc :status :open)
-            (swap! settlements assoc id rec))
+          ;; as `fork!`: an anchor or scope that ended since the check above
+          ;; found no record to discard, so this one discards itself
+          (let [ended (locking claim-lock
+                        (when (and arec (unsettled? (:fork/id @arec)))
+                          (swap! arec update :children conj id))
+                        (swap! rec assoc :status :open)
+                        (swap! settlements assoc id rec)
+                        (cond
+                          (or (:complete? @ae) (engine/complete-mark? aw)) :parent-ended
+                          (and (::scope state) (not (contains? @live-scopes (::scope state))))
+                          :scope-ended))]
+            (when ended (run-later! #(parent-ended! rec ended))))
           k)
         (catch #?(:clj Throwable :cljs :default) t
           (when-let [k @hk]
@@ -821,13 +832,19 @@
         lifetime: when `w` completes, every unsettled record lazily made in a
         world forked from `w` after this call is discarded (F11, with reason
         `:scope-ended`), whatever its anchor. For a short-lived world many
-        forks derive from, such as one inference's frozen caller fork. Not a
-        host operation: callable wherever `w` may be forked. Returns `w`."
+        forks derive from, such as one inference's frozen caller fork. A
+        fork that outlives `w` and writes afterwards is refused
+        (`::scope-ended`). Not a host operation: callable wherever `w` may be
+        forked. Returns `w`."
        [w]
        (let [id (random-uuid)]
          (engine/swap-world! w assoc ::scope id)
+         (locking claim-lock (swap! live-scopes conj id))
          (engine/on-complete
           w (fn []
+              ;; first, so that a lazy record made from now on discards
+              ;; itself (`lazy-holder!`) instead of waiting for its anchor
+              (locking claim-lock (swap! live-scopes disj id))
               (run-later!
                #(doseq [rec (records-where :scope id)]
                   (try (parent-ended! rec :scope-ended)
@@ -1056,13 +1073,15 @@
                      (or (get-in @pe [:systems sid]) (throw (unknown-system sid))))
               _ (held)
               ;; I/O, so not under the lock
-              base (or base (base-of @pe sid))]
+              base (or base (base-of (:parent @rec) @pe sid))]
           (check-base! sid base)
           (let [system (locking claim-lock
                          (let [system {:base base :meta (:meta (held))}]
                            (swap! e assoc-in [:systems sid] system)
                            system))]
-            (try (engine/swap-world! w assoc-in [::systems sid] system)
+            ;; as `fork!`: the world sees the base until it writes, so
+            ;; engine forks of `w` read and branch there (F10)
+            (try (engine/swap-world! w assoc-in [::systems sid] (assoc system :head base))
                  (catch Throwable t
                    (locking claim-lock (swap! e update :systems dissoc sid))
                    (throw t))))

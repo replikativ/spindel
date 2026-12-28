@@ -2865,7 +2865,7 @@ first write instead of at construction. The record inherits the anchor
 record's meta and journal, not its pre-cleanup or discard actions, and it
 settles by discard only. A merge, transfer or partition of the anchor
 discards its lazy children once its claim holds; they never block it.
-The anchor's end or discard discards it, like any child (F11), and so does the end of a world marked with `scope!` that the fork derives from. The fork's
+The anchor's end or discard discards it, like any child (F11), and so does the end of a world marked with `scope!` that the fork derives from. A first write after the anchor settled or the scope ended is refused before it runs, so it does not land. The fork's
 overlay opens on the nearest handle of the anchor's line, at the inherited
 version. Every overlay of a system shares its store, so that version may
 lie on a sibling's or an ended ancestor's branch. Such a version must

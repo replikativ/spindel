@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Every fork of a world now sees the Yggdrasil systems registered in it, not
+only forks made with `org.replikativ.spindel.yggdrasil/fork!`. A plain
+`core/fork!`, a savepoint instance or a copy reads each system at the version
+its parent recorded, and its first write branches the store for it alone,
+under the nearest world the layer made (its anchor). Worlds that only read
+branch nothing. Such branches settle by discard only: with their anchor, with
+a world marked by the new `scope!`, or explicitly. `write!` writes and records
+the version for later forks, and `sync-heads!` records it after writes made
+directly on a handle. Geschichte stores need a `:head` policy that returns a
+checkpoint origin. This replaces the refusal `::unmanaged-world`; see
+`docs/history/lazy-system-forks.md`. Yggdrasil is 0.4.65.
+
 `org.replikativ.spindel.yggdrasil/inherit!` gives an open fork a system that
 its parent registered after the fork was made, so that a long-lived fork
 doesn't have to be made again to reach it.

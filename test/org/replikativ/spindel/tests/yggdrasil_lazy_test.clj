@@ -187,3 +187,62 @@
       (testing "a lazy branch outside the scope stays"
         (is (= :open (st (ygg/fork-of outside)))))
       (done! outside w))))
+
+(deftest an-engine-fork-of-an-inheriting-fork-branches-at-the-inherited-base
+  (with-stores
+    (let [kb (dh-system "kb") late (dh-system "late")
+          w (root [kb])
+          f (ygg/fork! w {})
+          c (:world f)]
+      (ygg/register! w late {})
+      (put! late :a "a")
+      (ygg/inherit! c "late")
+      (put! late :b "after")
+      (let [u (core/fork! c)]
+        (testing "it reads at the base the fork inherited"
+          (is (= ["a" nil] (map #(val-in (ygg/view u "late") %) [:a :b]))))
+        (testing "its first write branches there, under the inheriting fork"
+          (put-via! u "late" :u "u")
+          (let [h (ygg/system u "late")]
+            (is (= ["a" nil "u"] (map #(val-in h %) [:a :b :u])))
+            (is (:lazy? (ygg/describe (ygg/fork-of u))))
+            (is (= (core/world-id c) (:parent-world-id (ygg/describe (ygg/fork-of u)))))
+            (is (nil? (val-in late :u)))
+            (is (nil? (val-in (ygg/view c "late") :u)))))
+        (done! u)
+        (ygg/discard! f {})
+        (done! w)))))
+
+(deftest a-first-write-under-a-settled-anchor-does-not-land
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          af (ygg/fork! w {})
+          p (core/fork! (:world af) {:owner w})
+          called (atom false)]
+      (ygg/discard! af {})
+      (is (= :discarded (st af)))
+      (let [r (caught #(ygg/write! p "kb" (fn [h] (reset! called true) (put! h :x "x"))))]
+        (is (contains? #{::ygg/parent-ended ::ygg/fork-not-open ::ygg/no-managed-ancestor} r)
+            (str "refused cleanly, got " (pr-str r))))
+      (is (false? @called) "NEGATIVE: the write ran")
+      (is (nil? (ygg/fork-of p)) "NEGATIVE: a record was admitted")
+      (is (nil? (val-in kb :x)))
+      (done! p w))))
+
+(deftest a-first-write-after-its-scope-ended-does-not-land
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          sc (ygg/scope! (core/fork! w))
+          p (core/fork! sc {:owner w})
+          called (atom false)]
+      (done! sc)
+      (is (= ::ygg/scope-ended
+             (caught #(ygg/write! p "kb" (fn [h] (reset! called true) (put! h :x "x"))))))
+      (is (false? @called) "NEGATIVE: the write ran")
+      (is (nil? (ygg/fork-of p)) "NEGATIVE: a record outlives its scope")
+      (is (nil? (val-in kb :x)))
+      (done! p w))))

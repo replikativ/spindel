@@ -219,6 +219,10 @@ registered child's acknowledgement. New obligation: a first write in a world
 whose anchor is sealed fails cleanly (`::fork-not-open`), and the write does
 not land. No layer-1 change.
 
+Status (2026-12-28): the obligation holds and is tested for a settled anchor
+and for an ended `scope!` (`yggdrasil_lazy_test`); the layer-2 model is not
+extended yet.
+
 ## Tests
 
 - A Foerster particle per system kind (g-set, Datahike, Geschichte):
