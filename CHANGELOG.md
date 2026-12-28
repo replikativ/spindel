@@ -10,8 +10,12 @@ under the nearest world the layer made (its anchor). Worlds that only read
 branch nothing. Such branches settle by discard only: with their anchor, with
 a world marked by the new `scope!`, or explicitly. `write!` writes and records
 the version for later forks, and `sync-heads!` records it after writes made
-directly on a handle. Geschichte stores need a `:head` policy that returns a
-checkpoint origin. This replaces the refusal `::unmanaged-world`; see
+directly on a handle. In a body, `offload-write!` and `offload-view` do the
+same with only the store's I/O in the offload. Geschichte stores need a
+`:head` policy that returns a checkpoint origin. For `system`, `write!` and
+`view` this replaces the refusal `::unmanaged-world`; `register!` and
+`fork!` in an engine fork are refused with `::lazy-world`. A merge or an
+adoption now records the parent's new version for its engine forks. See
 `docs/history/lazy-system-forks.md`. Yggdrasil is 0.4.65.
 
 `org.replikativ.spindel.yggdrasil/inherit!` gives an open fork a system that

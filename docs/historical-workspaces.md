@@ -12,7 +12,7 @@ A fork has the stores that its parent had when it was made. If the parent regist
 
 ## Engine forks and savepoint copies
 
-A plain `core/fork!`, and a savepoint instance or copy, also sees the stores. It reads each one at the version its parent recorded, with `ygg/view`. To record a version, write through `ygg/write!`, which calls `(f handle)` and then records where the handle is. After writing directly on a handle, call `ygg/sync-heads!`. Both are host operations, so a body reaches them through `offload`.
+A plain `core/fork!`, and a savepoint instance or copy, also sees the stores. It reads each one at the version its parent recorded, with `ygg/view`. To record a version, write through `ygg/write!`, which calls `(f handle)` and then records where the handle is. After writing directly on a handle, call `ygg/sync-heads!`. These are host operations. A body uses `ygg/offload-write!` and `ygg/offload-view` instead: the body reads and records the version in its own state at its site, and only the store's I/O runs in the offload, which calls no world (engine spec §5.0). Of two recorded versions, the one read later wins.
 
 An engine fork's first write (`ygg/system`, `ygg/write!`) opens its own overlay at the inherited version. That makes the world managed under its *anchor*: the nearest ancestor that a `ygg/fork!` made or that registered the store. A fork that only reads creates nothing. The overlay settles by discard only, when the anchor ends or is discarded, or through `ygg/discard!` on `(ygg/fork-of w)`. To scope the overlays of many short-lived forks, such as one inference's particles, call `ygg/scope!` on the world they derive from: when it completes, the lazy overlays made in its forks are discarded. `ygg/scope!` is not a host operation.
 

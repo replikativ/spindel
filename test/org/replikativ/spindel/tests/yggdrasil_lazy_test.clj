@@ -118,25 +118,147 @@
           (is (= #{(:id af)} (set (map :fork/id @cleanups))))))
       (done! w))))
 
-(deftest a-body-writes-through-offload
+(deftest a-body-writes-and-reads-through-the-planned-offload
   (with-stores
     (let [kb (dh-system "kb")
           w (root [kb])]
+      (put! kb :a "a")
       (ygg/sync-heads! w)
       (let [u (core/fork! w)
             r (core/with-world u
                 (core/value
                  (task
-                  (let [me (core/current-world)]
-                    (core/offload #(do (put-via! me "kb" :k "from-body") :ok))
-                    [(caught #(ygg/system me "kb"))
-                     (core/offload #(val-in (ygg/view me "kb") :k))]))
+                  (let [x (ygg/offload-write! "kb" #(do (put! % :k "from-body") :wrote))]
+                    [x (val-in (ygg/offload-view "kb") :k) (val-in (ygg/offload-view "kb") :a)]))
                  10000 ::timeout))]
-        (is (= [::ygg/not-host "from-body"] r))
+        (is (= [:wrote "from-body" "a"] r))
+        (is (:lazy? (ygg/describe (ygg/fork-of u))) "the first write made the world managed lazily")
+        (is (nil? (val-in kb :k)) "the registering world is unchanged")
         (let [c (core/fork! u)]
           (is (= "from-body" (val-in (ygg/view c "kb") :k)) "a fork made after the write sees it")
           (done! c))
         (done! u w)))))
+
+(deftest a-body-write-needs-no-spare-worker
+  ;; the offload calls no world, so a world whose drains all run on an
+  ;; executor with one worker (spec §5.0, capacity contract) does not stall
+  ;; on it. An offload that called `ygg/write!` here waited for a drain that
+  ;; needed its own worker, until the timeout (checked 2026-12-28).
+  (with-stores
+    (let [pool (java.util.concurrent.Executors/newFixedThreadPool 1)
+          kb (dh-system "kb")
+          w (core/world {:executor pool :inline? false})]
+      (try
+        (ygg/register! w kb {})
+        (ygg/sync-heads! w)
+        (let [u (core/fork! w)
+              r (core/with-world u
+                  (core/value
+                   (task
+                    (ygg/offload-write! "kb" #(put! % :k "one-worker"))
+                    (val-in (ygg/offload-view "kb") :k))
+                   10000 ::timeout))]
+          (is (= "one-worker" r))
+          (done! u w))
+        (finally (.shutdown pool))))))
+
+(deftest a-later-head-wins
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          u (core/fork! w)
+          p (ygg/plan (core/world-state u))
+          a (ygg/write-planned! u p "kb" #(put! % :k "first"))
+          b (ygg/write-planned! u p "kb" #(put! % :k "second"))]
+      (testing "committing the earlier write last keeps the later head"
+        (core/swap-world! u ygg/commit (:commit b))
+        (core/swap-world! u ygg/commit (:commit a))
+        (is (= "second" (val-in (ygg/view (core/fork! u) "kb") :k))))
+      (done! u w))))
+
+(deftest a-merge-and-an-adoption-record-the-parents-head
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          f (ygg/fork! w {})]
+      (put! (ygg/system (:world f) "kb") :m "merged")
+      (ygg/register! (:world f) (dh-system "late") {})
+      (put! (ygg/system (:world f) "late") :l "adopted")
+      (done! (:world f))
+      (is (= :merged (:status (ygg/merge! f {}))))
+      (let [u (core/fork! w)]
+        (is (= "merged" (val-in (ygg/view u "kb") :m)) "an engine fork made after the merge sees it")
+        (is (= "adopted" (val-in (ygg/view u "late") :l)) "and the adopted system")
+        (done! u))
+      (done! w))))
+
+(deftest an-engine-fork-registers-and-forks-nothing
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          u (core/fork! w)
+          v (core/fork! w)]
+      (is (= ::ygg/lazy-world (caught #(ygg/register! u (dh-system "x") {}))))
+      (is (= ::ygg/lazy-world (caught #(ygg/fork! u {}))))
+      (put-via! v "kb" :v "v")
+      (is (= ::ygg/lazy-world (caught #(ygg/register! v (dh-system "y") {}))) "nor once it branched")
+      (is (= ::ygg/lazy-world (caught #(ygg/fork! v {}))))
+      (done! u v w))))
+
+(deftest a-failing-head-policy-fails-the-write
+  (with-stores
+    (let [kb (dh-system "kb")
+          broken (atom false)
+          w (root [kb {:policy {:head (fn [h]
+                                        (when @broken (throw (ex-info "no head" {:type ::no-head})))
+                                        {:snapshot (str (yp/snapshot-id h))})}}])]
+      (reset! broken true)
+      (is (= ::no-head (caught #(ygg/write! w "kb" (fn [h] (put! h :k "k")))))
+          "NEGATIVE: the write looked recorded")
+      (done! w))))
+
+(deftest an-anchor-discarded-during-a-first-write-refuses-it
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          af* (promise)
+          af (ygg/fork! w {:journal (fn [r]
+                                      (when (and (:lazy? r) (= :created (:event r)))
+                                        ;; the anchor is discarded while the lazy record is constructed
+                                        (ygg/discard! @af* {})))})
+          _ (deliver af* af)
+          p (core/fork! (:world af) {:owner w})
+          called (atom false)]
+      (is (contains? #{::ygg/parent-ended ::ygg/parent-discarded}
+                     (caught #(ygg/write! p "kb" (fn [h] (reset! called true) (put! h :x "x"))))))
+      (is (false? @called) "NEGATIVE: the write ran")
+      (is (= :discarded (st af)))
+      (is (nil? (val-in kb :x)))
+      (done! p w))))
+
+(deftest a-scope-retries-a-discard-that-failed
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          fails (atom 2)
+          af (ygg/fork! w {:journal (fn [r]
+                                      (when (and (:lazy? r) (= :claimed (:event r))
+                                                 (pos? (swap! fails dec)))
+                                        (throw (ex-info "journal down" {}))))})
+          sc (ygg/scope! (core/fork! (:world af)))
+          p (core/fork! sc)]
+      (put-via! p "kb" :x "x")
+      (let [f (ygg/fork-of p)]
+        (done! p sc)
+        (is (eventually #(= :discarded (st f)) 10000) "discarded after the journal recovered")
+        (is (empty? (ygg/scope-leftovers))))
+      (ygg/discard! af {})
+      (done! w))))
 
 (defn- geschichte-origin
   "The exact version of a Geschichte workspace: a checkpoint origin."

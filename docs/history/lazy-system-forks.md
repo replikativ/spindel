@@ -72,8 +72,9 @@ How the head gets into world state:
   commit. That is "the write committed after the cut" for any fork that
   races it, which is allowed by the fork semantics.
 
-Reads: `view` in any world opens `as-of :head` on the nearest handle. This
-removes `::no-frozen-base`: the head is the frozen base.
+Reads: `view` in a world without its own handle opens `as-of :head` on the
+nearest handle. This removes `::no-frozen-base`: the head is the frozen base.
+A world with its own handle (registering, branched) reads that live handle.
 
 ### D2. The first write mints a holder
 
@@ -179,10 +180,24 @@ every pure fork.
 
 ### D6. Body access
 
-B7 stays: `system`, `view` and `write!` are host operations. Models reach
-them through offloaded work, as dvergr's IO tier does (H2/H3). Foerster adds
-small helpers that capture `(sp/current-world)` in the body and await an
-offload calling `ygg/view` / `ygg/write!` on that world.
+B7 stays: `system`, `view` and `write!` are host operations. An offload
+must not call into a world synchronously (spec §5.0), and these read and
+write world state, so a body does not reach them through `offload`.
+Instead (changed after review, 2026-12-28) a body's access has three steps:
+
+1. at its site, the body reads `(ygg/plan state)` from its own world state;
+2. an offload runs `write-planned!` or `view-planned` with that plan: it
+   mints a lazy record when needed (host registries and the journal only),
+   resolves the handle, runs the store I/O and reads the new head with an
+   order number; it calls no world;
+3. when the body resumes, `(sp/swap-world! w ygg/commit c)` records the
+   holder and the head, unless a later head is recorded.
+
+`ygg/offload-write!` and `ygg/offload-view` package the three steps. A fork
+cut while the offload runs inherits the old head, which is the cut rule. A
+run cancelled between 2 and 3 leaves a record the world does not name; its
+anchor or scope discards it. The order numbers also settle concurrent
+writers in one world: the head read later wins, in `write!` too.
 
 ### H. Engine changes
 
