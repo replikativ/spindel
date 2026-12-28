@@ -152,16 +152,15 @@
   "A new holder entry for `w`, with `systems`. `w` becomes managed when the
    entry is published (`publish-holder!`): at once, unless `publish?` is
    false. Its completion is observed once (`world-completed!`)."
-  ([w fork-id parent-hk rec] (mint-holder! w fork-id parent-hk rec {} true))
-  ([w fork-id parent-hk rec systems publish?]
-   (let [hk (random-uuid)
-         e (atom {:key hk :world (weak w) :fork-id fork-id :parent parent-hk :record rec
-                  :systems systems :handles {} :overlays {} :pending {} :obligations {}
-                  :complete? false})]
-     (swap! holders assoc hk e)
-     (when publish? (publish-holder! w hk))
-     (engine/on-complete w (fn [] (run-later! #(world-completed! hk))))
-     hk)))
+  [w fork-id parent-hk rec systems publish?]
+  (let [hk (random-uuid)
+        e (atom {:key hk :world (weak w) :fork-id fork-id :parent parent-hk :record rec
+                 :systems systems :handles {} :overlays {} :pending {} :obligations {}
+                 :complete? false})]
+    (swap! holders assoc hk e)
+    (when publish? (publish-holder! w hk))
+    (engine/on-complete w (fn [] (run-later! #(world-completed! hk))))
+    hk))
 
 (defn- drop-holder! [hk]
   (swap! holders dissoc hk)
@@ -340,7 +339,11 @@
   (if-let [f (:head (policy-of hk sid))]
     (f h)
     (when (satisfies? yp/Snapshotable h)
-      (some->> (yp/snapshot-id h) str (hash-map :snapshot)))))
+      ;; a handle that declares the protocol without the method has no
+      ;; version (unsupported); any other failure is the store's and throws
+      (some->> (try (yp/snapshot-id h)
+                    (catch #?(:clj AbstractMethodError :cljs js/TypeError) _ nil))
+               str (hash-map :snapshot)))))
 
 (defn- next-head!
   "`[head n]`: the version `h` is at, read under the holder's lock, and its
@@ -474,7 +477,7 @@
           (or (own)
               (if (inherited-holder w)
                 (lazy!)
-                (let [hk (mint-holder! w nil nil nil)]
+                (let [hk (mint-holder! w nil nil nil {} true)]
                   (engine/swap-world! w assoc ::holder hk)
                   hk)))))))
 
@@ -1186,7 +1189,7 @@
                          syss (into {} (map (fn [[sid {m :meta}]]
                                               [sid {:base (or (get bases sid) (base-of phk pm sid)) :meta m}]))
                                     (:systems pm))
-                         hk (mint-holder! child id phk rec)]
+                         hk (mint-holder! child id phk rec {} true)]
                      (vreset! chk hk)
                      (swap! rec assoc :child hk :child-world-id (engine/world-id child))
                      (engine/swap-world! child #(-> % (assoc ::holder hk) (dissoc ::anchor)

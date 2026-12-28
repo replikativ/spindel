@@ -79,8 +79,9 @@
             (is (= (core/world-id c) (:parent-world-id (ygg/describe lf))) "its anchor is the layer fork")
             (is (= "a" (val-in h :a)))
             (is (nil? (val-in h :c)) "at the version recorded at the fork, not the ancestor's live handle")
-            (is (some? (ygg/register! u (dh-system "x") {})) "registration in a lazily managed world")
-            (is (ygg/fork-handle? (ygg/fork! u {})) "a layer fork of a lazily managed world")))
+            (is (= ::ygg/lazy-world (caught #(ygg/register! u (dh-system "x") {})))
+                "no registration in a lazily managed world: it settles by discard only")
+            (is (= ::ygg/lazy-world (caught #(ygg/fork! u {}))) "nor a layer fork of it")))
         (testing "a world with no managed ancestor resolves nothing"
           (let [fresh (core/world)]
             (is (nil? (ygg/managed-ancestor fresh)))
