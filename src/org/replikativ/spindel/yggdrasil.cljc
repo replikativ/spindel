@@ -147,6 +147,7 @@
 ;; Holders and world completion
 
 (declare world-completed! discard-internal!)
+#?(:clj (declare discard-scope!))
 ;; settlement (and its pending cleanup) is JVM-only
 #?(:clj (declare finish-pending-cleanup!))
 
@@ -291,6 +292,7 @@
         (update :last-error msg)
         (update :restart-error msg)
         (update :journal-error msg)
+        (as-> d (cond-> d (:head-errors d) (update :head-errors update-vals msg)))
         (update :close-report #(if (map? %) (update % :error msg) %))
         (assoc :locators (locators* r)))))
 
@@ -351,13 +353,23 @@
                str (hash-map :snapshot)))))
 
 (defn- next-head!
-  "`[head n]`: the version `h` is at, read under the holder's lock, and its
-   order `n` among all heads read. Of two heads of one system, the later
-   read has the larger `n` and is at least as new."
-  [hk sid h]
-  (locking (or (entry hk) head-clock)
-    (when-let [head (head-of hk sid h)]
-      [head (swap! head-clock inc)])))
+  "`[head n reg]`: the version `h` is at, read under the holder's lock, its
+   order `n` among all heads read, and the registration `reg` it belongs
+   to. Of two heads of one system, the later read has the larger `n` and is
+   at least as new. Nil when `h` is no longer the holder's handle of `sid`
+   (registered again meanwhile): its head belongs to no registration the
+   world names. With `reg` given, for a handle not installed yet
+   (adoption), that identity is used as is."
+  ([hk sid h]
+   (when-let [e (entry hk)]
+     (locking e
+       (when (identical? h (get-in @e [:handles sid]))
+         (when-let [head (head-of hk sid h)]
+           [head (swap! head-clock inc) (get-in @e [:systems sid :reg])])))))
+  ([hk sid h reg]
+   (locking (or (entry hk) head-clock)
+     (when-let [head (head-of hk sid h)]
+       [head (swap! head-clock inc) reg]))))
 
 (defn- with-head
   "`state` with `head` (order `n`) recorded for `sid`, unless a later head
@@ -373,8 +385,24 @@
   "Records in `w`'s state the version `w` sees of `sid` (`:head`): what an
    engine fork made after this inherits and branches at (F10). Host only."
   [w hk sid h]
-  (when-let [[head n] (next-head! hk sid h)]
-    (engine/swap-world! w with-head sid head n (get-in @(entry hk) [:systems sid :reg]))))
+  (when-let [[head n reg] (next-head! hk sid h)]
+    (engine/swap-world! w with-head sid head n reg)))
+
+(defn- without-head
+  "`state` with no version recorded for `sid` (`reg`): a stamp failed after
+   the store changed, so the recorded version is stale. Engine forks refuse
+   the system (`::no-frozen-base`) until a later stamp (`sync-heads!`)."
+  [state sid n reg]
+  (let [s (get-in state [::systems sid])]
+    (if (and s (= reg (:reg s)) (or (nil? (:head-seq s)) (< (:head-seq s) n)))
+      (update-in state [::systems sid] assoc :head nil :head-seq n)
+      state)))
+
+(defn- version-of
+  "The version a state's system entry `s` names: its recorded `:head`, which
+   may be nil (unknown), else, for entries without one, its `:base`."
+  [s]
+  (if (contains? s :head) (:head s) (:base s)))
 
 (defn- anchor-key
   "The holder key of the durable world an unmanaged `w` settles under: the
@@ -387,8 +415,8 @@
    state records (`:head`, else its `:base`). A system with neither is left
    out: it has no version to branch at."
   [state]
-  (into {} (keep (fn [[sid {:keys [base head meta reg]}]]
-                   (when-let [b (or head base)] [sid {:base b :meta meta :reg reg}])))
+  (into {} (keep (fn [[sid {:keys [meta reg] :as s}]]
+                   (when-let [b (version-of s)] [sid {:base b :meta meta :reg reg}])))
         (::systems state)))
 
 (defn- lazy-holder!
@@ -454,7 +482,11 @@
                 (signal-progress! ahk)
                 (throw t)))]
         (when ended
-          (run-later! #(parent-ended! rec ended))
+          ;; a scope's end goes through its retrying discard (`discard-scope!`)
+          (run-later! #?(:clj (if (= :scope-ended ended)
+                                #(discard-scope! (::scope state) 0)
+                                #(parent-ended! rec ended))
+                         :cljs #(parent-ended! rec ended)))
           (throw (if (= :scope-ended ended)
                    (refusal ::scope-ended (str op ": the world's scope ended") {})
                    (refusal ::parent-ended (str op ": the anchor's world ended") {}))))
@@ -907,8 +939,6 @@
              (engine/swap-world! w lazy-state hk (anchor-key state)))
            (resolve-system! hk sid))))
 
-     (declare discard-scope!)
-
      (defn scope!
        "Scopes the lazy branches made in engine forks of `w` to `w`'s
         lifetime: when `w` completes, every unsettled record lazily made in a
@@ -1015,10 +1045,16 @@
        [w p sid f]
        (let [[hk _] (writing-holder! w p sid "write!")
              h (resolve-system! hk sid)
+             preg (get-in p [::systems sid :reg])
+             _ (when-not (= preg (get-in @(entry hk) [:systems sid :reg]))
+                 ;; the plan names another registration of `sid` than the
+                 ;; handle: refused before the write, which would land in a
+                 ;; store whose version the commit could not record
+                 (throw (refusal ::stale-plan "write!: the system was registered again since the plan" {:sid sid})))
              r (f h)
-             [head n] (next-head! hk sid h)]
+             [head n reg] (next-head! hk sid h)]
          {:result r
-          :commit (cond-> {:sid sid :reg (get-in p [::systems sid :reg])}
+          :commit (cond-> {:sid sid :reg (or reg preg)}
                     head (assoc :head head :seq n)
                     ;; until the world's state names its holder, every
                     ;; write carries it: a cancelled first write's commit
@@ -1104,7 +1140,7 @@
            (when-not (and anc (engine/descendant? w anc))
              (throw (refusal ::no-managed-ancestor "view: the world has no managed ancestor (F10)" {:sid sid})))
            (let [s (get-in state [::systems sid])
-                 version (or (:head s) (:base s))]
+                 version (version-of s)]
              (cond
                (nil? s) (throw (unknown-system sid))
                ;; the version recorded at the fork, never an ancestor's
@@ -1127,7 +1163,7 @@
          (if-let [e (entry (own-holder w))]
            (let [{:keys [systems handles]} @e]
              (into {} (map (fn [[sid {:keys [base]}]] [sid (token handles sid base)])) systems))
-           (into {} (map (fn [[sid {:keys [base head]}]] [sid (token {} sid (or head base))]))
+           (into {} (map (fn [[sid s]] [sid (token {} sid (version-of s))]))
                  (get (engine/world-state w) ::systems)))))
 
      ;; ------------------------------------------------------------------------
@@ -1516,9 +1552,11 @@
                       (sort-by rank (filter #(nil? (get-in ce [:systems % :base])) sids))))))
 
      (defn- adopt!
-       "A child-only system joins the parent world with its meta and policy."
-       [r sid]
-       (let [ce @(entry (:child r))
+       "A child-only system joins the parent world with its meta and policy.
+        `rec` is the settlement that adopts it (a leaf's, when partitioned)."
+       [rec sid]
+       (let [r @rec
+             ce @(entry (:child r))
              phk (:parent r)
              pe (entry phk)
              pw (entry-world pe)
@@ -1533,8 +1571,8 @@
            ;; the adopted system's version (F10); a head policy that fails
            ;; leaves it without one (`:head-errors`), the adoption stands
            (let [reg (get-in ce [:systems sid :reg])
-                 [head n] (try (next-head! phk sid h)
-                               (catch Throwable t (swap! (:record ce) update :head-errors assoc sid t) nil))]
+                 [head n] (try (next-head! phk sid h reg)
+                               (catch Throwable t (swap! rec update :head-errors assoc sid t) nil))]
              (engine/swap-world! pw assoc-in [::systems sid]
                                  (cond-> {:base nil :meta meta :reg reg} head (assoc :head head :head-seq n)))
              (swap! pe #(-> % (assoc-in [:systems sid] {:base nil :meta meta :reg reg}) (assoc-in [:handles sid] h)))))))
@@ -1560,8 +1598,14 @@
                (try (stamp-head! pw (:parent r) sid ph)
                     (catch Throwable t
                       (when-not (and (instance? clojure.lang.ExceptionInfo t) (released-ex? t))
-                        (swap! rec update :head-errors assoc sid t))))))
-           (do (adopt! r sid)
+                        (swap! rec update :head-errors assoc sid t)
+                        ;; the recorded version is stale now: name none, so
+                        ;; the parent's engine forks refuse the system
+                        ;; instead of branching before the merge
+                        (try (engine/swap-world! pw without-head sid (swap! head-clock inc)
+                                                 (get-in @(entry (:parent r)) [:systems sid :reg]))
+                             (catch Throwable _ nil)))))))
+           (do (adopt! rec sid)
                (swap! rec update :done conj sid)))
          (journal! rec :done)))
 

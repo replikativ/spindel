@@ -229,13 +229,67 @@
           w (root [kb {:policy {:head (fn [h]
                                         (when @broken (throw (ex-info "no head" {})))
                                         {:snapshot (str (yp/snapshot-id h))})}}])
-          f (ygg/fork! w {})]
+          rows (atom [])
+          f (ygg/fork! w {:journal #(swap! rows conj %)})]
       (put! (ygg/system (:world f) "kb") :m "m")
       (done! (:world f))
       (reset! broken true)
       (is (= :merged (:status (ygg/merge! f {}))) "NEGATIVE: a merge that changed the store was reopened")
       (is (= "m" (val-in kb :m)))
       (is (contains? (:head-errors (ygg/status f)) "kb") "the failure is kept")
+      (testing "journal rows stay plain data"
+        (is (every? #(= % (read-string (pr-str %))) (map #(dissoc % :locators) @rows)))
+        (is (some #(= {"kb" "no head"} (:head-errors %)) @rows)))
+      (testing "the parent's engine forks refuse the system rather than branch before the merge"
+        (let [u (core/fork! w)]
+          (is (= ::ygg/no-frozen-base (caught #(ygg/view u "kb"))))
+          (done! u))
+        (reset! broken false)
+        (ygg/sync-heads! w)
+        (let [u (core/fork! w)]
+          (is (= "m" (val-in (ygg/view u "kb") :m)) "until a later stamp succeeds")
+          (done! u)))
+      (done! w))))
+
+(deftest a-plan-from-before-a-re-registration-is-refused
+  (with-stores
+    (let [kb (dh-system "kb")
+          kb2 (dh-system "kb2")
+          w (root [kb])
+          p (ygg/plan (core/world-state w))
+          called (atom false)]
+      (ygg/unregister! w "kb")
+      (ygg/register! w kb2 {:id "kb"})
+      (is (= ::ygg/stale-plan (caught #(ygg/write-planned! w p "kb" (fn [h] (reset! called true) (put! h :x "x"))))))
+      (is (false? @called) "NEGATIVE: the write ran")
+      (is (nil? (val-in kb2 :x)))
+      (done! w))))
+
+(deftest a-first-write-racing-its-scopes-end-is-discarded-with-retries
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          sc* (promise)
+          fails (atom 1)
+          af (ygg/fork! w {:journal (fn [r]
+                                      (when (:lazy? r)
+                                        (case (:event r)
+                                          ;; the scope ends while the lazy record is constructed
+                                          :created (done! @sc*)
+                                          ;; and its first discard fails
+                                          :claimed (when (pos? (swap! fails dec))
+                                                     (throw (ex-info "journal down" {})))
+                                          nil)))})
+          sc (ygg/scope! (core/fork! (:world af)))
+          _ (deliver sc* sc)
+          p (core/fork! sc {:owner w})
+          called (atom false)]
+      (is (= ::ygg/scope-ended (caught #(ygg/write! p "kb" (fn [h] (reset! called true) (put! h :x "x"))))))
+      (is (false? @called))
+      (is (eventually #(empty? (ygg/scope-leftovers)) 10000) "discarded after a retry")
+      (done! p)
+      (ygg/discard! af {})
       (done! w))))
 
 (deftest a-scope-retries-a-discard-whose-cleanup-failed
