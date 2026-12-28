@@ -843,6 +843,43 @@
              (when ended (run-later! #(parent-ended! rec ended)))
              fork))))
 
+     (defn inherit!
+       "Gives the fork world `w` the system `sid` that its parent got after the
+        fork was made, and returns `sid`. From then on it is as if the fork had
+        found it there: nothing branches before the first use, and settlement
+        includes it. `base` is as in `fork!`'s `:bases`, by default what a fork
+        made now would get. Forks of `w` that exist already don't get it.
+        Refused when `w` is no fork or its settlement is not `:open`, when the
+        parent ended or has no such system, and for an id `w` already has."
+       ([w sid] (inherit! w sid nil))
+       ([w sid base]
+        (host-only! "inherit!")
+        (let [hk (own-holder w)
+              e (entry hk)
+              rec (some-> e deref :record)
+              _ (when-not rec (throw (refusal ::not-a-fork "inherit!: the world is not a fork" {:sid sid})))
+              pe (entry (:parent @rec))
+              held (fn []
+                     (check-record-open! rec "inherit!")
+                     (when (or (nil? pe) (:complete? @pe) (::parent-ended @rec))
+                       (throw (refusal ::parent-ended "inherit!: the parent ended" {:sid sid})))
+                     (when (contains? (:systems @e) sid)
+                       (throw (refusal ::already-registered "inherit!: the world already has this system" {:sid sid})))
+                     (or (get-in @pe [:systems sid]) (throw (unknown-system sid))))
+              _ (held)
+              ;; I/O, so not under the lock
+              base (or base (base-of @pe sid))]
+          (check-base! sid base)
+          (let [system (locking claim-lock
+                         (let [system {:base base :meta (:meta (held))}]
+                           (swap! e assoc-in [:systems sid] system)
+                           system))]
+            (try (engine/swap-world! w assoc-in [::systems sid] system)
+                 (catch Throwable t
+                   (locking claim-lock (swap! e update :systems dissoc sid))
+                   (throw t))))
+          sid)))
+
      ;; ------------------------------------------------------------------------
      ;; Diff and conflicts
 
