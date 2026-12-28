@@ -251,6 +251,52 @@
           (done! u)))
       (done! w))))
 
+(deftest a-merge-whose-head-policy-names-no-version-unpublishes-the-old
+  (with-stores
+    (let [kb (dh-system "kb")
+          none (atom false)
+          w (root [kb {:policy {:head (fn [h] (when-not @none {:snapshot (str (yp/snapshot-id h))}))}}])
+          f (ygg/fork! w {})]
+      (put! (ygg/system (:world f) "kb") :m "m")
+      (done! (:world f))
+      (reset! none true)
+      (is (= :merged (:status (ygg/merge! f {}))))
+      (is (contains? (:head-errors (ygg/status f)) "kb"))
+      (let [u (core/fork! w)]
+        (is (= ::ygg/no-frozen-base (caught #(ygg/view u "kb")))
+            "NEGATIVE: an engine fork read the version from before the merge")
+        (done! u))
+      (done! w))))
+
+(deftest a-head-read-while-the-id-is-registered-again-keeps-its-registration
+  (with-stores
+    (let [kb (dh-system "kb")
+          kb2 (dh-system "kb2")
+          gate (atom false)
+          fut (atom nil)
+          w* (promise)
+          w (root [kb {:policy {:head
+                                (fn [h]
+                                  (when @gate
+                                    (reset! gate false)
+                                    ;; another thread registers the id again
+                                    ;; while this head is read
+                                    (let [hk (#'ygg/own-holder @w*)]
+                                      (reset! fut (future (ygg/unregister! @w* "kb")
+                                              ;; a head policy naming no version
+                                                          (ygg/register! @w* kb2 {:id "kb" :policy {:head (constantly nil)}})))
+                                      (eventually #(identical? kb2 (get-in @(#'ygg/entry hk) [:handles "kb"])) 10000)))
+                                  {:snapshot (str (yp/snapshot-id h))})}}])
+          _ (deliver w* w)
+          p (ygg/plan (core/world-state w))
+          _ (reset! gate true)
+          a (ygg/write-planned! w p "kb" #(put! % :old "old"))]
+      (deref @fut 10000 nil)
+      (core/swap-world! w ygg/commit (:commit a))
+      (is (nil? (get-in (core/world-state w) [::ygg/systems "kb" :head]))
+          "NEGATIVE: the first registration's head was recorded for the second")
+      (done! w))))
+
 (deftest a-plan-from-before-a-re-registration-is-refused
   (with-stores
     (let [kb (dh-system "kb")
@@ -271,7 +317,7 @@
           w (root [kb])
           _ (ygg/sync-heads! w)
           sc* (promise)
-          fails (atom 1)
+          fails (atom 2)
           af (ygg/fork! w {:journal (fn [r]
                                       (when (:lazy? r)
                                         (case (:event r)
@@ -288,6 +334,7 @@
       (is (= ::ygg/scope-ended (caught #(ygg/write! p "kb" (fn [h] (reset! called true) (put! h :x "x"))))))
       (is (false? @called))
       (is (eventually #(empty? (ygg/scope-leftovers)) 10000) "discarded after a retry")
+      (is (zero? @fails) "NEGATIVE: the first discard did not fail, nothing was retried")
       (done! p)
       (ygg/discard! af {})
       (done! w))))
@@ -295,7 +342,7 @@
 (deftest a-scope-retries-a-discard-whose-cleanup-failed
   (with-stores
     (let [kb (dh-system "kb")
-          fails (atom 1)
+          fails (atom 2)
           w (root [kb {:policy {:cleanup (fn [{:keys [handle]}]
                                            (when (pos? (swap! fails dec))
                                              (throw (ex-info "cleanup down" {})))
@@ -307,6 +354,7 @@
       (let [f (ygg/fork-of p)]
         (done! p sc)
         (is (eventually #(= :discarded (st f)) 10000) "discarded after the cleanup recovered")
+        (is (zero? @fails) "NEGATIVE: the first cleanup did not fail, nothing was retried")
         (is (eventually #(empty? (ygg/scope-leftovers)) 5000)))
       (done! w))))
 

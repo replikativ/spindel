@@ -363,9 +363,12 @@
   ([hk sid h]
    (when-let [e (entry hk)]
      (locking e
-       (when (identical? h (get-in @e [:handles sid]))
-         (when-let [head (head-of hk sid h)]
-           [head (swap! head-clock inc) (get-in @e [:systems sid :reg])])))))
+       ;; handle and registration from one snapshot: a registration may
+       ;; replace both while the head is read
+       (let [es @e]
+         (when (identical? h (get-in es [:handles sid]))
+           (when-let [head (head-of hk sid h)]
+             [head (swap! head-clock inc) (get-in es [:systems sid :reg])]))))))
   ([hk sid h reg]
    (locking (or (entry hk) head-clock)
      (when-let [head (head-of hk sid h)]
@@ -381,12 +384,26 @@
       (update-in state [::systems sid] assoc :head head :head-seq n)
       state)))
 
+(defn- installed-reg
+  "The registration of `sid` in holder `hk` when `h` is its installed
+   handle, else nil."
+  [hk sid h]
+  (when-let [e (entry hk)]
+    (let [es @e]
+      (when (identical? h (get-in es [:handles sid]))
+        (get-in es [:systems sid :reg])))))
+
 (defn- stamp-head!
   "Records in `w`'s state the version `w` sees of `sid` (`:head`): what an
-   engine fork made after this inherits and branches at (F10). Host only."
-  [w hk sid h]
-  (when-let [[head n reg] (next-head! hk sid h)]
-    (engine/swap-world! w with-head sid head n reg)))
+   engine fork made after this inherits and branches at (F10). Host only.
+   With `required?`, an installed handle that names no version fails
+   (`::no-head`) instead of leaving the recorded version as it was."
+  ([w hk sid h] (stamp-head! w hk sid h false))
+  ([w hk sid h required?]
+   (if-let [[head n reg] (next-head! hk sid h)]
+     (engine/swap-world! w with-head sid head n reg)
+     (when (and required? (installed-reg hk sid h))
+       (throw (refusal ::no-head "stamp: the system names no version" {:sid sid}))))))
 
 (defn- without-head
   "`state` with no version recorded for `sid` (`reg`): a stamp failed after
@@ -1595,16 +1612,17 @@
              ;; After `:done`: the store has changed, so a failure here is
              ;; recorded (`:head-errors`), it does not reopen the fork
              (when-let [pw (entry-world (entry (:parent r)))]
-               (try (stamp-head! pw (:parent r) sid ph)
-                    (catch Throwable t
-                      (when-not (and (instance? clojure.lang.ExceptionInfo t) (released-ex? t))
-                        (swap! rec update :head-errors assoc sid t)
-                        ;; the recorded version is stale now: name none, so
-                        ;; the parent's engine forks refuse the system
-                        ;; instead of branching before the merge
-                        (try (engine/swap-world! pw without-head sid (swap! head-clock inc)
-                                                 (get-in @(entry (:parent r)) [:systems sid :reg]))
-                             (catch Throwable _ nil)))))))
+               (let [preg (installed-reg (:parent r) sid ph)]
+                 (try (stamp-head! pw (:parent r) sid ph true)
+                      (catch Throwable t
+                        (when-not (and (instance? clojure.lang.ExceptionInfo t) (released-ex? t))
+                          (swap! rec update :head-errors assoc sid t)
+                          ;; the recorded version is stale now: name none, so
+                          ;; the parent's engine forks refuse the system
+                          ;; instead of branching before the merge
+                          (when preg
+                            (try (engine/swap-world! pw without-head sid (swap! head-clock inc) preg)
+                                 (catch Throwable _ nil)))))))))
            (do (adopt! rec sid)
                (swap! rec update :done conj sid)))
          (journal! rec :done)))
