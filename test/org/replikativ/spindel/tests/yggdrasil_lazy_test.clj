@@ -173,9 +173,88 @@
           b (ygg/write-planned! u p "kb" #(put! % :k "second"))]
       (testing "committing the earlier write last keeps the later head"
         (core/swap-world! u ygg/commit (:commit b))
-        (core/swap-world! u ygg/commit (:commit a))
-        (is (= "second" (val-in (ygg/view (core/fork! u) "kb") :k))))
+        (let [c (core/fork! u)]
+          (core/swap-world! u ygg/commit (:commit a))
+          (is (= "second" (val-in (ygg/view (core/fork! u) "kb") :k)))
+          (testing "a fork cut between the two commits has the later head, and branches there"
+            (is (= "second" (val-in (ygg/view c "kb") :k)))
+            (put-via! c "kb" :c "c")
+            (is (= ["second" "c"] (map #(val-in (ygg/system c "kb") %) [:k :c])))
+            (done! c))))
       (done! u w))))
+
+(deftest a-cancelled-first-write-is-made-good-by-the-next
+  (with-stores
+    (let [kb (dh-system "kb")
+          w (root [kb])
+          _ (ygg/sync-heads! w)
+          u (core/fork! w)
+          p (ygg/plan (core/world-state u))
+          ;; the first write's body never resumes: its commit is lost
+          a (ygg/write-planned! u p "kb" #(put! % :a "a"))
+          b (ygg/write-planned! u p "kb" #(put! % :b "b"))]
+      (is (some? (:holder (:commit a))))
+      (is (= (:holder (:commit a)) (:holder (:commit b))) "the next write carries the holder too")
+      (core/swap-world! u ygg/commit (:commit b))
+      (is (= (:holder (:commit a)) (::ygg/holder (core/world-state u))))
+      (testing "once the state names it, writes carry it no more"
+        (let [c (ygg/write-planned! u (ygg/plan (core/world-state u)) "kb" #(put! % :c "c"))]
+          (is (nil? (:holder (:commit c))))))
+      (done! u w))))
+
+(deftest a-head-read-before-a-re-registration-is-not-recorded
+  (with-stores
+    (let [kb (dh-system "kb")
+          kb2 (dh-system "kb2")
+          w (root [kb])
+          p (ygg/plan (core/world-state w))
+          ;; the id is registered again while the write runs, before its
+          ;; head is read: only the registration identity tells them apart
+          a (ygg/write-planned! w p "kb" (fn [h]
+                                           (put! h :old "old")
+                                           (put! kb2 :new "new")
+                                           (ygg/unregister! w "kb")
+                                           (ygg/register! w kb2 {:id "kb"})))]
+      (core/swap-world! w ygg/commit (:commit a))
+      (let [u (core/fork! w)]
+        (is (= ["new" nil] (map #(val-in (ygg/view u "kb") %) [:new :old]))
+            "NEGATIVE: the first registration's head was recorded for the second")
+        (done! u))
+      (done! w))))
+
+(deftest a-merge-whose-head-policy-fails-still-merges
+  (with-stores
+    (let [kb (dh-system "kb")
+          broken (atom false)
+          w (root [kb {:policy {:head (fn [h]
+                                        (when @broken (throw (ex-info "no head" {})))
+                                        {:snapshot (str (yp/snapshot-id h))})}}])
+          f (ygg/fork! w {})]
+      (put! (ygg/system (:world f) "kb") :m "m")
+      (done! (:world f))
+      (reset! broken true)
+      (is (= :merged (:status (ygg/merge! f {}))) "NEGATIVE: a merge that changed the store was reopened")
+      (is (= "m" (val-in kb :m)))
+      (is (contains? (:head-errors (ygg/status f)) "kb") "the failure is kept")
+      (done! w))))
+
+(deftest a-scope-retries-a-discard-whose-cleanup-failed
+  (with-stores
+    (let [kb (dh-system "kb")
+          fails (atom 1)
+          w (root [kb {:policy {:cleanup (fn [{:keys [handle]}]
+                                           (when (pos? (swap! fails dec))
+                                             (throw (ex-info "cleanup down" {})))
+                                           (yp/discard! handle))}}])
+          _ (ygg/sync-heads! w)
+          sc (ygg/scope! (core/fork! w))
+          p (core/fork! sc)]
+      (put-via! p "kb" :x "x")
+      (let [f (ygg/fork-of p)]
+        (done! p sc)
+        (is (eventually #(= :discarded (st f)) 10000) "discarded after the cleanup recovered")
+        (is (eventually #(empty? (ygg/scope-leftovers)) 5000)))
+      (done! w))))
 
 (deftest a-merge-and-an-adoption-record-the-parents-head
   (with-stores

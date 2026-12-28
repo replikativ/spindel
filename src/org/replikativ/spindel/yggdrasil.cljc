@@ -67,6 +67,11 @@
 ;; one step (review 6)
 (defonce ^:private holder-lock #?(:clj (Object.) :cljs #js {}))
 
+;; a lazily managed world gets its holder once (`writing-holder!`). Separate
+;; from `holder-lock`, whose holders call worlds synchronously: an offload
+;; that mints waits only for other mints, which call no world (§5.0)
+(defonce ^:private lazy-lock #?(:clj (Object.) :cljs #js {}))
+
 (def ^:private default-deadline-ms 30000)
 
 (defrecord Fork [id world record])
@@ -356,10 +361,11 @@
 
 (defn- with-head
   "`state` with `head` (order `n`) recorded for `sid`, unless a later head
-   is recorded already (F10)."
-  [state sid head n]
+   is recorded already, or `sid` names another registration than `reg` (a
+   head read before `sid` was registered again, F10)."
+  [state sid head n reg]
   (let [s (get-in state [::systems sid])]
-    (if (and s (or (nil? (:head-seq s)) (< (:head-seq s) n)))
+    (if (and s (= reg (:reg s)) (or (nil? (:head-seq s)) (< (:head-seq s) n)))
       (update-in state [::systems sid] assoc :head head :head-seq n)
       state)))
 
@@ -368,7 +374,7 @@
    engine fork made after this inherits and branches at (F10). Host only."
   [w hk sid h]
   (when-let [[head n] (next-head! hk sid h)]
-    (engine/swap-world! w with-head sid head n)))
+    (engine/swap-world! w with-head sid head n (get-in @(entry hk) [:systems sid :reg]))))
 
 (defn- anchor-key
   "The holder key of the durable world an unmanaged `w` settles under: the
@@ -381,8 +387,8 @@
    state records (`:head`, else its `:base`). A system with neither is left
    out: it has no version to branch at."
   [state]
-  (into {} (keep (fn [[sid {:keys [base head meta]}]]
-                   (when-let [b (or head base)] [sid {:base b :meta meta}])))
+  (into {} (keep (fn [[sid {:keys [base head meta reg]}]]
+                   (when-let [b (or head base)] [sid {:base b :meta meta :reg reg}])))
         (::systems state)))
 
 (defn- lazy-holder!
@@ -392,7 +398,7 @@
    anchor's runtime), at the versions `state` (`w`'s, read by the caller)
    records. Returns the holder key; the caller records it in `w`'s state
    (`lazy-state`). Calls no world: an offload may run it. Called under
-   `holder-lock` with `w` holding no holder of its own."
+   `lazy-lock` with `w` holding no holder of its own."
   [w state op]
   (let [ahk (anchor-key state)
         ae (entry ahk)
@@ -495,7 +501,7 @@
           (throw (if (get-in state [::systems sid])
                    (refusal ::no-frozen-base (str op ": the world records no version of this system (F10)") {:sid sid})
                    (refusal ::unknown-system "the world has no such system" {:sid sid}))))
-        (locking holder-lock
+        (locking lazy-lock
           (if-let [hk (own-holder w)]
             [hk false]
             [(lazy-holder! w state op) true])))))
@@ -515,6 +521,9 @@
   (host-only! "register!")
   (let [sid (or id (yp/system-id sys))
         _ (check-forkable! sys sid)
+        ;; this registration's identity: a head read for an earlier one of
+        ;; the same id is never recorded for it (`with-head`)
+        reg (random-uuid)
         hk (durable-holder! w "register!")
         e (entry hk)]
     ;; admission and the reservation of the id are one step under the
@@ -524,11 +533,11 @@
       (check-record-open! (:record @e) "register!")
       (when (contains? (:systems @e) sid)
         (throw (refusal ::already-registered "register!: the world already has this system" {:sid sid})))
-      (swap! e #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] sys)))
+      (swap! e #(-> % (assoc-in [:systems sid] {:base nil :meta meta :reg reg}) (assoc-in [:handles sid] sys)))
       (if policy (swap! policies assoc [hk sid] policy) (swap! policies dissoc [hk sid])))
-    (try (let [head (head-of hk sid sys)]
+    (try (let [[head n] (next-head! hk sid sys)]
            (engine/swap-world! w assoc-in [::systems sid]
-                               (cond-> {:base nil :meta meta} head (assoc :head head))))
+                               (cond-> {:base nil :meta meta :reg reg} head (assoc :head head :head-seq n))))
          (catch #?(:clj Throwable :cljs :default) t
            (locking claim-lock
              (swap! e #(-> % (update :systems dissoc sid) (update :handles dissoc sid)))
@@ -940,21 +949,23 @@
          (try (parent-ended! rec :scope-ended)
               (catch Throwable _ nil)))
        (when (and (< attempt (count scope-retry-ms))
-                  (some #(= :open (:status @%)) (records-where :scope id)))
+                  (some #(#{:open :incomplete} (:status @%)) (records-where :scope id)))
          (.schedule ^java.util.concurrent.ScheduledExecutorService retry-timer
                     ^Runnable (fn [] (run-later! #(discard-scope! id (inc attempt))))
                     (long (nth scope-retry-ms attempt))
                     java.util.concurrent.TimeUnit/MILLISECONDS)))
 
      (defn scope-leftovers
-       "The forks of lazy records whose scope ended but which are still
-        unsettled: their discard failed even after retries. `discard!` each,
-        or `recover!` after fixing what failed."
+       "The forks of lazy records whose scope ended and which are not settled
+        yet: being discarded, waiting for a retry (`scope-retry-ms`), or left
+        after the last retry failed. Discards are asynchronous, so a record
+        may be listed briefly after its scope ended. `discard!` or
+        `recover!` one after fixing what failed. Cleanup deferred past a
+        discard (`:cleanup :pending`) is the record's, as for any fork."
        []
        (keep (fn [rec]
                (let [r @rec]
-                 (when (and (:scope r) (= :scope-ended (::parent-ended r))
-                            (not (contains? @live-scopes (:scope r))))
+                 (when (and (:lazy? r) (:scope r) (not (contains? @live-scopes (:scope r))))
                    (->Fork (:fork/id r) (entry-world (entry (:child r))) rec))))
              (vals @settlements)))
 
@@ -1002,23 +1013,26 @@
         then on inherit the write. A run cancelled in between leaves a lazy
         record the world does not name; its anchor or scope discards it."
        [w p sid f]
-       (let [[hk minted?] (writing-holder! w p sid "write!")
+       (let [[hk _] (writing-holder! w p sid "write!")
              h (resolve-system! hk sid)
              r (f h)
              [head n] (next-head! hk sid h)]
          {:result r
-          :commit (cond-> {:sid sid}
+          :commit (cond-> {:sid sid :reg (get-in p [::systems sid :reg])}
                     head (assoc :head head :seq n)
-                    minted? (assoc :holder hk :anchor (anchor-key p)))}))
+                    ;; until the world's state names its holder, every
+                    ;; write carries it: a cancelled first write's commit
+                    ;; is then made good by the next one (idempotent)
+                    (not= hk (::holder p)) (assoc :holder hk :anchor (anchor-key p)))}))
 
      (defn commit
        "The state after a planned write (`write-planned!`'s `:commit`): the
         holder it made, and the version it wrote unless a later one is
         recorded. Pure, for `sp/swap-world!` in the body."
-       [state {:keys [sid head seq holder anchor]}]
+       [state {:keys [sid head seq reg holder anchor]}]
        (cond-> state
          holder (lazy-state holder anchor)
-         head (with-head sid head seq)))
+         head (with-head sid head seq reg)))
 
      (defmacro offload-write!
        "In a body: calls `(f handle)` on the current world's own handle of
@@ -1121,7 +1135,12 @@
 
      (defn- base-of [phk pe sid]
        (if-let [h (get-in pe [:handles sid])]
-         (or (head-of phk sid h) {:snapshot (str (yp/snapshot-id h))})
+         (or (head-of phk sid h)
+             ;; a `:head` policy that names no version must not be replaced
+             ;; by the handle's own snapshot, which may be local to it
+             (when (:head (policy-of phk sid))
+               (throw (refusal ::no-head "fork!: the :head policy named no version" {:sid sid})))
+             {:snapshot (str (yp/snapshot-id h))})
          (get-in pe [:systems sid :base])))
 
      (defn- check-base! [sid base]
@@ -1186,8 +1205,8 @@
                                                                owner (assoc :owner owner)
                                                                init-state (assoc :init-state init-state))))
                          pm @pe
-                         syss (into {} (map (fn [[sid {m :meta}]]
-                                              [sid {:base (or (get bases sid) (base-of phk pm sid)) :meta m}]))
+                         syss (into {} (map (fn [[sid {m :meta r :reg}]]
+                                              [sid {:base (or (get bases sid) (base-of phk pm sid)) :meta m :reg r}]))
                                     (:systems pm))
                          hk (mint-holder! child id phk rec {} true)]
                      (vreset! chk hk)
@@ -1254,7 +1273,7 @@
               base (or base (base-of (:parent @rec) @pe sid))]
           (check-base! sid base)
           (let [system (locking claim-lock
-                         (let [system {:base base :meta (:meta (held))}]
+                         (let [system (-> (held) (select-keys [:meta :reg]) (assoc :base base))]
                            (swap! e assoc-in [:systems sid] system)
                            system))]
             ;; as `fork!`: the world sees the base until it writes, so
@@ -1511,11 +1530,14 @@
              (throw (refusal ::already-registered "merge: the parent already has this system" {:sid sid})))
            (when-let [p (policy-of (:child r) sid)] (swap! policies assoc [phk sid] p))
            ;; as `register!`: the parent's engine forks read and branch at
-           ;; the adopted system's version (F10)
-           (let [[head n] (next-head! phk sid h)]
+           ;; the adopted system's version (F10); a head policy that fails
+           ;; leaves it without one (`:head-errors`), the adoption stands
+           (let [reg (get-in ce [:systems sid :reg])
+                 [head n] (try (next-head! phk sid h)
+                               (catch Throwable t (swap! (:record ce) update :head-errors assoc sid t) nil))]
              (engine/swap-world! pw assoc-in [::systems sid]
-                                 (cond-> {:base nil :meta meta} head (assoc :head head :head-seq n))))
-           (swap! pe #(-> % (assoc-in [:systems sid] {:base nil :meta meta}) (assoc-in [:handles sid] h))))))
+                                 (cond-> {:base nil :meta meta :reg reg} head (assoc :head head :head-seq n)))
+             (swap! pe #(-> % (assoc-in [:systems sid] {:base nil :meta meta :reg reg}) (assoc-in [:handles sid] h)))))))
 
      (defn- merge-system! [rec sid opts]
        (let [r @rec
@@ -1530,14 +1552,17 @@
              (if f
                (f (assoc (policy-ctx r sid) :parent ph))
                (yp/merge-down! ov (when (:force? opts) {:force? true})))
-             ;; the parent's engine forks made from now on inherit the merge
+             (swap! rec update :done conj sid)
+             ;; the parent's engine forks made from now on inherit the merge.
+             ;; After `:done`: the store has changed, so a failure here is
+             ;; recorded (`:head-errors`), it does not reopen the fork
              (when-let [pw (entry-world (entry (:parent r)))]
                (try (stamp-head! pw (:parent r) sid ph)
-                    (catch clojure.lang.ExceptionInfo e
-                      ;; a released parent has no engine forks to come
-                      (when-not (released-ex? e) (throw e))))))
-           (adopt! r sid))
-         (swap! rec update :done conj sid)
+                    (catch Throwable t
+                      (when-not (and (instance? clojure.lang.ExceptionInfo t) (released-ex? t))
+                        (swap! rec update :head-errors assoc sid t))))))
+           (do (adopt! r sid)
+               (swap! rec update :done conj sid)))
          (journal! rec :done)))
 
      (defn- merge-systems!
