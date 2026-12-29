@@ -2824,6 +2824,9 @@ or an outstanding cleanup join). Transfer leaves lineage unchanged.
 
 ### World stores
 
+Fixed on 2026-12-29. A change of these rules is made here first, with its reason in
+`docs/history/world-stores-plan.md`, and only then in code.
+
 A world can hold versions of external stores: a Datahike database, a Git
 repository, a Geschichte workspace. This part says what a layer over the engine
 keeps to so that such a store follows the rules of this specification. It adds

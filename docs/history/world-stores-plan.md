@@ -1,6 +1,6 @@
 # World stores: plan of the restart
 
-Status: seventh draft, 2026-12-29. The design is now in the specification. No code yet.
+Status: approved by the maintainer on 2026-12-29; the rules are fixed. Step 2 is next.
 It replaces the settlement layer of `org.replikativ.spindel.yggdrasil` and the
 unreleased redesign of it (branch `feat/ygg-adapter`).
 
@@ -103,8 +103,8 @@ hosts after Foerster, except V14.
    transaction 61 ms, second 44 ms; remove a branch 9 ms. A query on a collected
    commit gave an empty result and no error (V3).
    *Stop* if a store cannot satisfy a rule. Then the rule or the choice of stores changes.
-3. **Tests**: random programs with the model as oracle, the fake store, the scheduler of
-   `feat/ygg-adapter`. The table above.
+3. **Tests**: random programs with the model as oracle, a fake store and a scheduler. The table above.
+   All of it is written anew: nothing is taken from the earlier branches, tests and test tools included.
 4. **The layer**, V1 to V10, V14, V17, V18. The old file is deleted.
 5. **Foerster**: a holder at the birth of the canonical fork, the two effects, its tests.
    Results must not keep whole worlds for their id. All suites, CLJS included.
