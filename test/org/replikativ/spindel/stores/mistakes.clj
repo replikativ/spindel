@@ -6,7 +6,7 @@
             [clojure.string :as str]))
 
 (def mistakes
-  {:v1-taken-sid-is-replaced [["stores" "(contains? map sid) (some" "(some"]]
+  {:v1-taken-sid-is-replaced [["stores" "(or (contains? map sid) (some" "(or (some"]]
    :v1-two-names-for-a-branch [["stores" "(contains? map sid) (some #(= registration (:reg %)) (vals map))" "(contains? map sid)"]]
    :v4-commit-without-comparing [["stores" "(if (as-expected? st) (update st :map merge new) st)" "(update st :map merge new)"]]
    :v4-commit-in-the-world-of-the-site [["stores" "    [entry\n     (fn [resolve _]" "    [(assoc entry :world world)\n     (fn [resolve _]"]
@@ -17,7 +17,7 @@
                      ["stores" "(when (entered? k id) id)" "id"]]
    :v9-operations-enter-after-the-seal [["holder" "(if (:sealed? state) state (assoc-in state [:operations id] what))" "(assoc-in state [:operations id] what)"]]
    :v9-children-enter-after-the-seal [["holder" "(if (:sealed? state) state (assoc-in state [:children id] child))" "(assoc-in state [:children id] child)"]]
-   :v9-leaves-before-it-has-ended [["stores" "{:value (if (skip?) nil" "{:value (if (do (leave! k id) (skip?)) nil"]]
+   :v9-leaves-before-it-has-ended [["stores" "(if (skip?)\n" "(if (do (leave! k id) (skip?))\n"]]
    :v9-a-refused-construction-stays [["stores" "(anchor! k child) (refused! k))" "(anchor! k child) nil)"]]
    :v10-anchor-not-awaited [["holder" "(and sealed? anchor-done? (empty? operations) (empty? children))" "(and sealed? (empty? operations) (empty? children))"]]
    :v10-operations-not-awaited [["holder" "(and sealed? anchor-done? (empty? operations) (empty? children))" "(and sealed? anchor-done? (empty? children))"]]

@@ -172,6 +172,36 @@
         (is (until #(nil? (:children (stores/status k)))) "nothing of it is left")
         (is (= begun? @made))))))
 
+(deftest a-registration-whose-caller-is-interrupted
+  (testing "V1, V9: it happened with a holder that is open, or not at all"
+    (let [root (world {:inline? false}) busy (promise) free (promise)
+          other (atom nil)
+          s (fake/fake-store "a" #(when (and (= :head %) (nil? @other))
+                                    ;; the world is taken before the commit
+                                    (reset! other (as-host (fn [] (future (sp/host-call! root (fn [] (deliver busy true) @free))))))
+                                    (deref busy 5000 nil)))
+          caller (doto (Thread. #(try (stores/register! root "a" s) (catch Throwable _))) (.start))]
+      (is (until #(and (realized? busy) (= Thread$State/WAITING (.getState caller)))))
+      (Thread/sleep 20)
+      (.interrupt caller) (.join caller 5000)
+      (deliver free true) @@other
+      (when (empty? (stores/versions root)) (stores/register! root "a" s))
+      (is (= #{} (seen root)))
+      (is (= 1 (on (stores/fork! root) #(task (stores/write "a" (fn [h] (swap! h conj 1) 1)))))))))
+
+(deftest a-deletion-that-finds-no-thread
+  (testing "V10: it is owed, and what waited for the operation goes on"
+    (let [{:keys [s root]} (fixture) f (stores/fork! root) k (stores/holder f) run-on! @#'stores/run-on! refuse? (atom true)]
+      (on f #(task (stores/write "a" (put 1))))
+      (with-redefs-fn {#'stores/run-on! (fn [pool f] (if (and @refuse? (identical? pool @#'stores/deletions-pool)) (throw (OutOfMemoryError. "no thread")) (run-on! pool f)))}
+        (fn []
+          (stores/close! f)
+          (is (until #(= :failed (:status (stores/status k)))))
+          (reset! refuse? false)
+          (stores/close! k)
+          (is (closed? k))
+          (is (empty? (fake/private-branches s))))))))
+
 (deftest init-state-does-not-reach-the-stores
   (let [{:keys [root]} (fixture) f (stores/fork! root {:init-state (fn [_ _] {:mine 1})})]
     (is (= 1 (sp/get-in-world f [:mine])))

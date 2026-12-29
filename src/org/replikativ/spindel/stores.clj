@@ -97,7 +97,9 @@
     (try
       (run-on! operations-pool
                (fn []
-                 (deliver (try {:value (if (skip?) nil (binding [*inside* true] (f)))}
+                 (deliver (try (if (skip?)
+                                 {:error (fail ::cancelled "Cancelled before it began" {:op (first what)})}
+                                 {:value (binding [*inside* true] (f))})
                                (catch Throwable t {:error t})
                                (finally (leave! k id))))))
       (catch Throwable t (leave! k id) (deliver {:error t})))
@@ -138,15 +140,23 @@
                 :else (do (swap! (:state k) holder/step-done step) (recur))))))))
 
 (defn- delete-soon! [k]
-  (when (holder/deletable? @(:state k)) (run-on! deletions-pool #(delete! k))))
+  (when (holder/deletable? @(:state k))
+    (try (run-on! deletions-pool #(delete! k))
+         (catch Throwable t (swap! (:state k) holder/not-started t)))))
 
 (defn- anchor-done! [k]
   (swap! (:state k) holder/anchor-done)
   (delete-soon! k))
 
-(defn- anchor! "From now on `k` keeps `world` and learns of its completion." [k world]
-  (swap! (:state k) holder/anchor world)
-  (engine/on-complete world #(anchor-done! k)))
+(defn- refused! "The construction of `k` certainly failed, or is given up (V9)." [k]
+  (swap! (:state k) holder/give-up)
+  (delete-soon! k))
+
+(defn- anchor! "From now on `k` keeps `world` and learns of its completion, unless it was given up."
+  [k world]
+  (when (identical? world (:anchor (swap! (:state k) holder/anchor world)))
+    (engine/on-complete world #(anchor-done! k))
+    true))
 
 (defn- close-holder! [k]
   (let [{:keys [anchor]} (swap! (:state k) (comp holder/seal holder/retry))]
@@ -166,29 +176,21 @@
 (defn versions "The store map of `world`, {sid version}." [world]
   (update-vals (:map (stores-of world)) :version))
 
-(defn- refused! "The construction of `k` certainly failed (V9)." [k] (anchor-done! k))
-
 (defn- register-in!
-  "Registers with holder `k`, which becomes the world's if that has none. The entry, or
-   ::again if another first registration was faster."
-  [world k sid store]
-  (let [registration (store/-identity store)
-        version (operate-and-wait! k [:register sid] #(store/-head store))
-        _ (when (nil? version) (throw (fail ::no-version "The store has no version yet" {:sid sid})))
-        entry {:id (next-id) :reg registration :version version}
-        state (engine/swap-world!
-               world update ::stores
-               (fn [st]
-                 (let [{:keys [map holder] :as st} (or st {:map {} :base {} :holder k})]
-                   (if (or (not (identical? k holder)) (contains? map sid) (some #(= registration (:reg %)) (vals map)))
-                     st
-                     (do (swap! (:state k) holder/add-store registration store)
-                         (assoc-in st [:map sid] entry))))))
-        {:keys [map holder]} (::stores state)]
-    (cond (same? entry (get map sid)) entry
-          (not (identical? k holder)) ::again
-          :else (throw (fail ::taken "This sid, or this store, is already registered in the world"
-                             {:sid sid :registration registration})))))
+  "One item of `world`: registers with holder `k`, which becomes the world's if that has
+   none. The entry, or why not."
+  [world k sid registration store version]
+  (engine/host-call!
+   world
+   (fn []
+     (let [{:keys [map holder]} (stores-of world)]
+       (cond (and holder (not (identical? k holder))) ::again ; another first registration was faster
+             (or (contains? map sid) (some #(= registration (:reg %)) (vals map))) ::taken
+             (not (or holder (anchor! k world))) ::given-up
+             :else (let [entry {:id (next-id) :reg registration :version version}]
+                     (swap! (:state k) holder/add-store registration store)
+                     (engine/swap-world! world update ::stores #(assoc-in (or % {:map {} :base {} :holder k}) [:map sid] entry))
+                     entry))))))
 
 (defn register!
   "V1: registers `store` as `sid` in `world` at the present head of its canonical
@@ -197,13 +199,19 @@
    branch may only grow, and no collection may drop its history (V17)."
   [world sid store]
   (host! :register!)
-  (let [found (holder world)
+  (let [registration (store/-identity store)
+        found (holder world)
         k (or found (new-holder nil nil))
-        entry (try (register-in! world k sid store)
-                   (catch Throwable t (when-not found (refused! k)) (throw t)))]
-    (cond (= ::again entry) (do (refused! k) (recur world sid store))
-          found (:version entry)
-          :else (do (anchor! k world) (:version entry)))))
+        entry (try
+                (let [version (operate-and-wait! k [:register sid] #(store/-head store))]
+                  (when (nil? version) (throw (fail ::no-version "The store has no version yet" {:sid sid})))
+                  (register-in! world k sid registration store version))
+                (finally (when-not found (refused! k))))]
+    (case entry
+      ::again (recur world sid store)
+      ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world"
+                           {:sid sid :registration registration}))
+      (:version entry))))
 
 (defn- begin [state holder]
   (let [entries (get-in state [::stores :map] {})]

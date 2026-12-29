@@ -29,13 +29,17 @@
         (f)
         true))))
 (def ^:private inside @#'stores/*inside*)
+(declare on-host! actions)
 (defn- at
   "Called by the store where something else can happen: it runs other entries of the queue, or fails."
   [point]
   (let [depth (:depth *run*)]
     (when (< @depth 3)
       (swap! depth inc)
-      (try (with-bindings {#'stores/*inside* false} (dotimes [_ (rnd 3)] (step-queue!)))
+      (try (with-bindings {#'stores/*inside* false} (when (and @(:failing? *run*) (#{:branched :write :writing} point) (zero? (rnd 12))) ; a close in the middle
+                                                      (on-host! (:close actions))
+                                                      (dotimes [_ 8] (step-queue!)))
+             (dotimes [_ (rnd 3)] (step-queue!)))
            (finally (swap! depth dec))))
     (when (and @(:failing? *run*) (zero? (rnd 25))) (count! [:failed point]) (throw (ex-info "store error" {:type ::store-error :point point})))))
 
