@@ -117,6 +117,8 @@ that was started with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the like.
 
 A write that leaves uncommitted files is refused. Files that Git ignores are not part of a
 version and are lost. Of a submodule or a file in LFS, a version has only the reference.
+Conversions in `.gitattributes` (line ends, `ident`, filters) apply as in any commit, so `view` can
+show a file otherwise than `write` left it.
 
 ## Not there yet
 

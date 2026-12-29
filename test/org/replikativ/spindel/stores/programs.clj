@@ -187,10 +187,9 @@
    :register (fn [] (when-let [w (pick (live))]
                       (let [sid (pick ["a" "b" "c" "d"]) s (pick (vals (:stores *run*)))
                             before (:map (::stores/stores (rw/g w rw/W-STATE)))]
-                        (host (let [version (stores/register! w sid s)]
-                                (count! :registered)
-                                (when (or (get before sid) (some #(= [:fake (:id s)] (:identity (:reg %))) (vals before))) (violation! :registered-twice sid))
-                                (swap! (:expected *run*) update-in [(sp/world-id w) sid] (fnil into #{}) (fake/content s version)))))))
+                        (host (do (stores/register! w sid s)
+                                  (count! :registered)
+                                  (when (or (get before sid) (some #(= [:fake (:id s)] (:identity (:reg %))) (vals before))) (violation! :registered-twice sid)))))))
    :refresh (fn [] (let [w @(:root *run*)]
                      (host (let [canonical #(into {} (map (fn [s] [(:id s) (fake/content s (get-in @(:state s) [:branches "main"]))])) (vals (:stores *run*)))
                                  before (canonical)
@@ -266,9 +265,16 @@
   "Calls `(f)` with the threads of the layer replaced by the queue of the program that
    the caller, or the holder, belongs to."
   [f]
-  (let [child-of! @#'stores/child-of! anchor-done! @#'stores/anchor-done!]
+  (let [child-of! @#'stores/child-of! anchor-done! @#'stores/anchor-done! commit-registration! @#'stores/commit-registration!]
     (with-redefs-fn {#'stores/run-on! (fn [_ f] (let [run *run*] (enqueue! #(binding [*run* run] (f)))))
                      #'stores/child-of! (fn [parent actions] (doto (with-meta (child-of! parent actions) {:run *run*}) watch-holder!))
+                     ;; what the world has to see is noted in the item that registers: a task can read it next
+                     #'stores/commit-registration! (fn [w k sid store entry]
+                                                     (let [run *run*]
+                                                       (sp/host-call! w #(let [outcome (commit-registration! w k sid store entry)]
+                                                                           (when (= ::stores/done outcome)
+                                                                             (swap! (:expected run) assoc-in [(sp/world-id w) sid] (fake/content store (:version entry))))
+                                                                           outcome))))
                      ;; a world's completion is told on a thread of the engine
                      #'stores/anchor-done! (fn [k] (binding [*run* (:run (meta k))] (anchor-done! k)))}
       f)))

@@ -129,6 +129,8 @@ hosts after Foerster, except V14.
   library reports: Geschichte answers a missing payload with a `NullPointerException`, which stays that.
 - 2026-12-29, from the fourth review. V10: an action does not wait for another. Without a bound, many slow
   deletions take all threads of the process; with it, actions that wait for each other can stop each other.
+- 2026-12-29, from the fifth review. V7: a version of a Git file is what Git stores. `ident`, line ends and
+  filters change a file by the wish of the repository, and Git itself reports it as committed.
 - 2026-12-29, not changed: the model starts with a root that has a holder. First registrations and the
   session's holder are in the random programs only.
 - 2026-12-29, not changed: a private Git branch that `f` made a symbolic one to nothing, in a process that

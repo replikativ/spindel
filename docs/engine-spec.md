@@ -2910,7 +2910,8 @@ that needs another mutable thing needs a change of this specification first.
 - **V7 – a branch per attempt, a complete version.** No private branch is written by two
   attempts. `v` is taken when the store has durably all that `f` did. It is the head of the
   branch that `f` was given, it has the version before in its history, and it names
-  everything that belongs to a version of this store. If not, for example because of an
+  everything that belongs to a version of this store. (In Git, that is a file as Git stores it, after the
+  conversions that the repository defines.) If not, for example because of an
   uncommitted file in Git, the attempt fails.
 - **V8 – protection.** A version is protected while a branch that exists has it in its
   history. An operation uses a version, and makes a branch at it, only as an operation of a

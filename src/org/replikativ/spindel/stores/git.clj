@@ -1,7 +1,7 @@
 (ns org.replikativ.spindel.stores.git
   "Git repositories as world stores. A version is a commit's name, and what belongs to it
-   is what is committed: a file that Git ignores does not, and of a submodule or a file in
-   LFS it is the reference. `view` gets {:dir :commit} and reads the files of the commit with
+   is what is committed, as Git stores it: a file that Git ignores does not, of a submodule or
+   a file in LFS it is the reference, and the conversions of `.gitattributes` have been applied. `view` gets {:dir :commit} and reads the files of the commit with
    Git, as with `(git dir \"show\" (str commit \":path\"))`. `write` gets the path of a
    worktree of its own, in which it changes files and commits them.
 
@@ -11,8 +11,8 @@
             [clojure.string :as str]
             [org.replikativ.spindel.stores.store :as store])
   (:import [java.io File]
-           [java.nio.file Files]
-           [java.nio.file.attribute FileAttribute]))
+           [java.nio.file Files LinkOption]
+           [java.nio.file.attribute FileAttribute PosixFilePermission]))
 
 (set! *warn-on-reflection* true)
 
@@ -57,9 +57,12 @@
 (defn- git? [dir & args] (zero? (:exit (run dir args))))
 
 (defn- reference [branch] (str "refs/heads/" branch))
-(defn- commit? [dir version] (git? dir "cat-file" "-e" (str version "^{commit}")))
-(defn- complete? "Whether everything in the commit is there." [dir version]
-  (git? dir "rev-list" "--quiet" "--objects" "--no-walk" version))
+(defn- commit? "Whether the commit `version` is there. Throws if Git cannot tell." [dir version]
+  (let [args ["cat-file" "--batch-check=%(objecttype)"]]
+    (= "commit" (check args (run dir args {:in version})))))
+(defn- incomplete? "Whether Git finds that something in the commit is missing." [dir version]
+  (let [{:keys [exit out]} (run dir ["rev-list" "--objects" "--no-walk" "--missing=print" version])]
+    (and (= 0 exit) (boolean (some #(str/starts-with? % "?") (str/split-lines out))))))
 
 ;; Git reads the entries of all worktrees when it adds or removes one, and fails on one
 ;; that is half made. Files are written outside the lock.
@@ -80,7 +83,11 @@
   (.mkdirs (io/file dir))
   (let [probe (File/createTempFile "probe" nil (io/file dir)) link (io/file dir (str (.getName probe) ".link"))
         can? (fn [f] (try (boolean (f)) (catch Exception _ false)))
-        mode? (can? #(and (not (.canExecute probe)) (.setExecutable probe true) (.canExecute probe) (.setExecutable probe false) (not (.canExecute probe))))
+        mode? (can? #(let [own (.toPath probe)
+                           with (conj (set (Files/getPosixFilePermissions own (make-array LinkOption 0))) PosixFilePermission/OWNER_EXECUTE)]
+                            ;; what is stored: a file system can refuse to execute any file
+                       (Files/setPosixFilePermissions own with)
+                       (contains? (Files/getPosixFilePermissions own (make-array LinkOption 0)) PosixFilePermission/OWNER_EXECUTE)))
         links? (can? #(Files/createSymbolicLink (.toPath link) (.toPath probe) (make-array FileAttribute 0)))]
     (.delete link) (.delete probe)
     (cond-> [] mode? (into ["-c" "core.fileMode=true"]) links? (into ["-c" "core.symlinks=true"]))))
@@ -107,7 +114,7 @@
   (-view [_ version f]
     (when-not (commit? dir version) (throw (store/gone version)))
     (try (f {:dir (str dir) :commit version})
-         (catch Throwable t (throw (if (complete? dir version) t (store/gone version t))))))
+         (catch Throwable t (throw (if (incomplete? dir version) (store/gone version t) t)))))
   (-branch! [_ branch version]
     (when-not (commit? dir version) (throw (store/gone version)))
     (git dir "update-ref" "--no-deref" (reference branch) version (apply str (repeat (count version) "0"))))
@@ -151,6 +158,8 @@
          partly "The repository does not have all its objects itself"]
      (when-let [names (seq (filter environment selecting))] (refuse! :environment "The environment selects a repository" {:names (vec names)}))
      (let [common (git dir "rev-parse" "--path-format=absolute" "--git-common-dir")]
+       (when (= 0 (:exit (run dir ["symbolic-ref" "-q" (reference branch)])))
+         (refuse! :symbolic "The branch is another name of a branch" {:branch branch}))
        (when (.exists (io/file common "objects" "info" "alternates")) (refuse! :alternates partly nil))
        (when (git? dir "config" "--get-regexp" "^(extensions\\.partialclone|remote\\..*\\.promisor)$") (refuse! :partial-clone partly nil))
        (->GitStore [:git common branch] (str dir) branch (.getAbsoluteFile (io/file (or worktrees (io/file common "spindel-worktrees")))))))))

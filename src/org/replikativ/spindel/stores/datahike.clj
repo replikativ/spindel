@@ -58,7 +58,10 @@
 (defrecord DatahikeStore [identity conn]
   store/Store
   (-identity [_] identity)
-  (-head [_] (commit @conn))
+  (-head [_]
+    ;; a connection can be on a branch that was deleted, until it is collected
+    (let [db @conn]
+      (when (contains? (set (versioning/branches conn)) (:branch (:config db))) (commit db))))
   (-view [_ version f]
     (let [db (database conn version)]
       (try (f db) (catch Throwable t (throw (if (node-missing? db t) (store/gone version t) t))))))

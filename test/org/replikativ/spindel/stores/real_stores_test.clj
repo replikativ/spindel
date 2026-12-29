@@ -278,6 +278,11 @@
     (fn [{:keys [store dir]}]
       (let [head (store/-head store) blob (git dir "rev-parse" "main:f0") read #(store/-view store head (fn [{:keys [dir commit]}] (git dir "show" (str commit ":f0"))))]
         (is (= ::git/failed (error-type #(store/-view store head (fn [{:keys [dir]}] (git dir "show" "nothing"))))) "an error of the function")
+        (let [config (io/file dir ".git" "config") before (slurp config)]
+          (spit config "[bad")
+          (is (= ::git/failed (error-type read)) "Git cannot tell")
+          (is (= ::mine (error-type #(do (spit config before) (store/-view store head (fn [_] (spit config "[bad") (throw (ex-info "mine" {:type ::mine}))))))))
+          (spit config before))
         (io/delete-file (io/file dir ".git" "objects" (subs blob 0 2) (subs blob 2)))
         (is (= ::stores/version-gone (error-type read)))
         (testing "without the canonical branch"
@@ -293,6 +298,8 @@
           (doseq [object [(apply str (repeat 40 "1")) (git dir "rev-parse" (str head "^{tree}"))]]
             (spit (io/file dir ".git" "refs" "heads" "main") object)
             (is (= ::git/failed (error-type #(store/-head store))) "nor is one that names no commit"))
+          (git dir "symbolic-ref" "refs/heads/alias" "refs/heads/main")
+          (is (= ::stores/unsupported (error-type #(git/git-store dir "alias"))) "V1: another name of the same branch")
           (io/delete-file (io/file dir ".git" "HEAD"))
           (is (= ::git/failed (error-type #(store/-head store))) "but a failure is one"))))))
 
@@ -354,7 +361,7 @@
   (into {} (for [file (file-seq (io/file dir)) :let [path (str (.relativize (.toPath (io/file dir)) (.toPath ^java.io.File file))) link? (Files/isSymbolicLink (.toPath ^java.io.File file))]
                  :when (and (or link? (.isFile ^java.io.File file)) (not= ".git" path) (not (str/ends-with? path ".ignored")))]
              [path (cond link? ["120000" (str (Files/readSymbolicLink (.toPath ^java.io.File file)))]
-                         (.canExecute ^java.io.File file) ["100755" (slurp file)]
+                         (contains? (Files/getPosixFilePermissions (.toPath ^java.io.File file) (make-array java.nio.file.LinkOption 0)) java.nio.file.attribute.PosixFilePermission/OWNER_EXECUTE) ["100755" (slurp file)]
                          :else ["100644" (slurp file)])])))
 (defn- in-the-version [dir version]
   (into {} (for [line (str/split-lines (git dir "ls-tree" "-r" version)) :when (seq line)
@@ -402,6 +409,34 @@
 
 (deftest no-git-write-loses-anything
   (testing "V7"
-    (let [start (rand-int 1000000)]
-      (doseq [result (mapv deref (mapv #(future (random-git-writes % 25)) (concat [1 2] (range start (+ start 4)))))]
-        (is (and (< 2 (:accepted result 0)) (< 2 (:refused result 0))) (pr-str result))))))
+    (let [start (rand-int 1000000)
+          results (mapv deref (mapv #(future (random-git-writes % 25)) (concat [1 2] (range start (+ start 4)))))]
+      (is (= [] (filterv (some-fn :lost :refused-without-reason) results)))
+      (testing "and the edits did something"
+        (is (every? #(< 10 %) (vals (apply merge-with + results))) (pr-str start results))))))
+
+(deftest a-mode-on-a-file-system-that-executes-nothing
+  (testing "V7: it is stored all the same"
+    (with-git
+      (fn [{:keys [dir]}]
+        (git dir "config" "core.fileMode" "false")
+        (doseq [other ["/run/lock" "/dev/shm"] :when (.canWrite (io/file other))]
+          (let [worktrees (.toFile (Files/createTempDirectory (.toPath (io/file other)) "spindel" (make-array FileAttribute 0)))
+                store (git/git-store dir "main" {:worktrees (str worktrees)}) b (str "b" (hash other))]
+            (try
+              (store/-branch! store b (store/-head store))
+              (is (= ::stores/incomplete
+                     (error-type #(store/-write! store b (fn [w]
+                                                           (.setExecutable (io/file w "f0") true)
+                                                           (spit (io/file w "new") "") (git w "add" ".") (git w "commit" "-q" "-m" "x"))))) other)
+              (finally (run! io/delete-file (reverse (file-seq worktrees)))))))))))
+
+(deftest a-datahike-branch-that-was-deleted
+  (testing "V1: has no head, though its connection still opens"
+    (with-datahike
+      (fn [{:keys [store conn]}]
+        (versioning/branch! conn (store/-head store) :old)
+        (versioning/delete-branch! conn :old)
+        (let [old (d/connect (assoc (:config @conn) :branch :old))]
+          (try (is (= ::stores/no-version (error-type #(stores/register! (world) "old" (datahike/datahike-store old)))))
+               (finally (d/release old true))))))))
