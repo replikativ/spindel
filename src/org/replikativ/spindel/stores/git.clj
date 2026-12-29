@@ -11,7 +11,7 @@
             [clojure.string :as str]
             [org.replikativ.spindel.stores.store :as store])
   (:import [java.io File]
-           [java.nio.file Files LinkOption]
+           [java.nio.file Files LinkOption Path]
            [java.nio.file.attribute FileAttribute PosixFilePermission]))
 
 (set! *warn-on-reflection* true)
@@ -57,12 +57,20 @@
 (defn- git? [dir & args] (zero? (:exit (run dir args))))
 
 (defn- reference [branch] (str "refs/heads/" branch))
-(defn- commit? "Whether the commit `version` is there. Throws if Git cannot tell." [dir version]
-  (let [args ["cat-file" "--batch-check=%(objecttype)"]]
-    (= "commit" (check args (run dir args {:in version})))))
+(defn- object-types
+  "What Git finds under the names `objects`: a type, or nil if there is nothing. Throws if it
+   cannot tell: it reports an object that it may not read as missing, and complains beside it."
+  [dir objects]
+  (let [args ["cat-file" "--batch-check=%(objecttype)"]
+        {:keys [err] :as result} (run dir args {:in (str/join "\n" objects)})
+        types (map #(when-not (str/ends-with? % " missing") %) (str/split-lines (check args result)))]
+    (when-not (or (every? some? types) (= "" err)) (check args (assoc result :exit :unreadable)))
+    types))
+(defn- commit? [dir version] (= ["commit"] (object-types dir [version])))
 (defn- incomplete? "Whether Git finds that something in the commit is missing." [dir version]
-  (let [{:keys [exit out]} (run dir ["rev-list" "--objects" "--no-walk" "--missing=print" version])]
-    (and (= 0 exit) (boolean (some #(str/starts-with? % "?") (str/split-lines out))))))
+  (let [{:keys [exit out]} (run dir ["rev-list" "--objects" "--no-walk" "--missing=print" version])
+        suspects (when (= 0 exit) (keep #(second (re-matches #"\?(\S+).*" %)) (str/split-lines out)))]
+    (boolean (and (seq suspects) (try (some nil? (object-types dir suspects)) (catch clojure.lang.ExceptionInfo _ false))))))
 
 ;; Git reads the entries of all worktrees when it adds or removes one, and fails on one
 ;; that is half made. Files are written outside the lock.
@@ -76,6 +84,16 @@
   (when (.exists (io/file path))
     (locking worktrees-lock (git dir "worktree" "remove" "--force" "--force" (str path)))))
 
+(defn- stored-modes [^Path path] (set (Files/getPosixFilePermissions path (make-array LinkOption 0))))
+(defn- keeps-modes?
+  "Whether the file system stores that its owner can execute `path`, and that not. It can store
+   it and yet execute no file, or show every file as one that can be executed."
+  [^Path path]
+  (let [stored #(stored-modes path)
+        keeps? (fn [permissions] (Files/setPosixFilePermissions path permissions) (= permissions (stored)))]
+    (and (keeps? (conj (stored) PosixFilePermission/OWNER_EXECUTE))
+         (keeps? (disj (stored) PosixFilePermission/OWNER_EXECUTE)))))
+
 (defn- file-settings
   "Settings by which Git sees all of a file that the file system of `dir` has, whatever the
    repository says: whether it can be executed, and whether it is a symbolic link."
@@ -83,14 +101,10 @@
   (.mkdirs (io/file dir))
   (let [probe (File/createTempFile "probe" nil (io/file dir)) link (io/file dir (str (.getName probe) ".link"))
         can? (fn [f] (try (boolean (f)) (catch Exception _ false)))
-        mode? (can? #(let [own (.toPath probe)
-                           with (conj (set (Files/getPosixFilePermissions own (make-array LinkOption 0))) PosixFilePermission/OWNER_EXECUTE)]
-                            ;; what is stored: a file system can refuse to execute any file
-                       (Files/setPosixFilePermissions own with)
-                       (contains? (Files/getPosixFilePermissions own (make-array LinkOption 0)) PosixFilePermission/OWNER_EXECUTE)))
+        modes? (can? #(keeps-modes? (.toPath probe)))
         links? (can? #(Files/createSymbolicLink (.toPath link) (.toPath probe) (make-array FileAttribute 0)))]
     (.delete link) (.delete probe)
-    (cond-> [] mode? (into ["-c" "core.fileMode=true"]) links? (into ["-c" "core.symlinks=true"]))))
+    (cond-> [] modes? (into ["-c" "core.fileMode=true"]) links? (into ["-c" "core.symlinks=true"]))))
 
 (defn- changed?
   "Whether the worktree at `path` has anything that is not committed. Its own index knows what
@@ -105,11 +119,14 @@
   (-identity [_] identity)
   (-head [_]
     ;; the pattern also names what is below it, and `rev-parse` tries other names
-    (let [args ["for-each-ref" "--format=%(refname) %(objecttype) %(objectname)" (reference canonical)]
+    (let [args ["for-each-ref" "--format=%(refname) %(objecttype) %(objectname) %(symref)" (reference canonical)]
           {:keys [err] :as result} (run dir args)
-          [_ type commit] (some #(when (= (reference canonical) (first %)) %) (map #(str/split % #" ") (str/split-lines (check args result))))]
+          [_ type commit other] (some #(when (= (reference canonical) (first %)) %) (map #(str/split % #" ") (str/split-lines (check args result))))]
       (when-not (if type (= "commit" type) (= "" err))
         (check args (assoc result :exit :no-commit)))
+      (when other
+        (throw (ex-info "The branch is another name of a branch"
+                        {:type :org.replikativ.spindel.stores/unsupported :why :symbolic :branch canonical :of other})))
       commit))
   (-view [_ version f]
     (when-not (commit? dir version) (throw (store/gone version)))
@@ -158,8 +175,6 @@
          partly "The repository does not have all its objects itself"]
      (when-let [names (seq (filter environment selecting))] (refuse! :environment "The environment selects a repository" {:names (vec names)}))
      (let [common (git dir "rev-parse" "--path-format=absolute" "--git-common-dir")]
-       (when (= 0 (:exit (run dir ["symbolic-ref" "-q" (reference branch)])))
-         (refuse! :symbolic "The branch is another name of a branch" {:branch branch}))
        (when (.exists (io/file common "objects" "info" "alternates")) (refuse! :alternates partly nil))
        (when (git? dir "config" "--get-regexp" "^(extensions\\.partialclone|remote\\..*\\.promisor)$") (refuse! :partial-clone partly nil))
        (->GitStore [:git common branch] (str dir) branch (.getAbsoluteFile (io/file (or worktrees (io/file common "spindel-worktrees")))))))))

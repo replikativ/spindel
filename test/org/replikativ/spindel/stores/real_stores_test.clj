@@ -283,6 +283,13 @@
           (is (= ::git/failed (error-type read)) "Git cannot tell")
           (is (= ::mine (error-type #(do (spit config before) (store/-view store head (fn [_] (spit config "[bad") (throw (ex-info "mine" {:type ::mine}))))))))
           (spit config before))
+        (testing "nor for an object that it may not read"
+          (doseq [object [head blob] :let [directory (io/file dir ".git" "objects" (subs object 0 2))]]
+            (.setExecutable directory false)
+            (when-not (.canExecute directory) ; root may do anything
+              (is (= ::git/failed (error-type read)) object))
+            (.setExecutable directory true))
+          (is (= "0" (read))))
         (io/delete-file (io/file dir ".git" "objects" (subs blob 0 2) (subs blob 2)))
         (is (= ::stores/version-gone (error-type read)))
         (testing "without the canonical branch"
@@ -299,7 +306,9 @@
             (spit (io/file dir ".git" "refs" "heads" "main") object)
             (is (= ::git/failed (error-type #(store/-head store))) "nor is one that names no commit"))
           (git dir "symbolic-ref" "refs/heads/alias" "refs/heads/main")
-          (is (= ::stores/unsupported (error-type #(git/git-store dir "alias"))) "V1: another name of the same branch")
+          (.delete (io/file dir ".git" "refs" "heads" "main"))
+          (git dir "update-ref" "refs/heads/main" head)
+          (is (= ::stores/unsupported (error-type #(store/-head (git/git-store dir "alias")))) "V1: another name of the same branch")
           (io/delete-file (io/file dir ".git" "HEAD"))
           (is (= ::git/failed (error-type #(store/-head store))) "but a failure is one"))))))
 
@@ -440,3 +449,12 @@
         (let [old (d/connect (assoc (:config @conn) :branch :old))]
           (try (is (= ::stores/no-version (error-type #(stores/register! (world) "old" (datahike/datahike-store old)))))
                (finally (d/release old true))))))))
+
+(deftest a-file-system-with-fixed-modes
+  (testing "V7: is not asked for them"
+    (with-directory
+      (fn [dir]
+        (let [keeps? #(@#'git/keeps-modes? (.toPath (doto (io/file dir "f") (spit ""))))]
+          (is (keeps?))
+          (with-redefs-fn {#'git/stored-modes (constantly #{java.nio.file.attribute.PosixFilePermission/OWNER_EXECUTE})}
+            #(is (not (keeps?)))))))))
