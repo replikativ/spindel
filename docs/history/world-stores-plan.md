@@ -1,6 +1,6 @@
 # World stores: plan of the restart
 
-Status: fifth draft, 2026-12-29. The design is now in the specification. No code yet.
+Status: sixth draft, 2026-12-29. The design is now in the specification. No code yet.
 It replaces the settlement layer of `org.replikativ.spindel.yggdrasil` and the
 unreleased redesign of it (branch `feat/ygg-adapter`).
 
@@ -35,6 +35,13 @@ After the first review of the rules (2026-12-29, "do not approve") two things ch
   parent's, and an interruption between could delete what had landed. The child no longer has to be
   sealed or quiescent, a part can land alone, and a review can outlive its fork.
 
+The second review kept this design and asked for corrections. The rules now begin with the principle
+(immutable values, four things that change) and were run as a model, `world-stores-model.clj`, before
+they were written down again. The model made two rules simpler: a retained change set needs one branch per
+store, and waiting for the world is not needed for the stores. Left out: landing several times from one
+fork that goes on (make a new fork of the target), and taking up a holder again after a restart (retain the recorded
+change set anew).
+
 Checked on the engine at 8fd84708 with small scripts, without stores: the slower of two writers begins
 again, also when a landing was faster; one store of a change set lands alone after the child has ended,
 then the whole set is refused and nothing changes, then the rest lands; a copy of an armed
@@ -50,24 +57,24 @@ three real stores, on disk, with a cold reopen.
 
 | Rule | Tested by | Error put back |
 |---|---|---|
-| V1 | P: register in roots and forks, the same `sid` in two children | a taken `sid` is replaced |
+| V1 | P: register in roots and forks, the same `sid` in two children, a world without a holder | a taken `sid` is replaced |
 | V2 | P: each world reads what its own history says; count of store calls while copying is 0 | the map is kept in a shared mutable cell |
-| V3 | P, S: a view during a write; a version that was removed | a missing version reads as empty |
-| V4 | P: no write is lost or seen early; throw and cancel before the commit; two writers | commit without comparing; commit in the world of the site |
+| V3 | P, S: a view during a write; the commit record removed; data below it removed | a missing version reads as empty |
+| V4 | P: no write is lost or seen early; throw and cancel before the commit; exactly the set number of contentions | commit without comparing; commit in the world of the site |
 | V5 | P: fork while armed, after firing, between injection and retry, twice; `f` throws `::forked` | an error of `f` is retried; a queued injection is delivered |
-| V6 | P: `f` counts its runs, the store counts effects per world | the result of a lost attempt is returned |
-| V7 | S: uncommitted file, moved HEAD, transaction still running | the version is taken before the transaction ended |
-| V8 | P: after every step each version in use has a branch; S with a collection at each step | the old branch is removed before the new one is made |
-| V9 | P: inherited work at birth; an interrupted fork that is made anyway; `init-state` throws; an operation that ends after its cancellation | the child enters after the fork; leaving when the call returns |
-| V10 | P with failing removals and hooks; replay of the trace in `HolderReach`; anchor ended by its owner | each of the three conditions left out; a finished step repeated |
-| V11 | P: the world writes on after `changes` | the change set reads the world when it lands |
-| V12 | P: land, refuse, a part, twice from one source; stop, interrupt, and close source or target at each step | the branch is made after the commit; compare by version instead of id |
-| V13 | S, P: stop after each step; head moved to a descendant; lost reply; a store registered below | ancestry instead of the exact version; a lost reply counts as refused |
-| V14 | P: two refreshes, refresh and landing | commit without comparing |
-| V15 | P, S: both sides changed; the target moves again meanwhile | the new set has the old entries before |
-| V16 | P, S: source closed, collected, restarted; then land | only the versions after are retained |
-| V17 | S: collection at each step of a write, a landing and a removal, with a control that has to vanish | - (an obligation of the host; the control shows that it matters) |
-| V18 | S: process killed at each step, then cleaned up; a removal that fails while the holder closes | the name is recorded after the branch |
+| V6 | P: calls to the layer inside `f`; attempts with different results | the result of a lost attempt is returned |
+| V7 | S: uncommitted file, moved HEAD, reset branch, transaction still running | the version is taken before the transaction ended |
+| V8 | model, P: after every step; S with a collection stopped between reading the list and the heads | the branch is made without the source's holder |
+| V9 | P: inherited work at birth; an interrupted fork that is made anyway; `init-state` throws; an operation that ends after its cancellation | the child enters after the fork; leaving when the call returns; no admission |
+| V10 | model, P with failing removals and actions: the conditions at every removal that is tried; replay in `HolderReach` | each of the three conditions left out; a finished step repeated |
+| V11 | P: the world writes on after `changes`; parts in both orders, with *unchanged* entries | the change set reads the world when it lands; a part loses its conditions |
+| V12 | model, P: land, refuse, a part, into two targets, a grandchild meanwhile; fail, interrupt, close source or target at each step | the branch is made after the commit; compare by version instead of id |
+| V13 | S, P: stop after each step; head moved to a descendant; lost reply with a late effect; a store registered below, its `sid` taken meanwhile | ancestry instead of the exact version; a lost reply counts as refused |
+| V14 | P: two refreshes, refresh and landing, nothing new | commit without comparing; a new entry for the same version |
+| V15 | model, P, S: source closed and collected, then land; crash after each branch | ready before all branches exist |
+| V16 | model, P, S: both inputs closed and collected, then every version opened cold; the target moves meanwhile | carried versions get no branch |
+| V17 | S: a collection at each step of a write, a landing and a removal, with a control that has to vanish | - (an obligation; the control shows that the collection works) |
+| V18 | S: process killed at each step, then cleaned up; making a branch fails while the holder closes | the name is recorded after the branch |
 
 V11 to V16 are specified now and tested on the fake store from the start. They are built for
 hosts after Foerster, except V14.
@@ -77,7 +84,7 @@ hosts after Foerster, except V14.
 1. **Specification.** Review, corrections, approval by the maintainer. Then it is fixed.
 2. **Prototype on the real stores**, thrown away afterwards, with the versions that
    Foerster will be released with: for Datahike, Geschichte and Git the operations of
-   V3, V4, V7, V8, V10, V13 and V16, each rule marked S; and one real Foerster model that
+   V3, V4, V7, V8, V10, V13, V15 and V17, each rule marked S; and one real Foerster model that
    writes, on an executor with one thread. Cost: time, memory, connections, disk,
    and the end of an inference, with a new branch per attempt (V7).
    Results so far, Datahike 0.8.2080, file store, busy machine: open a commit 0.4 ms;
@@ -85,7 +92,7 @@ hosts after Foerster, except V14.
    transaction 61 ms, second 44 ms; remove a branch 9 ms. A query on a collected
    commit gave an empty result and no error (V3).
    *Stop* if a store cannot satisfy a rule. Then the rule or the choice of stores changes.
-3. **Tests**: random programs with an oracle, the fake store, the scheduler of
+3. **Tests**: random programs with the model as oracle, the fake store, the scheduler of
    `feat/ygg-adapter`. The table above.
 4. **The layer**, V1 to V10, V14, V17, V18. The old file is deleted.
 5. **Foerster**: a holder at the birth of the canonical fork, the two effects, its tests.
