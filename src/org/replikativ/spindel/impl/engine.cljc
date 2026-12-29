@@ -11631,9 +11631,14 @@
      (let [o (g w rw/W-OUTSTANDING)
            o (when (and o (pos? (hs/oset-count o))) o)]
        (s! c rw/W-OUTSTANDING (when o (hs/oset-copy o)))
-       ;; W-OUTSTANDING already includes the parent's pending discharges.
-       (s! c rw/W-DISCHARGE (when o (seq (remove #(and armed (some? (hs/oset-get armed (id-of %))))
-                                                 (hs/oset-vals o))))))
+       ;; W-OUTSTANDING already includes the parent's pending discharges. What is
+       ;; dormant here is armed, also if the parent only held it dormant itself: a
+       ;; release before the first turn cancels it, and it acknowledges once.
+       (s! c rw/W-DISCHARGE
+           (when o
+             (let [dormant (into #{} (map id-of) (g w rw/W-DORMANT))]
+               (seq (remove #(or (and armed (some? (hs/oset-get armed (id-of %)))) (contains? dormant (id-of %)))
+                            (hs/oset-vals o)))))))
      (s! c rw/W-CLOSING-KIDS nil)
      (s! c rw/W-CLOSE nil)
      (s! c rw/W-KIDS nil)
