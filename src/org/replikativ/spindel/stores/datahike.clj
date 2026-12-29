@@ -12,7 +12,18 @@
 
 (defn- commit [db] (d/commit-id db))
 
-(defn- cause-type? [t type] (some #(= type (:type (ex-data %))) (take-while some? (iterate ex-cause t))))
+(defn- cause? "Whether the data of `t` or of a cause satisfy `p`." [t p] (some p (keep ex-data (take-while some? (iterate ex-cause t)))))
+(defn- part-missing? [{:keys [type] :as data}] (or (= :schema-meta-missing type) (and (= :node-not-found type) (contains? data :address))))
+
+(defn- found
+  "`(f)`. If Datahike finds that a part of the version is not there, the version is gone."
+  [version f]
+  (try (f)
+       (catch Throwable t
+         (throw (if (cause? t part-missing?) (store/gone version t) t)))))
+
+(defn- database [conn version]
+  (or (found version #(versioning/commit-as-db conn version)) (throw (store/gone version))))
 
 (defn- durable!
   "Waits until the writer of `conn` has written every transaction it accepted, also
@@ -21,7 +32,7 @@
    head moves meanwhile."
   [conn]
   (or (try (:db-after (versioning/fast-forward! conn (commit @conn)))
-           (catch Exception e (when-not (cause-type? e :fast-forward/diverged) (throw e))))
+           (catch Exception e (when-not (cause? e #(= :fast-forward/diverged (:type %))) (throw e))))
       (recur conn)))
 
 (defn- descends? [conn version ancestor]
@@ -32,28 +43,32 @@
             :else (recur (into (pop todo) (filter uuid?) (some->> (versioning/commit-as-db conn c) versioning/parent-commit-ids))
                          (conj seen c))))))
 
-(defrecord DatahikeStore [conn]
+(defn- finished
+  "The value of `(f own)` when the writer of `own` has finished, also when `f` throws."
+  [own f]
+  (let [[value error] (try [(f own)] (catch Throwable t [nil t]))]
+    (try (durable! own)
+         (catch Throwable t (if error (.addSuppressed ^Throwable error t) (throw t))))
+    (if error (throw error) value)))
+
+(defrecord DatahikeStore [identity conn]
   store/Store
-  (-identity [_] (let [{:keys [store branch]} (:config @conn)] [:datahike (:id store) (or branch :db)]))
+  (-identity [_] identity)
   (-head [_] (commit @conn))
-  (-view [_ version f]
-    (let [db (or (versioning/commit-as-db conn version) (throw (store/gone version)))]
-      (try (f db)
-           (catch Throwable t (throw (if (cause-type? t :node-not-found) (store/gone version t) t))))))
+  (-view [_ version f] (let [db (database conn version)] (found version #(f db))))
   (-branch! [_ branch version]
-    (when-not (versioning/commit-as-db conn version) (throw (store/gone version)))
+    (database conn version)
     (versioning/branch! conn version (keyword branch)))
   (-write! [_ branch f]
     (let [own (d/connect (assoc (:config @conn) :branch (keyword branch)))
           before (commit @own)]
       (try
-        ;; also when `f` throws: the operation ends when the writer has
-        (let [value (try (f own) (finally (durable! own)))
-              version (commit @own)]
+        (let [value (finished own f) version (commit @own)]
           (when-not (descends? own version before)
             (throw (store/incomplete :history "The branch lost the version it began with" {:before before :after version})))
           [version value])
-        (finally (d/release own)))))
+        ;; the operation ends when the writer has
+        (finally (d/release own {:sync? true})))))
   (-remove! [_ branches]
     (let [there (versioning/branches conn)]
       (run! #(versioning/delete-branch! conn %) (filter there (map keyword branches)))))
@@ -61,9 +76,11 @@
 
 (defn datahike-store
   "The database that `conn` is connected to, `conn`'s branch being the canonical one. The
-   application goes on using `conn`."
+   application goes on using `conn`, and keeps it open until nothing uses the store
+   any more. The database needs its commit graph and a writer in this process."
   [conn]
-  (when (false? (:commit-graph? (:config @conn)))
-    (throw (ex-info "A database without a commit graph cannot open old versions"
-                    {:type :org.replikativ.spindel.stores/unsupported})))
-  (->DatahikeStore conn))
+  (let [{:keys [store branch writer commit-graph?]} (:config @conn)
+        refuse! (fn [why message] (throw (ex-info message {:type :org.replikativ.spindel.stores/unsupported :why why})))]
+    (when (false? commit-graph?) (refuse! :commit-graph "A database without a commit graph cannot open old versions"))
+    (when-not (= :self (:backend writer :self)) (refuse! :writer "Only a writer in this process says when a branch is written"))
+    (->DatahikeStore [:datahike (:id store) (or branch :db)] conn)))

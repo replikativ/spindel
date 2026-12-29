@@ -8,8 +8,8 @@
    the version of the world. `close!` removes every private branch that the
    forks under an anchor (`fork!`) made, when nothing can use them any more."
   (:require [clojure.string :as str]
-            [org.replikativ.spindel.core :as-alias sp]
             [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.stores.holder :as holder]
             [org.replikativ.spindel.stores.store :as store]
             [replikativ.logging :as log])
@@ -60,7 +60,18 @@
 (defmethod print-method Holder [k ^java.io.Writer w] (.write w (str "#<stores/Holder " (:id k) ">")))
 
 (defn- new-holder [parent actions] (->Holder (next-id) parent (atom (holder/initial actions)) (promise)))
+
+(def ^:private session-holder
+  "The parent of holders that have no other (V9). It is never sealed, and keeps what is open
+   and what is owed reachable."
+  (new-holder nil nil))
+
 (defn- stores-of [world] (engine/get-in-world world [::stores]))
+(defn- holder-of
+  "The holder of `world`, without waiting for the world and also after its release. A world
+   gets its holder at its birth or with its first registration, and keeps it."
+  [world]
+  (get-in (engine/peek-state world) [::stores :holder]))
 
 (defn- same? "Entries are compared by identity (V4, V12)." [a b] (= (:id a) (:id b)))
 
@@ -72,9 +83,9 @@
         state (engine/swap-world! world update ::stores (fn [st] (if (as-expected? st) (update st :map merge new) st)))]
     (every? (fn [[sid e]] (same? e (get-in state [::stores :map sid]))) new)))
 
-(defn- store-of [k registration]
-  (or (get-in @(:state k) [:stores registration])
-      (some-> (:parent k) (recur registration))))
+(defn- store-of [k identity]
+  (or (get-in @(:state k) [:stores identity])
+      (some-> (:parent k) (recur identity))))
 
 ;; ---------------------------------------------------------------------------
 ;; Holders (V9, V10)
@@ -83,11 +94,12 @@
 
 (defn- closed [k op] (fail ::closed "The holder of this world's stores is closed" {:op op :holder (:id k)}))
 
-(defn- entered? [k id] (contains? (:operations @(:state k)) id))
 (defn- enter! "Admits an operation; its id, or nil." [k what]
-  (let [id (next-id)] (swap! (:state k) holder/enter-operation id what) (when (entered? k id) id)))
+  (let [id (next-id)]
+    (when (contains? (:operations (swap! (:state k) holder/enter-operation id what)) id) id)))
 (defn- leave! [k id]
-  (when (:sealed? (swap! (:state k) holder/leave-operation id)) (delete-soon! k)))
+  (swap! (:state k) holder/leave-operation id)
+  (delete-soon! k))
 
 (defn- operate!
   "Runs `(f)` as an operation of `k` and gives `deliver` {:value} or {:error}, as data
@@ -119,30 +131,27 @@
       :remove (store/-remove! (store-of k a) b)
       :finish nil)))
 
-(defn- finished! [k]
-  (when-let [parent (:parent k)]
-    (swap! (:state parent) holder/leave-child (:id k))
-    (delete-soon! parent))
-  (clojure.core/deliver (:done k) true))
-
 (defn- delete!
-  "V10: one thread at a time takes the steps that are due. The store of a
-   registration can belong to a parent holder, which waits for this one."
+  "V10, by the thread that claimed it. The store of a registration can belong to a parent
+   holder, which waits for this one."
   [k]
+  (let [step (holder/next-step @(:state k))
+        error (try (step! k step) nil (catch Throwable t t))]
+    (if error
+      (do (swap! (:state k) holder/step-failed step error)
+          (log/warn ::deletion-step-failed {:holder (:id k) :step (first step) :error error}))
+      (do (swap! (:state k) holder/step-done step)
+          (if (= :finish (first step))
+            (do (swap! (:state (:parent k)) holder/leave-child (:id k))
+                (delete-soon! (:parent k))
+                (deliver (:done k) true))
+            (recur k))))))
+
+(defn- delete-soon! "Claims the deletion of `k` if it is due (V10)." [k]
   (let [[old new] (swap-vals! (:state k) holder/claim)]
     (when (and (:working? new) (not (:working? old)))
-      (loop []
-        (let [step (holder/next-step @(:state k))
-              error (try (step! k step) nil (catch Throwable t t))]
-          (cond error (do (swap! (:state k) holder/step-failed step error)
-                          (log/warn ::deletion-step-failed {:holder (:id k) :step (first step) :error error}))
-                (= :finish (first step)) (do (swap! (:state k) holder/step-done step) (finished! k))
-                :else (do (swap! (:state k) holder/step-done step) (recur))))))))
-
-(defn- delete-soon! [k]
-  (when (holder/deletable? @(:state k))
-    (try (run-on! deletions-pool #(delete! k))
-         (catch Throwable t (swap! (:state k) holder/not-started t)))))
+      (try (run-on! deletions-pool #(delete! k))
+           (catch Throwable t (swap! (:state k) holder/step-failed [:start] t))))))
 
 (defn- anchor-done! [k]
   (swap! (:state k) holder/anchor-done)
@@ -154,68 +163,110 @@
 
 (defn- anchor! "From now on `k` keeps `world` and learns of its completion, unless it was given up."
   [k world]
-  (when (identical? world (:anchor (swap! (:state k) holder/anchor world)))
+  (when (identical? world (:anchor (swap! (:state k) holder/anchor world (engine/world-id world))))
     (engine/on-complete world #(anchor-done! k))
     true))
 
-(defn- close-holder! [k]
-  (let [{:keys [anchor]} (swap! (:state k) (comp holder/seal holder/retry))]
-    (when anchor (engine/release-world! anchor))
-    (delete-soon! k)
+(defn- child-of! "A new holder that has entered `parent`." [parent actions]
+  (let [k (new-holder parent actions)]
+    (when-not (contains? (:children (swap! (:state parent) holder/enter-child (:id k) k)) (:id k))
+      (refused! k)
+      (throw (closed parent :fork!)))
     k))
+
+(defn- retry-below! [k]
+  (let [{:keys [anchor children] :as state} (swap! (:state k) holder/retry)]
+    (when (holder/owes-release? state)
+      (engine/release-world! anchor)
+      ;; if the engine found no thread for the release, this item gets it going again
+      (engine/on-complete anchor #(anchor-done! k)))
+    (delete-soon! k)
+    (run! retry-below! (vals children))))
+
+(defn- close-holder! [k]
+  (swap! (:state k) holder/seal)
+  (retry-below! k)
+  k)
 
 ;; ---------------------------------------------------------------------------
 ;; The host's side
 
 (defn holder
-  "The holder of `world`'s stores, for `status`, `close!` and `await-closed` once the
-   world is released. Nil if the world has no stores."
+  "The holder of `world`'s stores, for `status`, `close!` and `await-closed`. Nil if the
+   world has no stores."
   [world]
-  (:holder (stores-of world)))
+  (host! :holder)
+  (holder-of world))
 
 (defn versions "The store map of `world`, {sid version}." [world]
+  (host! :versions)
   (update-vals (:map (stores-of world)) :version))
 
-(defn- register-in!
-  "One item of `world`: registers with holder `k`, which becomes the world's if that has
-   none. The entry, or why not."
-  [world k sid registration store version]
+(defn- head [sid store]
+  (or (store/-head store) (throw (fail ::no-version "The canonical branch has no version" {:sid sid}))))
+
+(defn- new-branch! "V8, V9: records a new name in `k` and makes the branch at `version`." [k identity store version]
+  (let [branch (branch-name)]
+    (swap! (:state k) holder/note-branch identity branch)
+    (store/-branch! store branch version)
+    branch))
+
+(defn- commit-registration!
+  "One item of `world`: it gets the entry, and `k` as its holder if it has none. ::done, or why not."
+  [world k sid entry]
   (engine/host-call!
    world
    (fn []
-     (let [{:keys [map holder]} (stores-of world)]
+     (let [{:keys [map holder]} (stores-of world) identity #(get-in % [:reg :identity])]
        (cond (and holder (not (identical? k holder))) ::again ; another first registration was faster
-             (or (contains? map sid) (some #(= registration (:reg %)) (vals map))) ::taken
+             (or (contains? map sid) (some #(= (identity entry) (identity %)) (vals map))) ::taken
              (not (or holder (anchor! k world))) ::given-up
-             :else (let [entry {:id (next-id) :reg registration :version version}]
-                     (swap! (:state k) holder/add-store registration store)
-                     (engine/swap-world! world update ::stores #(assoc-in (or % {:map {} :base {} :holder k}) [:map sid] entry))
-                     entry))))))
+             :else (do (engine/swap-world! world update ::stores #(assoc-in (or % {:map {} :base {} :holder k}) [:map sid] entry))
+                       ::done))))))
 
 (defn register!
   "V1: registers `store` as `sid` in `world` at the present head of its canonical
-   branch, and returns that version. The first registration makes a world without
-   a holder an anchor. From now on, until the holder is deleted, the canonical
-   branch may only grow, and no collection may drop its history (V17)."
-  [world sid store]
-  (host! :register!)
-  (let [registration (store/-identity store)
-        found (holder world)
-        k (or found (new-holder nil nil))
-        entry (try
-                (let [version (operate-and-wait! k [:register sid] #(store/-head store))]
-                  (when (nil? version) (throw (fail ::no-version "The store has no version yet" {:sid sid})))
-                  (register-in! world k sid registration store version))
-                (finally (when-not found (refused! k))))]
-    (case entry
-      ::again (recur world sid store)
-      ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world"
-                           {:sid sid :registration registration}))
-      (:version entry))))
+   branch, and returns that version. In a fork, `version` can name another one that is protected
+   until this returns. The first registration makes a world without a holder an
+   anchor. From now on, until the holder is deleted, the canonical branch may only grow,
+   and no collection may drop its history (V17)."
+  ([world sid store] (register! world sid store nil))
+  ([world sid store version]
+   (host! :register!)
+   (when (and version (not (engine/derived? world)))
+     (throw (fail ::root "A root world follows the canonical branches" {:sid sid})))
+   (let [identity (store/-identity store)
+         found (holder-of world)
+         k (or found (child-of! session-holder nil))
+         [outcome v] (try
+                       (let [v (operate-and-wait! k [:register sid]
+                                                  #(do (swap! (:state k) holder/add-store identity store)
+                                                       (if version (do (new-branch! k identity store version) version) (head sid store))))]
+                         [(commit-registration! world k sid {:id (next-id) :reg {:identity identity :origin v} :version v}) v])
+                       (finally (when-not found (refused! k))))]
+     (case outcome
+       ::again (recur world sid store version)
+       ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world" {:sid sid :store identity}))
+       v))))
 
 (defn- begin [state holder]
   (let [entries (get-in state [::stores :map] {})]
     (assoc state ::stores {:map entries :base entries :holder holder})))
+
+(defn- construct!
+  "In an item of `world`: the fork and its holder, which first enters its parent."
+  [world {:keys [init-state] :as opts}]
+  (let [k (child-of! (or (:holder (stores-of world)) session-holder) opts)
+        child (try (engine/fork! world (assoc (select-keys opts [:mergeable?])
+                                              :init-state (fn [state info]
+                                                            ;; the layer's fields are its own, whatever the host makes of the state
+                                                            (begin (assoc (if init-state (init-state state info) state) ::stores (::stores state)) k))))
+                   (catch Throwable t
+                     ;; F7: the engine reports an accepted child in its exception
+                     (if-let [child (when (hs/condition? t :released) (:child (ex-data t)))] (anchor! k child) (refused! k))
+                     (throw t)))]
+    (try (anchor! k child) (catch Throwable t (close-holder! k) (throw t)))
+    [k child]))
 
 (defn fork!
   "V9: a host fork of `world` that is an anchor. It has a holder of its own, so
@@ -224,45 +275,23 @@
      :before   a function without arguments, run when the fork has completed and
                nothing uses its stores any more, before its branches are removed
      :after    one that is run after that
-   Both run once; one that throws is owed until `close!` is called again."
+   Both run once; one that throws is owed until `close!` or `retry!` is called."
   ([world] (fork! world nil))
-  ([world {:keys [init-state] :as opts}]
+  ([world opts]
    (host! :fork!)
    (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after} (keys opts)))]
      (throw (fail ::unknown-options "Unknown options" {:options (vec unknown)})))
-   (let [parent (holder world)
-         k (new-holder parent opts)
-         _ (when (and parent (not (contains? (:children (swap! (:state parent) holder/enter-child (:id k) k)) (:id k))))
-             (refused! k)
-             (throw (closed parent :fork!)))
-         options (assoc (select-keys opts [:mergeable?])
-                        :init-state (fn [state info]
-                                      ;; the layer's fields are its own, whatever the host makes of the state
-                                      (begin (assoc (if init-state (init-state state info) state) ::stores (::stores state)) k)))
-         ;; nil until the item runs. It goes on when its caller is interrupted, and then
-         ;; nobody gets the fork: the layer closes it.
-         outcome (atom nil)
-         construct (fn []
-                     (when (compare-and-set! outcome nil :running)
-                       (try (let [child (engine/fork! world options)]
-                              (anchor! k child)
-                              child)
-                            (catch Throwable t
-                              ;; F7: an accepted child can come with an exception
-                              (if-let [child (:child (ex-data t))] (anchor! k child) (refused! k))
-                              (throw t))
-                            (finally (when-not (compare-and-set! outcome :running :constructed)
-                                       (close-holder! k))))))]
-     (try (engine/host-call! world construct)
+   ;; The item goes on when its caller is interrupted. Who is first decides: the item, with the
+   ;; holder, or the caller, and then nobody gets the fork and the layer closes it.
+   (let [decided (atom nil)]
+     (try (engine/host-call! world
+                             #(when-not @decided
+                                (let [[k child] (construct! world opts)]
+                                  (when-not (compare-and-set! decided nil k) (close-holder! k))
+                                  child)))
           (catch InterruptedException e
-            (loop [o @outcome]
-              (cond (= :constructed o) (close-holder! k)
-                    (compare-and-set! outcome o :abandoned) (when (nil? o) (refused! k))
-                    :else (recur @outcome)))
-            (throw e))
-          (catch Throwable t
-            (when (compare-and-set! outcome nil :refused) (refused! k))
-            (throw t))))))
+            (when-not (compare-and-set! decided nil ::given-up) (close-holder! @decided))
+            (throw e))))))
 
 (defn view-in
   "V3 for the host: `(f view)` on the version that `world` has of `sid`. See `view`."
@@ -270,7 +299,7 @@
   (host! :view-in)
   (let [{:keys [map holder]} (stores-of world)
         {:keys [reg version]} (or (get map sid) (throw (unknown sid)))]
-    (operate-and-wait! holder [:view sid] #(store/-view (store-of holder reg) version f))))
+    (operate-and-wait! holder [:view sid] #(store/-view (store-of holder (:identity reg)) version f))))
 
 (defn refresh!
   "V14: sets the entries of the root world `world` to the present heads of their
@@ -282,7 +311,7 @@
     (let [{:keys [map holder]} (stores-of world)
           heads (when holder
                   (operate-and-wait! holder [:refresh]
-                                     #(into {} (for [[sid {:keys [reg]}] map] [sid (store/-head (store-of holder reg))]))))
+                                     #(into {} (for [[sid {:keys [reg]}] map] [sid (head sid (store-of holder (:identity reg)))]))))
           new (into {} (for [[sid version] heads :when (not= version (:version (map sid)))]
                          [sid (assoc (map sid) :id (next-id) :version version)]))]
       (cond (or (empty? new) (commit! world map new)) (versions world)
@@ -292,29 +321,38 @@
 (defn close!
   "V10: `x` is an anchor (`fork!`, or a world that registered the first store) or its
    holder. Releases the world. When it has completed, no operation is running and the
-   anchors below it are gone, the private branches are removed. Does not wait. Call it
-   again to try again what failed. Returns the holder."
+   anchors below it are gone, the private branches are removed. Does not wait. Called
+   again, it does what `retry!` does. Returns the holder."
   [x]
   (host! :close!)
   (if (instance? Holder x)
     (close-holder! x)
-    (let [k (holder x)]
-      (when-not (and k (identical? x (:anchor @(:state k))))
+    (let [k (holder-of x)]
+      (when-not (and k (= (engine/world-id x) (:world @(:state k))))
         (throw (fail ::not-an-anchor "This world shares the holder of another one" {:holder (:id k)})))
       (close-holder! k))))
+
+(defn retry!
+  "V10: tries again what failed or found no thread, in holder `k` and those below it, or in
+   all of this session, also where a construction that failed gave nobody its holder."
+  ([] (retry! session-holder))
+  ([k] (host! :retry!) (retry-below! k)))
 
 (defn status
   "What the deletion of holder `k` waits for: {:status :open, :closing, :failed or :deleted,
    and what there is of :anchor (the world has not completed), :operations, :children (their
-   status by id), :branches (how many) and :failure}."
-  [k]
-  (let [{:keys [sealed? deleted? failure anchor operations children branches]} @(:state k)]
-    (cond-> {:status (cond deleted? :deleted failure :failed sealed? :closing :else :open)}
-      anchor (assoc :anchor (engine/world-id anchor))
-      (seq operations) (assoc :operations (vec (vals operations)))
-      (seq children) (assoc :children (update-vals children status))
-      (seq branches) (assoc :branches (reduce + (map count (vals branches))))
-      failure (assoc :failure failure))))
+   status by id), :branches (how many) and :failure}. Without `k`, all that is open or owed
+   in this session, as :children."
+  ([] (status session-holder))
+  ([k]
+   (host! :status)
+   (let [{:keys [sealed? deleted? failure anchor operations children branches]} @(:state k)]
+     (cond-> {:status (cond deleted? :deleted failure :failed sealed? :closing :else :open)}
+       anchor (assoc :anchor (engine/world-id anchor))
+       (seq operations) (assoc :operations (vec (vals operations)))
+       (seq children) (assoc :children (update-vals children status))
+       (seq branches) (assoc :branches (reduce + (map count (vals branches))))
+       failure (assoc :failure failure)))))
 
 (defn await-closed
   "Waits until holder `k` is deleted, at most `ms` milliseconds, and returns its `status`.
@@ -352,15 +390,13 @@
   (let [world (engine/current-world)
         {:keys [map holder]} (stores-of world)
         {:keys [reg version] :as entry} (or (get map sid) (throw (unknown sid)))
-        store (store-of holder reg)
+        identity (:identity reg)
+        store (store-of holder identity)
         run (case kind
               :view #(store/-view store version f)
               :write (do (when-not (engine/derived? world)
                            (throw (fail ::root "A root world follows the canonical branches and does not write (V13)" {:sid sid})))
-                         #(let [branch (branch-name)]
-                            (swap! (:state holder) holder/note-branch reg branch)
-                            (store/-branch! store branch version)
-                            (store/-write! store branch f))))]
+                         #(store/-write! store (new-branch! holder identity store version) f)))]
     [entry
      (fn [resolve _]
        (let [cancelled? (volatile! false)]
@@ -368,10 +404,10 @@
          (operate! holder [kind sid] #(deref cancelled?) run resolve)))]))
 
 (defn ^:no-doc interrupted
-  "What `await-op` threw: the engine's `::sp/forked` begins a new attempt (V5), since an
-   operation never throws. Anything else goes on."
+  "What `await-op` threw: the engine's `forked` begins a new attempt (V5). Anything else
+   goes on, also what only looks like it."
   [t]
-  (if (= ::sp/forked (:type (ex-data t))) ::again (throw t)))
+  (if (hs/condition? t :forked) ::again (throw t)))
 
 (defn ^:no-doc result! [{:keys [value error]}] (if error (throw error) value))
 

@@ -113,6 +113,14 @@ hosts after Foerster, except V14.
 7. **Land, release**, pin in Foerster, rerun what the paper needs.
 8. **V11, V12, V13, V15, V16** for hosts, then dvergr and simmis.
 
+### Changes of the rules since they were fixed
+
+- 2026-12-29, V9 and V10, from the review of the layer: a holder without a parent has the session's
+  holder as its parent. An anchor and its holder refer only to each other, and the engine holds a
+  host fork weakly, so a collection took both and the branches stayed. And a construction that
+  failed gave nobody a holder to ask again. The parent is taken in the item of the fork: before,
+  a first registration in between gave the fork entries without their holder.
+
 ## 5. What happens to the existing work
 
 - `feat/ygg-adapter`, `feat/ygg-core`, `design/ygg-lazy-forks` stay as local branches

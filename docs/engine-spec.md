@@ -2917,7 +2917,9 @@ that needs another mutable thing needs a change of this specification first.
   holder that protects it (V10).
 - **V9 – holder.** A holder has
   - its *anchor*, a world, or none if it belongs to the host (V15);
-  - its parent: the holder of the world from which the anchor was forked, if that has one;
+  - its parent: the holder of the world from which the anchor was forked, or, if that has none, the
+    *session's holder*. This one has no anchor and is never sealed: the engine holds a host fork weakly, so
+    something has to keep an anchor, and what is owed for it, reachable;
   - its children, its running operations, and the names of its private branches.
 
   `fork(world, {holder})` makes an anchor: a host fork with the default owner, whose
@@ -2925,7 +2927,8 @@ that needs another mutable thing needs a change of this specification first.
   is the map of the cut, in which the host can replace entries by others of the same
   registration, with a retained version (V15); the holder makes a branch at them before the fork.
   Any other derived world has the holder and base it copied. A world without a holder
-  becomes an anchor with its first entry, in the same commit, with an empty base and no parent.
+  becomes an anchor with its first entry, in the same commit, with an empty base and the session's
+  holder as parent.
   A world's holder is never replaced.
   - **Admission.** A child, before its anchor is forked, and an operation, before it
     touches the store, enter the holder. A sealed holder refuses: `::closed`.
@@ -2936,7 +2939,8 @@ that needs another mutable thing needs a change of this specification first.
     cancellation, an interruption or the return of a call are not that. A child
     leaves when its deletion is finished (V10). A construction that certainly failed,
     of an anchor or of a retained change set (V15), seals its holder, and the layer deletes it.
-  - **Construction.** The layer learns what became of a fork also when its caller was interrupted. An
+  - **Construction.** The parent is taken, and the child enters it, in the item that makes the fork, so a
+    first registration comes before both or after both. The layer learns what became of a fork also when its caller was interrupted. An
     accepted anchor, also one that an exception reports (F7), is kept reachable by its holder
     until it has completed.
   - **Names.** The name of a branch is unique and never used again. It is recorded before
@@ -2950,7 +2954,8 @@ that needs another mutable thing needs a change of this specification first.
   the host's actions that still need the stores run, then the holder's branches are removed, then
   the host's hooks run, and then the holder leaves its parent. This is done by one
   thread at a time, outside every gate, and is not itself admitted (V9). A step that failed
-  stays owed, stops those after it, is reported and can be asked for again. Steps that
+  stays owed, stops those after it, is reported and can be asked for again, through the holder or one above it: a
+  construction that failed gave nobody its holder. Steps that
   succeeded are not repeated; a host action that can take effect and then throw has to tolerate it.
   A child whose anchor has another owner is not closed with this holder; the
   deletion waits until its owner closes it. `close!` does not wait. It returns something to wait for, whose deadline ends the

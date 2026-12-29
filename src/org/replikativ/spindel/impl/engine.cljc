@@ -12570,6 +12570,12 @@
        (let [a (long (g ancestor rw/ID))]
          (boolean (some #(== a (long (first %))) (g w rw/W-LINEAGE))))))
 
+(defn ^:no-doc peek-state
+  "Engine layers: the application state of `w` as this thread sees it now, without an item of
+   `w`, also when it is released. For what is written once: anything else can be old."
+  [w]
+  (g w rw/W-STATE))
+
 (defn ^:no-doc derived?
   "Engine layers: whether `w` descends from another world of its family."
   [w]

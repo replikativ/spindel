@@ -9,7 +9,8 @@
    before the branches are removed and after."
   [{:keys [before after]}]
   {:sealed? false
-   :anchor nil              ; the world, once it exists
+   :anchor nil              ; the world, from its construction to its completion
+   :world nil               ; its id
    :anchor-done? false      ; it has completed, or there will be none
    :children {}             ; id -> holder
    :operations {}           ; id -> what it does
@@ -29,13 +30,15 @@
   (update-in state [:branches registration] (fnil conj #{}) branch))
 (defn add-store [state registration store] (update-in state [:stores registration] #(or % store)))
 (defn seal [state] (assoc state :sealed? true))
-(defn anchor "Not if the construction was given up." [state world]
-  (if (:anchor-done? state) state (assoc state :anchor world)))
+(defn anchor "Not if the construction was given up." [state world id]
+  (if (:anchor-done? state) state (assoc state :anchor world :world id)))
 (defn anchor-done "V10.1, for a holder without an anchor from the start." [state]
   (assoc state :sealed? true :anchor-done? true :anchor nil))
 
 (defn give-up "There will be no anchor, unless there is one already." [state]
   (if (:anchor state) state (anchor-done state)))
+(defn owes-release? "Whether the world still has to be asked to close, or has not completed." [{:keys [sealed? anchor]}]
+  (and sealed? (some? anchor)))
 
 (defn deletable? "The three conditions of V10." [{:keys [sealed? anchor-done? operations children]}]
   (and sealed? anchor-done? (empty? operations) (empty? children)))
@@ -59,8 +62,5 @@
 
 (defn step-failed [state [step registration] error]
   (assoc state :working? false :failure (cond-> {:step step :error error} (= :remove step) (assoc :registration registration))))
-
-(defn not-started "No thread was found for the deletion." [state error]
-  (if (or (:working? state) (:deleted? state)) state (assoc state :failure {:step :start :error error})))
 
 (defn retry [state] (assoc state :failure nil))

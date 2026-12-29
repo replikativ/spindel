@@ -105,8 +105,24 @@
           (store/-branch! store "reset" (store/-head store))
           (is (= ::stores/incomplete
                  (error-type #(store/-write! store "reset" (fn [c] (versioning/force-branch! first-db (:branch (:config @c)) #{first-version}))))))))
-      (testing "a database without a commit graph"
-        (is (= ::stores/unsupported (error-type #(datahike/datahike-store (atom {:config {:commit-graph? false}})))))))))
+      (testing "a database that cannot do it"
+        (doseq [config [{:commit-graph? false} {:writer {:backend :datahike-server}}]]
+          (is (= ::stores/unsupported (error-type #(datahike/datahike-store (atom {:config config}))))))))))
+
+(deftest a-datahike-version-of-which-a-part-is-missing
+  (with-datahike
+    (fn [{:keys [store conn all]}]
+      (let [version (store/-head store) missing (fn [data] #(throw (ex-info "missing" data)))]
+        (testing "V3"
+          (is (= ::stores/version-gone (error-type #(store/-view store version (fn [_] ((missing {:type :node-not-found :address (random-uuid)})))))))
+          (with-redefs-fn {#'versioning/commit-as-db (fn [& _] ((missing {:type :schema-meta-missing})))}
+            #(is (= ::stores/version-gone (error-type (fn [] (store/-view store version all)))))))
+        (testing "V5: an error of the function stays its own"
+          (is (= :node-not-found (error-type #(store/-view store version (fn [_] ((missing {:type :node-not-found}))))))))
+        (testing "the function's error, not that of the end of the write"
+          (store/-branch! store "b" version)
+          (with-redefs-fn {#'versioning/fast-forward! (fn [& _] (throw (ex-info "store" {:type ::store})))}
+            #(is (= ::mine (error-type (fn [] (store/-write! store "b" (fn [_] (throw (ex-info "mine" {:type ::mine}))))))))))))))
 
 (deftest a-datahike-collection-in-between
   (testing "V17: one that has read its list of branches keeps what is protected meanwhile"
@@ -185,6 +201,7 @@
       (let [head (store/-head store)
             attempt (fn [b f] (store/-branch! store b head) (store/-write! store b f))]
         (is (= #{0 7} (store/-view store (first (attempt "ok" (put 7))) all)))
+        (git dir "config" "status.showUntrackedFiles" "no") ; must not hide the first
         (doseq [[b why f] [["dirty" :uncommitted #(spit (io/file % "new") "x")]
                            ["detached" :head #(do (git % "checkout" "-q" "--detach") (commit-file! % 8))]
                            ["orphan" :history #(git % "update-ref" "refs/heads/orphan" (git % "commit-tree" "-m" "new" "HEAD^{tree}"))]]]
@@ -197,3 +214,49 @@
           (store/-remove! store ["ok" "dirty" "detached" "orphan"])
           (is (= ["main"] (store/-branches store)))
           (is (= 1 (count (str/split-lines (git dir "worktree" "list"))))))))))
+
+(deftest a-git-branch-that-names-another
+  (testing "V8: removing it removes nothing else"
+    (with-git
+      (fn [{:keys [store put]}]
+        (let [root (world) _ (stores/register! root "s" store) a (stores/fork! root)
+              write! (fn [w f] (try (value (sp/with-world w (task (stores/write "s" f)))) (catch clojure.lang.ExceptionInfo e ((juxt :type :why) (ex-data e)))))
+              _ (write! a (put 1)) own (first (second (first (stores/leftovers store)))) b (stores/fork! a) k (stores/holder b)]
+          (doseq [target [own "main"]]
+            (is (= [::stores/incomplete :head]
+                   (write! b #(git % "symbolic-ref" (str "refs/heads/" (git % "rev-parse" "--abbrev-ref" "HEAD")) (str "refs/heads/" target))))))
+          (stores/close! b)
+          (is (= {:status :deleted} (stores/await-closed k 10000)))
+          (is (= #{"main" own} (set (store/-branches store))))
+          (stores/close! root))))))
+
+(deftest a-git-version-of-which-a-part-is-missing
+  (with-git
+    (fn [{:keys [store dir]}]
+      (let [head (store/-head store) blob (git dir "rev-parse" "main:f0") read #(store/-view store head (fn [{:keys [dir commit]}] (git dir "show" (str commit ":f0"))))]
+        (is (= ::git/failed (error-type #(store/-view store head (fn [{:keys [dir]}] (git dir "show" "nothing"))))) "an error of the function")
+        (io/delete-file (io/file dir ".git" "objects" (subs blob 0 2) (subs blob 2)))
+        (is (= ::stores/version-gone (error-type read)))
+        (testing "without the canonical branch"
+          (git dir "update-ref" "-d" "refs/heads/main")
+          (is (nil? (store/-head store))))))))
+
+(deftest a-git-repository-without-all-its-objects
+  (with-git
+    (fn [{:keys [dir]}]
+      (with-directory
+        (fn [other]
+          (git other "clone" "-q" "--shared" dir (str other "/shared"))
+          (is (= ::stores/unsupported (error-type #(git/git-store (str other "/shared") "main"))))
+          (git dir "config" "remote.origin.promisor" "true")
+          (is (= ::stores/unsupported (error-type #(git/git-store dir "main")))))))))
+
+(deftest a-process-of-an-interrupted-thread
+  (testing "V9: has ended when the call returns"
+    (with-git
+      (fn [{:keys [dir]}]
+        (let [marker (io/file dir "marker")
+              t (doto (Thread. #(try (git dir "-c" "alias.slow=!sleep 0.5; touch marker" "slow") (catch Throwable _))) (.start))]
+          (Thread/sleep 100)
+          (.interrupt t) (.join t 5000)
+          (let [then (.exists marker)] (Thread/sleep 700) (is (= then (.exists marker)))))))))

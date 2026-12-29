@@ -66,7 +66,7 @@
 (defn- check! []
   (doseq [w @(:worlds *run*) :let [{:keys [map holder]} (::stores/stores (rw/g w rw/W-STATE))]
           :when (and holder (not (rw/g w rw/W-RELEASED)) (not (:sealed? @(:state holder))))
-          [sid {:keys [version reg]}] map :let [s (get (:stores *run*) (second reg))]]
+          [sid {:keys [version reg]}] map :let [s (get (:stores *run*) (second (:identity reg)))]]
     (cond (not (fake/protected? s version)) (violation! :unprotected (sp/world-id w) sid)
           (nil? (fake/content s version)) (violation! :gone (sp/world-id w) sid)
           (not= (get (expected w) sid) (fake/content s version))
@@ -141,7 +141,9 @@
                         (catch Throwable t (or (:type (ex-data t)) t)))]
          (when (and error (not= error ::sp/cancelled))
            (count! [:threw error])
-           (when-not (allowed error) (violation! :unexpected-error op error)))
+           (when (or (not (allowed error))
+                     ;; an injection of the engine has to stay in the layer
+                     (and (= error ::sp/forked) (not (and (= op :write) (= how :forked))))) (violation! :unexpected-error op error)))
          (when (= error ::sp/cancelled) (throw (ex-info "cancelled" {:type ::sp/cancelled})))
          (recur more))))))
 
@@ -181,18 +183,18 @@
 
                       (swap! (:worlds *run*) conj c)))))
    :register (fn [] (when-let [w (pick (live))]
-                      (let [sid (pick ["b" "c" "d"]) s (pick (vals (:stores *run*)))
+                      (let [sid (pick ["a" "b" "c" "d"]) s (pick (vals (:stores *run*)))
                             before (:map (::stores/stores (rw/g w rw/W-STATE)))]
                         (host (let [version (stores/register! w sid s)]
                                 (count! :registered)
-                                (when (or (get before sid) (some #(= [:fake (:id s)] (:reg %)) (vals before))) (violation! :registered-twice sid))
+                                (when (or (get before sid) (some #(= [:fake (:id s)] (:identity (:reg %))) (vals before))) (violation! :registered-twice sid))
                                 (swap! (:expected *run*) update-in [(sp/world-id w) sid] (fnil into #{}) (fake/content s version)))))))
    :refresh (fn [] (let [w @(:root *run*)]
                      (host (let [versions (stores/refresh! w)]
                              (count! :refreshed)
                              (expect! (sp/world-id w)
                                       (into {} (for [[sid version] versions]
-                                                 [sid (fake/content (get (:stores *run*) (second (:reg (get-in (rw/g w rw/W-STATE) [::stores/stores :map sid])))) version)])))))))
+                                                 [sid (fake/content (get (:stores *run*) (second (:identity (:reg (get-in (rw/g w rw/W-STATE) [::stores/stores :map sid]))))) version)])))))))
    :app (fn [] (fake/app-write! (pick (vals (:stores *run*))) [:app (swap! (:tokens *run*) inc)]))
    :collect (fn [] (run! fake/collect! (vals (:stores *run*))))
    :cancel (fn [] (when-let [t (pick @(:tasks *run*))] (try (sp/cancel-task! t) (catch clojure.lang.ExceptionInfo _))))
@@ -228,7 +230,7 @@
         (reset! (:root *run*) root)
         (known! root {})
         (reset! (:failing? *run*) false)
-        (on-host! #(stores/register! root "a" (get (:stores run) "a")))
+        (when (pos? (rnd 5)) (on-host! #(stores/register! root "a" (get (:stores run) "a")))) ; or later, or only in forks
         (when (pos? (rnd 3)) (on-host! #(stores/register! root "b" (get (:stores run) "b"))))
         (expect! (sp/world-id root) (into {} (map (fn [sid] [sid #{}])) (keys (on-host! #(stores/versions root)))))
         (reset! (:failing? *run*) failing?)
@@ -238,7 +240,7 @@
             (check!)
             (dotimes [_ (rnd 5)] (step-queue!) (check!))))
         (reset! (:failing? *run*) false)
-        (on-host! #(stores/close! root))
+        (on-host! #(if (stores/holder root) (stores/close! root) (sp/release-world! root)))
         (drain!)
               ;; what failed is owed until it is asked for again
         (on-host! #(run! stores/close! (filter (fn [k] (:failure @(:state k))) @(:holders run))))
