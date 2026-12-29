@@ -4,7 +4,8 @@
    within store functions. Beside each world a record is kept of the writes that it
    has to see: those at its cut and those that happened in it. After every step it is
    compared with what the layer and the store have."
-  (:require [org.replikativ.spindel.core :as sp :refer [task]]
+  (:require [clojure.set :as set]
+            [org.replikativ.spindel.core :as sp :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.rows :as rw]
             [org.replikativ.spindel.stores :as stores]
@@ -190,8 +191,13 @@
                                 (when (or (get before sid) (some #(= [:fake (:id s)] (:identity (:reg %))) (vals before))) (violation! :registered-twice sid))
                                 (swap! (:expected *run*) update-in [(sp/world-id w) sid] (fnil into #{}) (fake/content s version)))))))
    :refresh (fn [] (let [w @(:root *run*)]
-                     (host (let [versions (stores/refresh! w)]
+                     (host (let [canonical #(into {} (map (fn [s] [(:id s) (fake/content s (get-in @(:state s) [:branches "main"]))])) (vals (:stores *run*)))
+                                 before (canonical)
+                                 versions (stores/refresh! w)]
                              (count! :refreshed)
+                             ;; what the application wrote before is there, whatever the layer says
+                             (doseq [[sid version] versions :let [id (second (:identity (:reg (get-in (rw/g w rw/W-STATE) [::stores/stores :map sid]))))]]
+                               (when-not (set/subset? (before id) (fake/content (get (:stores *run*) id) version)) (violation! :stale-refresh sid)))
                              (expect! (sp/world-id w)
                                       (into {} (for [[sid version] versions]
                                                  [sid (fake/content (get (:stores *run*) (second (:identity (:reg (get-in (rw/g w rw/W-STATE) [::stores/stores :map sid]))))) version)])))))))
@@ -265,6 +271,11 @@
                      ;; a world's completion is told on a thread of the engine
                      #'stores/anchor-done! (fn [k] (binding [*run* (:run (meta k))] (anchor-done! k)))}
       f)))
+
+(defn close-all! "Closes what tests left open in this session; whether all of it is gone in time." []
+  (let [ks (vals (:children @(:state @#'stores/session-holder)))]
+    (run! stores/close! ks)
+    (every? #(= :deleted (:status (stores/await-closed % 20000))) ks)))
 
 (defn run-program "The program of `seed` with `n` actions." [seed n] (on-the-queue #(run-program* seed n)))
 

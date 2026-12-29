@@ -35,9 +35,9 @@
 
 ;; Threads of the layer, never handed out, so nobody interrupts them (V9). A full
 ;; queue of operations must not keep a deletion waiting, so it has its own.
-(defonce ^:private operations-pool
-  (delay (Executors/newFixedThreadPool (Long/getLong "spindel.stores.threads" 16) (threads "spindel-store-"))))
-(defonce ^:private deletions-pool (delay (Executors/newCachedThreadPool (threads "spindel-store-deletion-"))))
+(defn- pool [prefix] (delay (Executors/newFixedThreadPool (Long/getLong "spindel.stores.threads" 16) (threads prefix))))
+(defonce ^:private operations-pool (pool "spindel-store-"))
+(defonce ^:private deletions-pool (pool "spindel-store-deletion-"))
 (defn- run-on! [pool f] (.execute ^Executor @pool ^Runnable (bound-fn* f)) nil)
 
 (def ^:private ^:dynamic *inside* "Whether this thread runs a store function `f` or a host action." false)

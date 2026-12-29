@@ -65,8 +65,10 @@ process. `(stores/status)` shows all that is open or owed.
 
 To do something of your own, pass `:before` and `:after` to `stores/fork!`:
 functions that run before the branches are removed, and after. One that throws runs
-again with the next `retry!`. They also run if `stores/fork!` itself throws, except when
-the fork above is already closed.
+again with the next `retry!`. If `stores/fork!` throws, they have run or will if it had begun to make the
+fork, for example when your `:init-state` throws. They don't run if it had not: the fork above was
+closed, or you were interrupted while it waited. So let `:before` and `:after` clean up only what
+`:init-state` made.
 
 A process that ends without closing leaves its private branches. Record where your stores are
 and `stores/session` before the first fork. When that process has certainly ended,

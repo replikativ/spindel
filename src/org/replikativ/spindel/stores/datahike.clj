@@ -19,8 +19,10 @@
            (catch Throwable t (throw (if (cause? t #(#{:node-not-found :schema-meta-missing} (:type %))) (store/gone version t) t))))
       (throw (store/gone version))))
 
-(defn- node-missing? "Whether Datahike did not find a part of the database." [t]
-  (cause? t #(and (= :node-not-found (:type %)) (contains? % :address))))
+(defn- node-missing?
+  "Whether Datahike did not find a part of `db`. Its error has the store, or a copy of it."
+  [db t]
+  (cause? t #(and (= :node-not-found (:type %)) (= (class (:store db)) (class (:store %))))))
 
 (defn- durable!
   "Waits until the writer of `conn` has written every transaction it accepted, also
@@ -49,7 +51,8 @@
   "`(f)`, and then `(end)`, also when `f` throws. An error of `f` goes before one of `end`."
   [f end]
   (let [[value error] (try [(f)] (catch Throwable t [nil t]))]
-    (try (end) (catch Throwable t (if error (.addSuppressed ^Throwable error t) (throw t))))
+    (try (end) (catch Throwable t (cond (nil? error) (throw t)
+                                        (not (identical? error t)) (.addSuppressed ^Throwable error t))))
     (if error (throw error) value)))
 
 (defrecord DatahikeStore [identity conn]
@@ -58,15 +61,14 @@
   (-head [_] (commit @conn))
   (-view [_ version f]
     (let [db (database conn version)]
-      (try (f db) (catch Throwable t (throw (if (node-missing? t) (store/gone version t) t))))))
+      (try (f db) (catch Throwable t (throw (if (node-missing? db t) (store/gone version t) t))))))
   (-branch! [_ branch version]
     (database conn version)
     (versioning/branch! conn version (keyword branch)))
   (-write! [_ branch f]
-    (let [own (d/connect (assoc (:config @conn) :branch (keyword branch)))
-          before (commit @own)]
+    (let [own (d/connect (assoc (:config @conn) :branch (keyword branch)))]
       (with-end
-        #(let [value (with-end (fn [] (f own)) (fn [] (durable! own))) version (commit @own)]
+        #(let [before (commit @own) value (with-end (fn [] (f own)) (fn [] (durable! own))) version (commit @own)]
            (when-not (descends? own version before)
              (throw (store/incomplete :history "The branch lost the version it began with" {:before before :after version})))
            [version value])

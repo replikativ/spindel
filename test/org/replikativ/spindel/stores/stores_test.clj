@@ -1,13 +1,16 @@
 (ns org.replikativ.spindel.stores.stores-test
   "World stores (docs/engine-spec.md §9) on a store in memory: the random programs, the
    mistakes they have to find, and by name what they reach only by chance."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.spindel.core :as sp :refer [task world]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.stores :as stores]
             [org.replikativ.spindel.stores.fake-store :as fake]
             [org.replikativ.spindel.stores.mistakes :as mistakes]
             [org.replikativ.spindel.stores.programs :as programs]
             [org.replikativ.spindel.stores.store :as store]))
+
+(use-fixtures :each (fn [t] (t) (programs/close-all!)))
 
 (deftest random-programs
   (let [start (rand-int 1000000000)
@@ -242,6 +245,29 @@
       (is (= ::stores/closed (error-type #(seen survivor))))
       (is (zero? @actions))
       (is (nil? (:children (stores/status (stores/holder root))))))))
+
+(deftest a-fork-whose-caller-fails
+  (testing "V9: for whatever reason it stops waiting, the fork is closed"
+    (let [{:keys [root]} (fixture) forks (atom []) host-call! engine/host-call!]
+      (with-redefs [engine/host-call! (fn [w f] (swap! forks conj (host-call! w f)) (throw (ex-info "no answer" {:type ::mine})))]
+        (is (= ::mine (error-type #(stores/fork! root)))))
+      (is (= 1 (count @forks)))
+      (is (until #(nil? (:children (stores/status (stores/holder root)))))))))
+
+(deftest a-registration-that-commits-after-the-deletion
+  (testing "V10: a deleted holder gets no store again"
+    (let [{:keys [root]} (fixture) f (stores/fork! root) k (stores/holder f) survivor (sp/fork! f {:owner root})
+          reading (promise) read? (promise) busy (promise) free (promise)
+          other (fake/fake-store "b" (fn [p] (when (= :head p) (deliver reading true) (deref read? 5000 nil))))
+          registration (future (error-type #(stores/register! survivor "b" other)))]
+      (is (true? (deref reading 5000 nil)))
+      (let [item (future (sp/host-call! survivor #(do (deliver busy true) (deref free 5000 nil))))]
+        (is (true? (deref busy 5000 nil)))
+        (stores/close! f)
+        (deliver read? true)
+        (is (closed? k))
+        (deliver free true) @item @registration)
+      (is (= {} (:stores @(:state k)))))))
 
 (deftest a-refused-registration-changes-nothing
   (testing "V1: also not the store through which an entry is read"

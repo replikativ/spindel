@@ -125,6 +125,8 @@ hosts after Foerster, except V14.
   needs it, V9 gives a fork a retained version, its source was not protected if the caller was
   interrupted, and V13 takes what was registered below as canonical. V3: says what is found out about an
   incomplete version. V9: a refused child has no holder. New: which faults the rules cover.
+- 2026-12-29, from the third review. V3: when a missing part is looked for. A store can only find what its
+  library reports: Geschichte answers a missing payload with a `NullPointerException`, which stays that.
 - 2026-12-29, not changed: the model starts with a root that has a holder. First registrations and the
   session's holder are in the random programs only.
 - 2026-12-29, not changed: a private Git branch that `f` made a symbolic one to nothing, in a process that

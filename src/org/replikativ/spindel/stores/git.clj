@@ -10,7 +10,9 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [org.replikativ.spindel.stores.store :as store])
-  (:import [java.io File]))
+  (:import [java.io File]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
 
 (set! *warn-on-reflection* true)
 
@@ -20,29 +22,39 @@
       (when interrupted? (.interrupt (Thread/currentThread)))
       (recur true))))
 
+(defn- with-temporary "Calls `f` with a new directory, which is removed afterwards." [f]
+  (let [dir (.toFile (Files/createTempDirectory "spindel-git" (make-array FileAttribute 0)))]
+    (try (f dir) (finally (run! #(.delete ^File %) (reverse (file-seq dir)))))))
+
 (defn- run
-  "Runs Git, `in` being its input, and returns {:exit :out :err}. It has ended when this returns
-   or throws: it is not killed, since what it started would go on. All its streams are files, so
-   that it never waits for this thread, nor ends because this thread has failed."
-  [dir args in]
-  (let [[in-file out err :as files] (vec (repeatedly 3 #(File/createTempFile "spindel-git" nil)))]
-    (try
-      (spit in-file (str in))
-      (let [process (.start (doto (ProcessBuilder. ^java.util.List (into ["git" "--no-replace-objects" "-c" "core.ignoreStat=false" "-C" (str dir)] args))
-                              (.redirectInput ^File in-file)
-                              (.redirectOutput ^File out)
-                              (.redirectError ^File err)))]
-        (wait-for! process)
-        {:exit (.exitValue process) :out (str/trim (slurp out)) :err (str/trim (slurp err))})
-      (finally (run! #(.delete ^File %) files)))))
+  "Runs Git, with the input `:in` and the index `:index` if given, and returns {:exit :out :err}.
+   It has ended when this returns or throws: it is not killed, since what it started would go
+   on. All its streams are files, so that it never waits for this thread, nor ends because
+   this thread has failed."
+  ([dir args] (run dir args nil))
+  ([dir args {:keys [in index]}]
+   (with-temporary
+     (fn [tmp]
+       (let [[in-file out err] (map #(io/file tmp %) ["in" "out" "err"])
+             ;; a repository's configuration must not hide or leave out files
+             command (into ["git" "--no-replace-objects" "-c" "core.ignoreStat=false" "-c" "core.sparseCheckout=false" "-C" (str dir)] args)
+             _ (spit in-file (str in))
+             builder (doto (ProcessBuilder. ^java.util.List command)
+                       (.redirectInput ^File in-file)
+                       (.redirectOutput ^File out)
+                       (.redirectError ^File err))
+             _ (when index (.put (.environment builder) "GIT_INDEX_FILE" (str index)))
+             process (.start builder)]
+         (wait-for! process)
+         {:exit (.exitValue process) :out (str/trim (slurp out)) :err (str/trim (slurp err))})))))
 
 (defn- check [args {:keys [exit out err]}]
-  (if (zero? exit)
+  (if (= 0 exit)
     out
     (throw (ex-info (str "git " (first args) " failed: " err) {:type ::failed :args (vec args) :exit exit}))))
 
-(defn git "The output of `git args…` in `dir`, trimmed. Throws if it fails." [dir & args] (check args (run dir args nil)))
-(defn- git? [dir & args] (zero? (:exit (run dir args nil))))
+(defn git "The output of `git args…` in `dir`, trimmed. Throws if it fails." [dir & args] (check args (run dir args)))
+(defn- git? [dir & args] (zero? (:exit (run dir args))))
 
 (defn- reference [branch] (str "refs/heads/" branch))
 (defn- commit? [dir version] (git? dir "cat-file" "-e" (str version "^{commit}")))
@@ -61,12 +73,25 @@
   (when (.exists (io/file path))
     (locking worktrees-lock (git dir "worktree" "remove" "--force" "--force" (str path)))))
 
+(defn- changed?
+  "Whether the worktree at `path` has anything that is not committed. Its own index knows what
+   is staged, but can be told to pass over changed files; a new `index` of the commit cannot."
+  [path index]
+  (let [args ["-c" "core.ignoreCase=false" "-c" "core.fsmonitor=false" "-c" "core.untrackedCache=false"
+              "status" "--porcelain" "--untracked-files=all" "--ignore-submodules=none"]]
+    (not= "" (check args (run path args {:index index})))))
+
 (defrecord GitStore [identity dir canonical worktrees]
   store/Store
   (-identity [_] identity)
   (-head [_]
-    (let [args ["rev-parse" "--verify" "--quiet" (reference canonical)] result (run dir args nil)]
-      (when-not (= 1 (:exit result)) (check args result)))) ; 1: there is no such branch
+    ;; the pattern also names what is below it, and `rev-parse` tries other names
+    (let [args ["for-each-ref" "--format=%(refname) %(objectname)" (reference canonical)]
+          {:keys [err] :as result} (run dir args)
+          head (some (fn [line] (let [[name commit] (str/split line #" ")] (when (= name (reference canonical)) commit)))
+                     (str/split-lines (check args result)))]
+      (when-not (or head (= "" err)) (check args (assoc result :exit :broken)))
+      head))
   (-view [_ version f]
     (when-not (commit? dir version) (throw (store/gone version)))
     (try (f {:dir (str dir) :commit version})
@@ -80,10 +105,11 @@
         (add-worktree! dir path branch)
         (let [value (f (str path)) version (git dir "rev-parse" own)
               refuse! (fn [why message] (throw (store/incomplete why message {:before before :after version})))]
-          (when-not (= own (:out (run path ["symbolic-ref" "-q" "HEAD"] nil)))
+          (when-not (= own (:out (run path ["symbolic-ref" "-q" "HEAD"])))
             (refuse! :head "The worktree is not on its branch any more"))
-          ;; whatever the repository's configuration hides
-          (when-not (= "" (git path "status" "--porcelain" "--untracked-files=all" "--ignore-submodules=none"))
+          (when (or (changed? path nil) (with-temporary #(let [index (io/file % "index")]
+                                                           (check ["read-tree"] (run path ["read-tree" version] {:index index}))
+                                                           (changed? path index))))
             (refuse! :uncommitted "The worktree has uncommitted files"))
           (when-not (git? dir "merge-base" "--is-ancestor" before version)
             (refuse! :history "The branch lost the version it began with"))
@@ -92,7 +118,7 @@
   (-remove! [this branches]
     (run! #(remove-worktree! dir (io/file worktrees %)) branches)
     ;; `f` can have made its branch a symbolic one: only that goes, not what it names
-    (check ["update-ref"] (run dir ["update-ref" "--no-deref" "--stdin"] (apply str (map #(str "delete " (reference %) "\n") branches))))
+    (check ["update-ref"] (run dir ["update-ref" "--no-deref" "--stdin"] {:in (apply str (map #(str "delete " (reference %) "\n") branches))}))
     nil)
   (-branches [_] (remove str/blank? (str/split-lines (git dir "for-each-ref" "--format=%(refname:lstrip=2)" "refs/heads")))))
 

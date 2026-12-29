@@ -28,7 +28,8 @@
 (defn leave-child [state id] (update state :children dissoc id))
 (defn note-branch "An operation in the holder is about to make `branch`." [state registration branch]
   (update-in state [:branches registration] (fnil conj #{}) branch))
-(defn add-store [state registration store] (update-in state [:stores registration] #(or % store)))
+(defn add-store "Not after the deletion, when a copy with another owner can still get an entry." [state registration store]
+  (if (:deleted? state) state (update-in state [:stores registration] #(or % store))))
 (defn seal [state] (assoc state :sealed? true))
 (defn anchor "Not if the construction was given up." [state world id]
   (if (:anchor-done? state) state (assoc state :anchor world :world id)))

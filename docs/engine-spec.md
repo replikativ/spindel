@@ -2878,8 +2878,9 @@ that needs another mutable thing needs a change of this specification first.
   fork inherited can make one as soon as it runs. An anchor can begin with other entries, V9.)
 - **V3 – read.** `view(sid, f)` is an effect of a task. An attempt takes the entry of the
   executing world and runs `f` on an immutable view of that version, in an
-  operation. A version that is gone, or of which `f` reads a part that is gone, is
-  `::version-gone` and never an empty result. (Nobody looks for missing parts that are not read.) The host can read a version in the same
+  operation. A version that is gone is `::version-gone` and never an empty result. If `f` fails,
+  and the store finds that a part of the version is gone, that is `::version-gone` too, with the error of
+  `f` as its cause. (Nobody looks for missing parts otherwise.) The host can read a version in the same
   way, through a holder that protects it.
 - **V4 – write.** `write(sid, f)` is an effect of a task, in a fork. An attempt
   1. takes the entry `e` of the executing world;
