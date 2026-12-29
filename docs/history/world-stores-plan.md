@@ -1,8 +1,8 @@
 # World stores: plan of the restart
 
-Status: plan, 2026-12-29, before any code. It replaces the settlement layer of
-`org.replikativ.spindel.yggdrasil` and the unreleased redesign of it
-(branch `feat/ygg-adapter`).
+Status: second draft, 2026-12-29, after a review of the first one. No code yet.
+It replaces the settlement layer of `org.replikativ.spindel.yggdrasil` and the
+unreleased redesign of it (branch `feat/ygg-adapter`).
 
 ## 1. Why restart
 
@@ -10,231 +10,211 @@ A world is an immutable value; forking one copies a pointer. The layer put live
 store connections beside it. Then the world and the connection both say which
 version a store has, writes to stores pass by the world's queue, and merges
 change a store that others are using. Every operation had to be made safe
-against every other one: reservations, counts of users, publications,
-handovers, recovery. Three reviews of the redesign found 15, 11 and 8 defects,
-nearly all where two of these meet. More rounds would not end that.
-
-What the restart has to do is to make those states impossible, not to handle
-them.
+against every other one. Three reviews of the redesign found 15, 11 and 8
+defects, nearly all where two operations meet. The restart has to make those
+states impossible, not handle them.
 
 ## 2. The one idea
 
-**A world holds versions, never connections. A store changes for a world, or for
-its parent, only by one compare-and-set.**
+**A world holds versions, never connections. It gets another version only by one
+compare-and-set, in the slice in which the body goes on.**
 
-World state:
+World state: `{sid entry}`, with `entry = {:store s :version v :lifetime l}`.
 
-    {sid {:store s, :version v}}
+- `s`: an opaque descriptor of the registered store, with an id of the
+  registration. It opens versions. It has no "current" version.
+- `v`: a portable value that names one exact durable state of the store. For
+  Datahike a commit id, for Git a commit, for Geschichte the physical checkpoint
+  of the workspace (not its logical commit, which another workspace cannot
+  resolve). It protects nothing by itself.
+- `l`: the lifetime (section 4) that new branches belong to, nil in a root.
 
-- `s` is the registered store: an opaque host object that can open versions.
-  Forks share it. It has no notion of a "current" version.
-- `v` is a *version*: an immutable value `{:id commit-id, :hold h}`. `h` is an
-  opaque object standing for the private branch that `id` is on, nil when it is
-  on the store's own branch.
+Forks, copies and savepoints copy the map with the world state. The layer does
+nothing then.
 
-Everything else follows from who may change that map, and how.
+A failed attempt changes no world's version. It may leave a branch in the
+store, which nobody refers to and the lifetime removes.
 
-| Operation | What it does |
-|---|---|
-| fork (any engine fork, copy, savepoint) | nothing. The map is copied with the world state |
-| read | opens `id` as an immutable snapshot, calls `f` with it |
-| write | makes a new commit on a private branch, then CAS `v -> v'` in the world |
-| land in a parent world | CAS in the parent's world state, all stores in one step |
-| land in the store's own branch | CAS of that branch's head (fast-forward) |
-
-If a CAS fails, nothing has happened, and the work is done again from the new
-version. There is no state in between that anybody can see.
-
-## 3. Contract of phase 1 (forking, reading, writing)
+## 3. Contract of phase 1: fork, read, write
 
 C1. **Isolation.** A world sees the versions it was forked with and its own
-writes. Nothing else changes what it sees, until it asks for a newer version of
-the store (`refresh!`).
+writes, until the host calls `refresh!`.
 
-C2. **A write happens in a world when the body goes on after it.** Before that
-it has not happened, for the world and for forks of it. A write whose function
-throws, is interrupted or is cancelled has not happened. What the store still
-does later for it lands on a branch that no world refers to.
+C2. **A write happens in a world when its task goes on after it.** Before that it
+has not happened, for the world and for forks of it. A write whose function
+throws, or that is cancelled, has not happened.
 
-C3. **Forking costs no store access.** A world that does not write makes no
+C3. **Forking costs no store access**, and a world that does not write makes no
 branch.
 
-C4. **A version in use can be opened.** As long as a world, a savepoint or a
-running read refers to a version, the layer does not remove the branch it is
-on. Limits: garbage collection with a cutoff, and other processes (section 6).
+C4. **Inside its lifetime, a version can be opened.** After `close!`, reads and
+writes are refused with `::closed`. They never return something else.
 
-C5. **Nothing stays behind.** When the scope that an inference runs in is over,
-all branches made below it are removed. When removing fails, it is tried again,
-and then reported. After a crash the branches are found by their names.
+C5. **`close!` removes every branch of the lifetime**, and says when that is done
+or what failed. It may be repeated. After a crash the branches are found by name.
 
-Not promised:
+What the host has to see to:
 
-- `f` runs once. A write that lost its CAS, or was copied by a fork while it ran,
-  runs again. `f` may touch only the store it is given.
-- Uncommitted state. A store's version is a commit. What `f` leaves uncommitted
-  (files in a Git worktree) refuses the write.
-- Protection of a connection or snapshot that `f` hands out.
-- Stores that cannot open an old commit (Datahike with `:commit-graph? false`).
-  `register!` refuses them.
-- ClojureScript, in phase 1.
+- Writes are for tasks. A `spin` that runs again writes again.
+- `f` may run several times. It touches only the store it is given, waits for all
+  it begins, and returns plain data. It commits what it changes: a Git
+  worktree with uncommitted files refuses the write.
+- Whatever is made inside a lifetime (worlds, savepoints, copies) is not used
+  after `close!`. If it is, C4 says what happens.
+- The store's own branch only grows, as long as a lifetime is open: no reset, no
+  forced move.
+- Garbage collection runs **without a cutoff**, in the process that writes, or with
+  Datahike's age floor. With a cutoff only when no lifetime is open, and never
+  on Geschichte.
+
+Refused by `register!`: a store that cannot open an old commit (Datahike with
+`:commit-graph? false`), and a second store of the same name. JVM only.
 
 ## 4. Design of phase 1
 
-**Read** (`view sid f`, a macro at a body's site): reads the entry, runs `f` in
-an offload on the snapshot, returns what `f` returned. The offload's closure
-holds the version, so C4 covers it.
+**One private branch per write attempt.** It is opened at the version the world
+has, written once, and closed. It is never written again, so there is nothing
+to own, claim or give back. A failed, a late and a successful write differ only
+in whether a world has the version.
 
-**Write** (`write! sid f`, a macro at a body's site):
+**Lifetime.** A host object, one atom: `{:closed? :running n :branches {name state}}`.
+One per inference, shared by everything below it; there is no nesting. It is put
+into the world state when the fork is born (`:init-state`), before any
+inherited work can run.
 
-1. At the site, read the entry `{:store s :version v}` and the world's id.
-2. In an offload: take a private branch whose head is `v.id` and that belongs to
-   this world; else open a new one at `v.id`. Call `f` with a connection to it.
-   The new head is `v'`.
-3. The body goes on with `[result v']`, and in that same slice, in the world it
-   goes on in, sets the entry to `v'` if it is still `v`. If it is not, a
-   parallel task of the same world wrote meanwhile: go to 1, a bounded number of
-   times, then `::contention`.
+- Every physical operation, a read too, enters (`running + 1`, refused when
+  closed) and leaves. A branch's name is in `:branches` before the store is
+  asked to make it.
+- `close!` sets `:closed?`. Whoever then leaves last, `close!` itself or an
+  operation, removes the branches. So nobody waits for anybody.
+- Physical operations run on a thread of the layer that nobody interrupts. A
+  cancelled task stops waiting for it; the operation goes on to its end, leaves,
+  and its result is dropped.
 
-Step 3 uses `swap-world!` on the *current* world at resumption. A fork made
-between the end of the offload and the resumption copies the activation, so it
-records `v'` for itself, which is right: for it, too, the write happened. It
-does not own the branch, so its next write opens one. A fork made while the
-offload runs gets the engine's `::forked` and does the write again, on a branch
-of its own.
+**Read** `(view sid f)`: take the entry at the site; in an offload enter, open the
+version, check that it is really there, call `f`, leave. It reads the version
+from when it was called, also if a parallel task writes meanwhile.
 
-**Who may append to a branch.** Only the world that opened it, and only while its
-head is the version the world has. The branch object holds the world's id and
-the head. A write takes the branch out with an atomic claim on that object and
-gives it back with the new head; a write that fails never gives it back. So
-two parallel writes use two branches, a failed one leaves its branch unused,
-and a late commit of an interrupted transaction harms nobody. The claim never
-waits.
+**Write** `(write! sid f)`: take the entry `e` at the site. In an offload: enter, note
+the name, open the branch at `e`'s version, call `f` with its connection, take
+the version, close, leave. When the task goes on, in the world it goes on in:
+if the entry is still `e`, set the new version, else do all of it again, at most
+a fixed number of times, then `::contention`.
 
-**Lifetime.** `h` is one object per private branch. The branch may go when no
-version refers to `h`: then no world, savepoint or read can reach it. Two ways to
-learn that:
+**Forks in between.** The engine injects `::forked` when a fork inherits a running
+offload. Both macros then start again with the entry of the world they are in.
+What `f` throws comes back as data, so it cannot be mistaken for that. A fork made
+when the result has already arrived sets the version for itself.
 
-- the scope is over: all its worlds are complete. Deterministic, always done;
-- before that, `h` became unreachable on the heap (`java.lang.ref.Cleaner`).
-  Only an optimization for long inferences. It may come late, never early.
+**The store protocol**: `head`, `with-snapshot` (version, f), `write-branch!` (name,
+version, f; returns the result and the new version, with everything closed),
+`remove-branch!` (idempotent), `branch-names`. No function returns a connection.
 
-No counting, no registration of forks, no hook in the engine. The set of a
-scope's branches is one atom that only grows by "opened" and shrinks by
-"removed".
+**Public**: `register!`, `refresh!`, `versions`, `lifetime`, `close!`, `view`,
+`write!`, `leftovers`, `remove-leftovers!`.
 
-**Branch names** are `spindel-<session>-<uuid>`, written before the branch
-exists: `leftovers store` lists them, `remove-leftovers!` removes those of a
-session that the host says is over.
+**Dropped from the first draft**: reuse of branches, removing them early when the
+heap forgets them, a list of the versions in use, pins. They were the parts
+the review broke. Cost: a write also opens a branch (about 20 ms with Datahike,
+beside 40 to 60 ms for the transaction itself), and an inference keeps the
+branches of all its writes until its end. S0 measures whether Foerster can
+live with that. Only if not, reuse gets a design of its own.
 
-**Refresh.** `refresh! w sid` (host) sets the entry to the present head of the
-store's own branch, by CAS. `register!` is the first refresh. The application's
-own connection is its own business; the layer never sees it.
+## 5. Garbage collection
 
-**What a store has to offer** (a small protocol, implemented over Yggdrasil):
+In phase 1 nothing is ever unprotected while it is used, so no pin is needed: a
+version is on the store's own branch, or on a private branch that stays until
+the lifetime is over, and a new branch is opened only from such a version.
+That argument needs a collection without a cutoff and a branch that only grows.
 
-    (head s)               id of the store's own branch
-    (snapshot s id)        immutable value at id
-    (open-branch! s name id) -> connection
-    (head-of conn)         id, or throws when something is uncommitted
-    (close! conn)
-    (remove-branch! s name)  idempotent, also when it does not exist
-    (branch-names s)
+For later, in this order:
 
-Public functions: `register!`, `refresh!`, `versions`, `view`, `write!`,
-`scope!`, `leftovers`, `remove-leftovers!`. Eight.
+1. **Retained versions**: a version that has to outlive its lifetime (dvergr's
+   reviews, simmis' history) needs an owner in the store until it is given up. In
+   Datahike that is a `:ref` root, which keeps the ancestry too; a `:pin` does not.
+2. **Datahike 0.9**: publication of a root ordered against deletion. Today a pin, or
+   a branch opened from an old commit, can succeed while a running collection
+   deletes its data (`doc/gc-memory-model.md`). Until then the two must not
+   overlap.
+3. **Datahike 0.9**: one leased root per process naming all versions it uses.
+   Then a cutoff is possible while lifetimes are open, from other processes too.
 
-## 5. Phase 2: landing (dvergr, simmis)
+## 6. Phase 2: landing (dvergr, simmis)
 
-Not built before phase 1 is in Foerster. Written down so that phase 1 does not
-rule it out.
+It gets its own plan. What is known, so that phase 1 does not rule it out:
 
-1. **Prepare.** Fork the parent world: the *candidate*. Merge the child's changes
-   into it with ordinary writes. Resolve conflicts, run tests, ask people: all
-   ordinary work in a world, as long as it takes. No callback runs inside the
-   layer; what dvergr does in `:precheck` and `:guard` happens here.
-2. **Land.** For a parent that is itself a fork: one CAS in its world state that
-   replaces all versions, if they are still those the candidate started from.
-   Atomic over all stores. No store is touched.
-3. For a root: each store's own branch is fast-forwarded from the expected head.
-   That is atomic per store, not over several. Before the first one the
-   intention `{sid [from to]}` is written to the host's journal. A repeated
-   fast-forward does nothing. When a later store moved meanwhile, that store is
-   prepared again; what landed stays landed, and is reported so.
-
-"Did it land?" is: is `to` an ancestor of the head, or the head?
-
-A store made in a fork is an entry in the map like any other, and lands with it.
-Discarding is releasing the world. There is no settlement state.
-
-**Convergent stores (CRDTs).** Their version is a value or a root id, and a lost
-CAS is answered by a join, not by doing it again: `join(theirs, delta)`. So
-they need no candidate and cost only the delta. It is the same primitive with
-another answer to "somebody was faster". Saving a joined head needs a
-conditional write in Yggdrasil, which it does not have today.
-
-## 6. Garbage collection
-
-What protects a commit, in this order:
-
-1. A living branch protects its history. The store's own branch protects the
-   versions from `register!` and `refresh!`, a private branch those written on it.
-   For a collection without a cutoff nothing else is needed, in any process.
-2. A collection **with a cutoff** (`remove-before`) keeps only branch heads of what
-   is older. Versions in use that are no head need a pin: one per commit, not
-   per fork. Phase 1: `versions-in-use` (weakly held) lets the host pin them
-   before it collects in the same process; a cutoff younger than the oldest
-   running scope is not allowed from another process. This is documented, and
-   tested in one process.
-3. **Datahike 0.9**: one leased root per process that names all commits it uses,
-   instead of one root per commit; and an order between "a pin was published" and
-   "its data was deleted", which `doc/gc.md` says is missing today. Both are
-   Datahike's work and are not needed for phase 1.
-
-No pin is taken at a fork, and none is needed when a branch is removed, since
-it is removed only when nobody uses its commits.
+- **Candidate.** Merge into a private world forked from the parent, resolve and
+  test there. Then freeze an immutable plan: the parent's entries it started
+  from, the child's original basis, the chosen stores and their new versions.
+  Work that the candidate inherited must not go on running in it.
+- **Into a fork**: one swap of the entries in the parent's world, all stores at once.
+- **Into a root**: per store "move the head from exactly this version to that one".
+  Datahike's `fast-forward!` checks only ancestry, so a head that moved along the
+  way would be accepted: it needs an expected head. Git moves files apart from
+  the ref. Geschichte has `:expected-checkpoint`.
+- **Several stores in a root** land one after the other, in the host's order, with its
+  guard before each. A store that changed is prepared *and approved* again.
+  The journal keeps what landed, what did not, and what is unknown. Ancestry is
+  evidence that a commit landed, not that a grant or a hook was done.
+- **Retention** apart from execution: a review outlives its worlds.
+- **Uncommitted work** is part of dvergr's and simmis' normal flow. A version names an
+  exact workspace state, so Geschichte can have it already. Git needs more.
+- **Identity**: hosts compare stores by registration, not by connection object.
+- **CRDTs** answer a lost compare-and-set with a join instead of a repetition.
 
 ## 7. Steps
 
-Each step ends with a check that decides whether the next one starts.
+**S0. Prototype on the real stores**, thrown away afterwards. With the versions that
+Foerster will be released with.
 
-- **S0. Prototype on real stores** (Datahike, Git, Geschichte; a script, thrown
-  away). Fork by id, remove other branches, collect, reopen cold, read and write.
-  Fast-forward against a moved head. Time to open a snapshot, open a branch,
-  commit, remove; also with 1,000 branches, since Datahike keeps all branch names
-  under one key. *Stop if* an id cannot be opened without a connection of another
-  world, or if branches do not scale to what Foerster needs.
-  First results with Datahike 0.8.2080 on a file store (3,000 entities, busy
-  machine, so only the order of magnitude counts): opening a commit by id 0.4 ms,
-  `branch!` 15 ms, a small transaction 37 ms, a pin 16 ms with 200 pins there.
-  After its branch was removed and garbage collected, a pinned commit could be
-  read cold and branched again. One without a pin was gone, and the query on it
-  returned an *empty result, no error*: opening has to check that the commit is
-  there. A fast-forward landed, did nothing when repeated, and was refused
-  when the head had moved. Git, Geschichte and 1,000 branches are not tested yet.
-- **S1. Oracle first.** Random programs of forks, copies, savepoints, parallel
-  tasks, reads, writes, throws, interrupts, releases and collections against a
-  model that is a plain map from world to value. The difficult fake store and
-  the scheduler of `feat/ygg-adapter` are taken over; its formal model is not.
-- **S2. The layer**, at most 400 lines, in `spindel.yggdrasil` (the old file is
-  deleted, nothing is kept compatible). *Stop and think again if* it needs a
-  lock, a wait, a count of users or a job queue.
-- **S3. Errors put back.** Each rule of section 4 is broken once and must be found.
-  Tests with the three real stores, on disk, with a cold reopen.
-- **S4. Foerster**: two macros and `scope!`. Its store tests, then all suites.
-- **S5. Codex reviews the layer** against section 3. Two findings of the same kind
-  mean that the design changes, not the code.
-- **S6. Land phase 1**, release, pin in Foerster, rerun what the paper needs.
-- **S7. Phase 2** gets its own plan, after a prototype in which a landing is
-  interrupted at each step and the parent moves during it.
+- The five protocol functions for Datahike, Geschichte and Git, each through a full
+  life: open, write, close, open from the result, remove the branches, collect,
+  reopen cold, read old data (index queries, files, blobs).
+- An interrupted write; a write that ends after `close!`; a removal that threw.
+- One real Foerster model that writes, with the macros roughly in place.
+- Cost with Foerster's real number of writes and parallel worlds: time, memory,
+  open files, disk, and how long `close!` takes.
+- Results so far, Datahike 0.8.2080, file store, busy machine: open a commit 0.4 ms;
+  open a branch 16 ms, the same at 200 and at 1,000 branches; connect 3 ms; first
+  transaction 61 ms, second 44 ms; remove a branch 9 ms. A query on a commit
+  that was collected gave an *empty result, no error*: hence the check in `view`.
+
+*Stop* if a store cannot open an exact version after the writing connection is
+closed, if an operation can still change something after its removal succeeded,
+if a cold read of a version in an open lifetime fails after a collection, or if
+the cost is too high for Foerster.
+
+**S1. Tests before the layer.** An oracle that is a plain map from world to value, and
+beside it what a map cannot show: running attempts, results that arrived but were
+not taken, savepoints, open and closed lifetimes, branches in the store. The
+writes are ordered and not repeatable without notice, and end on their own time
+after an interruption. The scheduler of `feat/ygg-adapter` and parts of its fake
+store are taken over, its formal model is not.
+
+**S2. The layer.** The old file is deleted. *Stop and think again* if something has to
+wait under a world's gate, or two operations need each other's progress. About
+400 lines is the expectation, not a criterion.
+
+**S3. Errors put back**, one per rule of section 4, each must be found. The real stores
+on disk. An executor with one thread, and one that refuses work.
+
+**S4. Foerster**: lifetime at the birth of the canonical fork, `close!` when the
+inference ends, the two macros, its tests. Results must not keep whole worlds
+just for their id. Then all suites, CLJS included.
+
+**S5. Codex reviews layer and tests.** One reproducible schedule that breaks C1 to C5
+stops the release. If its cause is a missing case, not a slip, the design changes.
+
+**S6. Land and release**, pin in Foerster, rerun what the paper needs.
+
+**S7. Phase 2**: plan, prototype with a landing interrupted at each step, review.
 
 ## 8. What happens to the existing work
 
-- `feat/ygg-adapter`, `feat/ygg-core`, `design/ygg-lazy-forks`: kept locally until
-  phase 2 has landed, not developed further. Draft PR #527 is closed, and issues
-  #522 to #526 with it, once phase 1 has a PR.
-- dvergr and simmis stay on the released Spindel until phase 2. Spindel's main
-  has no settlement between S6 and S7, so a dvergr release cannot take a new
-  Spindel in that time. That is the price of the order.
-- Yggdrasil's named overlays are used for branch names and removal. Its
-  `merge-outcome` and the recovery of half-made merges are probably not needed
-  any more; whether that branch is cut down is decided after S0.
+- `feat/ygg-adapter`, `feat/ygg-core`, `design/ygg-lazy-forks` stay as local branches
+  until phase 2 has landed, and are not developed further. Draft PR #527 and
+  issues #522 to #526 are closed when phase 1 has a PR.
+- dvergr and simmis stay on the released Spindel until phase 2. Between S6 and S7 a
+  new Spindel has no settlement of stores, so they cannot take it.
+- Yggdrasil's named overlays with the Git refusals (`feat/named-overlays-git-refusal`)
+  give phase 1 names and removal. S0 shows whether it can be used as it is.
