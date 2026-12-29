@@ -2826,192 +2826,207 @@ or an outstanding cleanup join). Transfer leaves lineage unchanged.
 
 A world can hold versions of external stores: a Datahike database, a Git
 repository, a Geschichte workspace. This part says what a layer over the engine
-has to keep so that such a store follows the rules of this specification. It
-adds no transition to sections 1–8. The layer uses signals, `await-op`,
-application state with `init-state` (F7), `merge!` and `on-complete`.
+keeps to so that such a store follows the rules of this specification. It adds
+no transition to sections 1–8. The layer uses application state with
+`init-state` (F7), `await-op` and `on-complete`.
 
-**The rule from which the others follow:** a world holds the *names* of store
-states, never a connection to a store. A name enters a world in one commit of
-that world, and nothing else changes what the world sees.
+Two rules carry the others:
+
+- **A world holds names of store states, never a connection.** A name enters a
+  world in one commit of that world, and nothing else changes what it sees.
+- **Protection never changes hands.** Whoever needs a version makes a branch of
+  their own for it, while it is still protected by another, and removes only
+  what they made.
 
 **Vocabulary.**
 
-- **store**: a registered external store. A registration has an identity of its
-  own (`reg`); its `sid` is the name that bodies use.
 - **version**: a plain value that names one exact, durable state of a store. The
-  store can open it without knowing who made it. A version retains nothing.
-- **canonical branch**: the branch the store had when it was registered.
-- **private branch**: one the layer opened for a write. Only the layer writes to
-  it.
-- **entry**: `{:reg :version}`, immutable, distinct for each commit that makes
-  one.
-- **store map**: `{sid entry}`, the value of one signal per lineage, `S`. The
-  world's application state has a `world-ref` of `S`, and `S` is pinned in the
-  world that created it.
-- **operation**: a physical use of a store: opening a version and reading it,
-  writing, publishing, removing a branch.
-- **holder**: the record that answers for private branches and operations
-  (V8). Application state has it as an opaque value.
+  store can open it without knowing who made it. It protects nothing.
+- **canonical branch**: the branch that the application uses. A **private branch**
+  is made by the layer, and only the layer writes to it.
+- **registration**: names a store and its canonical branch by an identity that the
+  store or the host gives, the same after a restart.
+- **entry**: `{:id :reg :version}`, an immutable value. `:reg` is the
+  registration. `:id` is unique; entries are compared by it.
+- **store map**: `{sid entry}`, in the application state of the world. Only the
+  layer changes it, in one world-state operation each time (a *commit* below).
+- **operation**: a physical use of a store.
+- **holder**: the record that answers for private branches and operations (V9).
 
 #### Versions in worlds
 
-- **V1 – the cut covers stores.** A fork, a copy and an instance see the store map
-  at their cut, as any signal (§8.1, S3). The layer does nothing at a fork, and a
-  fork makes no access to a store. A write in a world is a T2 on its own `S`:
-  no other world sees it.
-- **V2 – read.** `view(sid, f)` is an effect of a task. It takes the entry at the
-  site and runs `f` on that version in an operation. `f` gets an immutable view.
-  A version that cannot be opened is `::version-gone`, never an empty result. A
-  write that commits in the world meanwhile does not change the view.
-- **V3 – write.** `write(sid, f)` is an effect of a task.
-  1. At the site it takes the entry `e`.
-  2. An operation opens or continues a private branch at `e`'s version (V6), runs
-     `f` on it, and takes the new version `v`.
-  3. In the slice that resumes the task, in the world that executes it (B6): if
-     `S` still has `e` at `sid`, set the entry to `v`. That T2 *is* the write.
-     Else start again at 1.
+- **V1 – registration.** `register!(world, sid, store)` adds an entry with the
+  present head of the canonical branch. A `sid` that is taken is refused, and there
+  is no unregistering: in a world and all below it a `sid` means one
+  registration. A store that cannot open an old version or has none yet is refused.
+  The layer never deletes a store. Registering is done by the host, in a root world or
+  in a fork.
+- **V2 – the cut covers stores.** Application state is copied at the cut. So a fork, a
+  copy and an instance have the store map of that moment, a commit in one world
+  is seen by no other, and copying a world makes no access to a store.
+- **V3 – read.** `view(sid, f)` is an effect of a task. An attempt takes the entry of the
+  executing world and runs `f` on an immutable view of that version, in an
+  operation. A version that cannot be opened is `::version-gone`, never an
+  empty result. The host can read a version in the same way, through a holder.
+- **V4 – write.** `write(sid, f)` is an effect of a task, in a fork. An attempt
+  1. takes the entry `e` of the executing world;
+  2. in an operation, makes a new private branch at `e`'s version, runs `f` on it,
+     and takes the new version `v`;
+  3. in the slice that resumes the task, in the world that executes it (B6), commits:
+     if the map still has `e` at `sid`, it gets a new entry with `v`. Else this is
+     contention, and a new attempt begins.
 
-  Before step 3 commits, the write has not happened, for this world and for each
-  world forked from it. If `f` throws, or the task is cancelled first, it never
-  happens. Repetition is bounded; then the effect fails with `::contention`
-  and has not happened.
-- **V4 – forks during an operation.** A world derived while the operation is armed
-  gets `::forked` (§8.1, inherited work) and starts the effect again, on its own
-  entry. Only the engine's injection does that: what `f` throws is delivered as
-  the effect's error, whatever it looks like, and a fork-local retirement (F6) or
-  a cancellation is not retried. A world derived after the operation fired
-  and before the slice executes step 3 for itself.
-- **V5 – what `f` may do.** It uses the store it is given, waits for all it begins,
-  and returns plain data. It may run more than once. A computation (`spin`)
-  has no `write`: its re-execution would write again.
+  The commit *is* the write. Before it, the write has not happened, neither for this
+  world nor for one forked from it. If `f` throws or the task is cancelled
+  first, it never happens. After a bounded number of contentions the effect fails
+  with `::contention`. It returns what the successful attempt's `f` returned.
+- **V5 – forks during an operation.** The operation delivers its own errors as data, so a
+  `::forked` thrown at the `await-op` is the engine's (§8.1, inherited work),
+  also when it was queued before the cut. It begins a new attempt and
+  does not count as contention. A world derived after the operation fired
+  takes the result and commits, or not, for itself. A fork-local retirement
+  (F6) and a cancellation begin no attempt.
+- **V6 – what `f` may do.** It uses only the store and the branch it is given, waits for all
+  it begins, and returns plain data. It may run more than once. A computation (`spin`)
+  has neither effect: its re-execution would write again.
 
-#### Branches
+#### Protection
 
-- **V6 – one writer, in order.** A private branch is written by one operation at a
-  time. An operation may continue a branch only if the branch's head is the
-  version it starts from, and every earlier operation on it ended and was
-  successful. After a failure, or an end that is not certain, a branch is
-  never written again. A new branch per write satisfies this rule. The branch
-  is not visible in a version, so a layer may choose.
-- **V7 – a version is complete.** `v` is taken when the store has durably all that
-  `f` did, on the branch the operation was given. If something is uncommitted
-  that the version would not name, the write fails.
+- **V7 – a branch per attempt, a complete version.** No private branch is written by two
+  attempts. `v` is taken when the store has durably all that `f` did, and only if it
+  is the head of the branch that `f` was given and names everything `f` did: an
+  uncommitted file or a moved branch fails the attempt.
+- **V8 – protection.** A version is protected while a branch that exists has it in its
+  history. An operation uses a version only while it is protected, and a branch at
+  a version is made only while the version is protected. So a collection that
+  reads the list of branches in one step always finds a branch for a version that is
+  in use.
+- **V9 – holder.** A holder has
+  - its *anchor*, a world, or none if it belongs to the host (V16);
+  - its parent: the holder of the world from which the anchor was forked;
+  - its children, its running operations, and the names of its private branches.
 
-#### Holders
+  A root world gets its holder with the first registration. `fork(world,
+  {holder})` makes an anchor: a host fork with the default owner, whose
+  `init-state` installs the holder and keeps the store map of the cut as its *base*.
+  Any other derived world has the holder it copied. A world's holder is
+  never replaced.
+  - **Admission.** A child, before its anchor is forked, and an operation, before it
+    touches the store, enter the holder. A sealed holder refuses: `::closed`.
+    Entering and sealing are ordered.
+  - **Leaving.** An operation leaves when the store has physically finished it: a
+    cancellation, an interruption or the return of a call are not that. A child
+    leaves when its deletion is finished (V10), or when it is certain that its
+    anchor was not forked.
+  - **Names.** The name of a branch is unique and never used again. It is recorded before
+    the store is asked to make the branch.
+  - The holder keeps its anchor reachable until the anchor has completed.
+- **V10 – deletion.** `close!` seals the holder and requests the release of its anchor.
+  If the anchor completes without it, that seals the holder. The holder's branches are
+  removed when it is sealed and
+  1. its anchor has completed,
+  2. no operation is in it,
+  3. it has no child.
 
-- **V8 – holder.** A holder `K` belongs to one world, its *anchor*, and is installed at
-  the anchor's birth: by `init-state` for a fork, before any inherited work runs
-  (F7), or by the first registration for a root. Each world has the holder of
-  the nearest anchor above it. A world's holder is never replaced. `K` records
-  - its children: holders whose anchors were forked below `K`. A child is entered
-    before its anchor is forked;
-  - its running operations;
-  - the stores registered in its worlds below the root, each with the cleanup that its
-    registration names;
-  - its private branches, by name. A name is recorded before the store is asked to
-    create it, and leaves when the store confirmed the removal, or that somebody
-    else has a branch of that name.
-- **V9 – admission.** Each operation enters the holder of the world it runs for and
-  leaves when the store has physically finished it, which can be later than the
-  return of a call and is not hastened by a cancellation. A sealed holder admits
-  nothing: `::closed`. What had finished before the seal may still commit
-  step 3 of V3.
-- **V10 – deletion.** `K` is sealed when its anchor is asked to close. Its private
-  branches are removed, and its stores cleaned up, when
-  1. the anchor has completed (which joins the forks it owns, F2),
-  2. no operation is running in it,
-  3. each child has finished its own deletion and its required hooks.
+  Then the host's hooks for it run, and then it leaves its parent. This is done by one
+  thread at a time, outside every gate, and is not itself admitted (V9). A step that failed
+  stays owed, is reported and can be asked for again. Steps that succeeded are not
+  repeated; a hook that can take effect and then throw has to tolerate it.
+  `close!` does not wait. It returns something to wait for, whose deadline ends the
+  waiting and not the obligation, and which names what is outstanding.
 
-  Then the host's hooks for `K` run, and then `K` is acknowledged to its parent
-  holder. One thread does this at a time, outside every gate. A step that fails
-  stays owed, is reported, and can be asked for again; steps that succeeded are
-  not repeated. A deadline ends the wait of a caller, not the obligation, and
-  names what is outstanding.
-- **V11 – retention.** While a holder is not deleted, every version that was written
-  under it, and every version its anchor inherited, can be opened. For the
-  latter it relies on its parent holder, which waits for it (V10.3), and in the
-  end on the canonical branch. A world, instance or copy of another owner that
-  outlives the anchor gets `::closed`; a version that has to outlive its holder
-  is given an owner in the store first (V16).
+  From V8 to V10 follows: **every version in the map of a world can be opened while the
+  world's holder is not sealed.** It was written under this holder, or it was
+  inherited from a parent holder, which waits for this one, or it is on the
+  canonical branch. A copy under another owner that outlives the holder can still have
+  entries, and even commit one that had been queued. It cannot use them:
+  every use enters the holder.
 
-#### Coming back
+#### Landing
 
-- **V12 – landing in a fork.** The parent has holder `K`, the child is an anchor with
-  holder `K′`, a mergeable fork.
-  1. `seal!` the child and let it become quiescent. Its store map cannot change
-     any more. Whatever the host has to check, resolve or have approved, it does
-     on this map; if that needs a change, `unseal!` and repeat.
-  2. Record the branches and stores of `K′` in `K` as well.
-  3. `merge!` with the store resolver. For each `sid` it compares entries by
-     identity: changed on one side only, that side; changed on both, refuse. A
-     store that was registered or unregistered counts as changed.
-  4. Merged: they leave `K′` and belong to `K`. Refused: they leave `K`.
+- **V11 – change set.** `changes(world)` compares the store map with the base of the
+  anchor and gives an immutable value: for each `sid` whose entry differs, the entry
+  before and after. For a store registered below the base there is no entry before,
+  only the version it was registered with. `changes(world, landed)` compares with
+  what an earlier change set of this world landed instead. Whatever is reviewed, approved or tested is
+  this value. What the world does later is not in it. A part of it, by `sid`, is again a
+  change set; each part is decided alone. The host can add `sid`s that must be
+  *unchanged* in the target. A change set is used through the holder it came
+  from, until V16 gives it one of its own.
+- **V12 – landing in a fork.** `land!(target, changes)`, where the target has holder `K`:
+  1. In an operation of `K`, and of the source's holder, make a private branch of `K`
+     at each new version.
+  2. In one commit of the target: if each `sid` still has the entry before, and each
+     *unchanged* one its entry, set all entries after. Else nothing.
 
-  So all stores of a child land in one commit of the parent, with its signals, or
-  nothing does. A write that was running in the parent starts again (V3.3).
-  After a refusal the host makes a *candidate*, a new fork of the parent, writes
-  the child's changes into it with V3, and lands that.
-- **V13 – landing in a root.** A root's versions are on canonical branches.
-  1. As V12.1.
-  2. Each changed store is *published*: its canonical branch moves from exactly the
-     version of the child's basis to one with the child's content, in one step of
-     the store that fails if the head is any other version, also a descendant or an
-     ancestor of it. It returns the new head's version. Repeating a publication that
-     landed changes nothing.
-  3. When all are published, one T2 refreshes (V14) their entries in the root.
-  4. `merge!`, with a resolver that keeps the root's entries of published stores. It
-     lands the child's signals and the stores registered in it, which go to `K`.
-     The private branches stay with `K′`: the canonical branches have what they had.
+  So all of it lands or nothing does. The target's own writes meet V4.3. The
+  operation ends when the commit was decided, and the decision is kept for a caller
+  who stopped waiting. Branches of a refused landing are waste, which `K` removes
+  at its end. The source is not changed by either outcome: it can go on, land again
+  (`changes(world, landed)`), or be closed at any time.
+- **V13 – landing in a root world.** A root world's entries are on canonical branches, and it
+  has no `write`. For each changed store, in an order that the host chooses:
+  *publish* moves the canonical branch from exactly the version before to the one
+  after, in one step of the store, which fails for any other head, also for a
+  descendant or an ancestor. For a store registered below, the version before is
+  the one it was registered with (V11). Then the target takes the new heads (V14), with
+  the entries of new stores.
 
-  Each publication is atomic, several together are not. Before the first, the host has
-  recorded all of them durably. If one fails after another landed, the outcome is
-  *incomplete*: step 3 is done for what landed, and the rest is prepared,
-  checked and approved again, or discarded. A publication whose reply was lost is
-  *unknown* until the store answers. That the head contains a version shows that
-  the version landed, and nothing about other obligations of the host.
-- **V14 – refresh.** The host may set a root's entry to the present head of the
-  canonical branch. It reads the head and sets the entry if it is still the one it
-  saw before, else it reads again. The application may write the canonical branch
-  itself; a world sees that only through a refresh. A root has no `write`.
-- **V15 – discarding** a child is releasing it. No store's canonical branch and no entry
-  of another world changes.
+  A `sid` that the target has with another registration, and a version that the store cannot
+  publish completely, are refused before the first publication. Each
+  publication is atomic, several together are not:
+  - the host records the change set durably before the first, and can check before each;
+  - if one is refused after another landed, the outcome is *incomplete* and names
+    both. Nothing is undone. The rest is a change set, to be prepared again or dropped;
+  - if a reply was lost, the outcome is *unknown* until the store was asked whether
+    the canonical branch has the version. If it has, the publication landed.
+- **V14 – refresh.** `refresh!` sets entries of a root world to the present heads of the
+  canonical branches. It reads the heads and commits if the entries are still those it
+  saw, else it reads again. The application writes a canonical branch with its own
+  connection; a world sees that only through a refresh.
+- **V15 – preparing again.** After a refusal, `prepare(changes, holder, target, f)`
+  makes a new change set against the target's present entries. For each `sid` that changed on
+  both sides, `f` gets a new private branch of `holder` at the target's version, and views of
+  the entries before and after, and writes the merged state there (V6, V7). A `sid`
+  that has to be *unchanged* gets its present entry. Conflicts of
+  content are decided here, by the host or the store. The target is not touched, and
+  no world runs. What was approved was another value.
 
-#### Garbage collection
+  Discarding needs no rule: a change set that is not landed changes nothing.
 
-- **V16 – what protects a version.** A version is protected while it is in the history of
-  a branch that exists, or while the store has a durable root for it. Holders keep
-  branches; durable roots have an owner of their own and an explicit end. The
-  layer opens a version only while it is protected, and ends one protection only
-  after the next is durable.
-- **V17 – what the host keeps to**, from `register!` until the registration is given up:
-  the canonical branch is not reset; no collection drops history that is
-  still referred to (Datahike: no `remove-before`; Geschichte: never); a
-  collection does not overlap a write in another process, unless the store orders
-  them; `git gc` does not run during operations. A store that can do better may
-  relax this.
-- **V18 – crash.** Names of private branches contain the session that made them. A host
-  that knows that a session is over can list and remove its branches. The layer
-  removes none on its own.
+#### Obligations of the host
 
-#### Refusals
+- **V16 – retaining.** `retain!(changes, id)` makes a holder without anchor and parent, with a
+  private branch for each version of the change set, before and after. It can be read,
+  landed and prepared when the world it came from is long gone. It ends with
+  `close!` only. Its names are derived from `id`, so a host that recorded `id` and the
+  change set can take it up again after a restart. An anchor can also begin at a retained
+  version: the holder makes its branch first, and `init-state` puts the entry into the map.
+- **V17 – collection.** From its registration on, as long as a holder can reach a store: its
+  canonical branch is not reset, and no collection drops history that a branch still
+  has (Datahike: no `remove-before`; Geschichte: never). A collection reads the list of
+  branches in one step and does not remove what an operation in progress has written; a
+  store that does not order this itself is not collected during operations (`git gc`).
+- **V18 – crash.** The name of a private branch says which session made it, or which `id`
+  (V16). A host that knows that a session is over can list and remove its branches, after
+  it settled every landing recorded for it (V13). The layer removes none on its own.
 
-`register!` refuses a store that cannot open an old version, that has none yet, or
-whose `sid` is taken. Registering in a fork is a T2 on its `S`: such a store
-lands with V12, and otherwise ends with its holder, by the cleanup its
-registration names. A root registers before it is forked, else its forks have no
-`S`. Everything here is refused inside `f` and in a slice, except the effects of V2
-and V3.
+All of this is refused inside `f`. In a body only the effects of V3 and V4 are allowed.
+
+**Not promised.** Signals and stores do not land in one commit: `merge!` (above) moves
+signals and never the store map. Landing in several canonical branches is not atomic. An
+effect of `f` outside its store is not undone. A stored version is not protected against an
+application that breaks V17.
 
 #### What is proved and what is tested
 
-V1 and the commit of V3 are instances of T2 and the fork cut
-(`fork_signal`, `fork_write`). V12.3 is `merge!`. The safety of V10 is
-`holder-delete-safe` (`formal/src/spindel/layer2/settlement.clj`): *sealed* is
-V9's seal, *worldDone* V10.1, *hostDone* V10.2, *pending* V10.3. The theorem
-assumes that each child acknowledgement belongs to the registered incarnation and
-that each host acknowledgement truthfully reports physical exit; for V9 the
-store adapter answers for that. V6, V7, V11, V13 and V16 are about stores and are
-tested against them.
+The order of V10 is `HolderReach` (`formal/src/spindel/layer2/settlement.clj`): *sealed*,
+*worldDone* (V10.1), *hostDone* (V10.2), *pending* (V10.3). `holder-delete-safe` proves that a
+deletion in it implies the three acknowledgements. That the layer follows it is tested, by replaying
+its traces, and assumes that entering and sealing are ordered, that a child is acknowledged under its own
+identity, and that an operation leaves only at its physical end. Application state is outside
+the model (F7), so V2 and the commits of V4, V12 and V14 are tested, not proved. So are all rules about
+stores (V3, V7, V8, V13, V17, V18), on each supported store.
 
 ---
 
