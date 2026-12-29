@@ -1,6 +1,6 @@
 # World stores: plan of the restart
 
-Status: second draft, 2026-12-29, after a review of the first one. No code yet.
+Status: third draft, 2026-12-29, after two reviews. No code yet.
 It replaces the settlement layer of `org.replikativ.spindel.yggdrasil` and the
 unreleased redesign of it (branch `feat/ygg-adapter`).
 
@@ -27,7 +27,9 @@ World state: `{sid entry}`, with `entry = {:store s :version v :lifetime l}`.
   Datahike a commit id, for Git a commit, for Geschichte the physical checkpoint
   of the workspace (not its logical commit, which another workspace cannot
   resolve). It protects nothing by itself.
-- `l`: the lifetime (section 4) that new branches belong to, nil in a root.
+- `l`: the lifetime (section 4) that new branches belong to, nil in a root. A world
+  gets one once, at its birth. Replacing one by another is refused, since the
+  versions the world has may be on branches of the first.
 
 Forks, copies and savepoints copy the map with the world state. The layer does
 nothing then.
@@ -47,11 +49,14 @@ throws, or that is cancelled, has not happened.
 C3. **Forking costs no store access**, and a world that does not write makes no
 branch.
 
-C4. **Inside its lifetime, a version can be opened.** After `close!`, reads and
-writes are refused with `::closed`. They never return something else.
+C4. **Inside its lifetime, a version can be opened.** What starts after `close!` is
+refused with `::closed`. What had finished before may still arrive in a world
+afterwards: it is right, and the next operation is refused.
 
-C5. **`close!` removes every branch of the lifetime**, and says when that is done
-or what failed. It may be repeated. After a crash the branches are found by name.
+C5. **`close!` removes every branch of the lifetime.** It returns at once, with
+something the host can wait for that says "done" or names what is left. Called
+again, it gives the same, or tries what is left once more. After a crash the
+branches are found by name.
 
 What the host has to see to:
 
@@ -61,14 +66,21 @@ What the host has to see to:
   worktree with uncommitted files refuses the write.
 - Whatever is made inside a lifetime (worlds, savepoints, copies) is not used
   after `close!`. If it is, C4 says what happens.
-- The store's own branch only grows, as long as a lifetime is open: no reset, no
-  forced move.
-- Garbage collection runs **without a cutoff**, in the process that writes, or with
-  Datahike's age floor. With a cutoff only when no lifetime is open, and never
-  on Geschichte.
+- From `register!` on, the store's own branch only grows: no reset, no forced move.
+  And it is collected **without a cutoff**, also between two inferences, since the
+  root goes on using the version it has. Whoever wants either registers anew
+  afterwards. On Geschichte a cutoff is never allowed.
+- Datahike is collected in the process that writes. `git gc` does not run while a
+  lifetime is open.
+
+A root can register, refresh and read. It cannot write: its application does that
+with its own connection, then calls `refresh!`. A root's read enters a lifetime
+that `register!` makes for it.
 
 Refused by `register!`: a store that cannot open an old commit (Datahike with
-`:commit-graph? false`), and a second store of the same name. JVM only.
+`:commit-graph? false`, indexes that are being built, imported Git history that
+Geschichte has not loaded yet), a Git repository without a commit, and a second
+store of the same name. JVM only.
 
 ## 4. Design of phase 1
 
@@ -77,34 +89,51 @@ has, written once, and closed. It is never written again, so there is nothing
 to own, claim or give back. A failed, a late and a successful write differ only
 in whether a world has the version.
 
-**Lifetime.** A host object, one atom: `{:closed? :running n :branches {name state}}`.
-One per inference, shared by everything below it; there is no nesting. It is put
-into the world state when the fork is born (`:init-state`), before any
-inherited work can run.
+**Lifetime.** A host object with one atom:
+`{:phase :open|:closed|:removing|:done, :running n, :left {name state}, :result promise}`.
+One per inference, shared by everything below it; there is no nesting. The host
+makes it before it asks for the fork, and it is put into the world state when
+the fork is born (`:init-state`), before any inherited work can run.
 
-- Every physical operation, a read too, enters (`running + 1`, refused when
-  closed) and leaves. A branch's name is in `:branches` before the store is
-  asked to make it.
-- `close!` sets `:closed?`. Whoever then leaves last, `close!` itself or an
-  operation, removes the branches. So nobody waits for anybody.
-- Physical operations run on a thread of the layer that nobody interrupts. A
-  cancelled task stops waiting for it; the operation goes on to its end, leaves,
-  and its result is dropped.
+- A physical operation, a read too, runs on a thread of the layer, not on the
+  engine's offload thread, which a cancellation interrupts. On that thread it
+  enters (`running + 1`, refused when closed) and in a `finally` leaves. So an
+  operation that was never started is not counted. A cancelled task stops
+  waiting; the operation goes on to its end and its result is dropped.
+- A branch's name is noted before the store is asked to make it. Names contain a
+  random session and attempt id. One that turns out to be taken by somebody
+  else is taken off the list, not removed.
+- "Closed and nobody running" is turned into `:removing` by one swap, so exactly one
+  thread removes, outside of any gate. When it is through, `:result` is delivered:
+  `:done`, or what is left and why. The next `close!` then makes a new attempt
+  with a new promise for just that.
+- `close!` never waits, so it can be called from inside. Only the host waits for the
+  result.
+- An operation is over when the store says so, not when a call returns. If it
+  cannot be learned whether a connection is closed, its branch stays on the list
+  and is reported.
 
 **Read** `(view sid f)`: take the entry at the site; in an offload enter, open the
 version, check that it is really there, call `f`, leave. It reads the version
-from when it was called, also if a parallel task writes meanwhile.
+from when it was called, also if a parallel task writes meanwhile. A copy of the
+world that has to start it again reads what that world has then.
 
 **Write** `(write! sid f)`: take the entry `e` at the site. In an offload: enter, note
-the name, open the branch at `e`'s version, call `f` with its connection, take
-the version, close, leave. When the task goes on, in the world it goes on in:
+the name, open the branch at `e`'s version, call `f` with its connection, check
+that the connection is still on that branch and that nothing is uncommitted,
+take the version, close, leave. When the task goes on, in the world it goes on in:
 if the entry is still `e`, set the new version, else do all of it again, at most
 a fixed number of times, then `::contention`.
 
 **Forks in between.** The engine injects `::forked` when a fork inherits a running
 offload. Both macros then start again with the entry of the world they are in.
 What `f` throws comes back as data, so it cannot be mistaken for that. A fork made
-when the result has already arrived sets the version for itself.
+when the result has already arrived sets the version for itself. The world is
+looked up again when the task goes on, never taken from before.
+
+**Refresh**: read the head, then set the entry if it is still the one from before,
+else read again. Only for roots, so there is no private write to lose. If the
+caller is interrupted, it may have happened.
 
 **The store protocol**: `head`, `with-snapshot` (version, f), `write-branch!` (name,
 version, f; returns the result and the new version, with everything closed),
@@ -125,7 +154,8 @@ live with that. Only if not, reuse gets a design of its own.
 In phase 1 nothing is ever unprotected while it is used, so no pin is needed: a
 version is on the store's own branch, or on a private branch that stays until
 the lifetime is over, and a new branch is opened only from such a version.
-That argument needs a collection without a cutoff and a branch that only grows.
+That argument needs what section 3 asks of the host: no cutoff, and a branch that
+only grows, for as long as the store is registered.
 
 For later, in this order:
 
@@ -170,8 +200,20 @@ Foerster will be released with.
 - The five protocol functions for Datahike, Geschichte and Git, each through a full
   life: open, write, close, open from the result, remove the branches, collect,
   reopen cold, read old data (index queries, files, blobs).
-- An interrupted write; a write that ends after `close!`; a removal that threw.
-- One real Foerster model that writes, with the macros roughly in place.
+- The same with the branches **still there**: close the writers, collect, reopen cold,
+  read all versions. Data that nothing protects has to be gone in the same run,
+  else the test shows nothing. Collections at each step of opening a branch.
+- Closing a connection for certain. Datahike's `release` returns before accepted
+  transactions are through, and Yggdrasil keeps connections until the branch is
+  removed.
+- An interrupted write, a write that ends after `close!`, a refused thread, a removal
+  that threw, `close!` twice and from inside. Many branches made and removed in
+  parallel.
+- One branch per write against one per world that is reused while its last write was
+  clean, since a version hides which it is. If fresh ones are too expensive, the
+  store part gets reuse, and its rules are reviewed first.
+- One real Foerster model that writes, with the macros roughly in place: birth of the
+  canonical fork, resampling, cancellation, on an executor with one thread.
 - Cost with Foerster's real number of writes and parallel worlds: time, memory,
   open files, disk, and how long `close!` takes.
 - Results so far, Datahike 0.8.2080, file store, busy machine: open a commit 0.4 ms;
