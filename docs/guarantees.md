@@ -744,8 +744,8 @@ cancelled before that has not happened. Two tasks of a world that write the same
 store do not lose a write: the later one starts again, so the function you give
 may run more than once.
 
-What a fork changed is an immutable value that can be reviewed, kept, and landed in
-part. It lands in another fork in one commit, all or nothing. In the stores' own
+Landing is specified but not implemented yet. What a fork changed is then an
+immutable value that can be reviewed, kept, and landed in part. It lands in another fork in one commit, all or nothing. In the stores' own
 branches each store lands atomically, not several together. Signals land
 separately, with `merge!`.
 

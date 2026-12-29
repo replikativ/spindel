@@ -2,7 +2,7 @@
   "A test that holds a world's gate owes what every holder owes (H2): the
    hand-off at its release. A drainer scheduled before the hold can run
    during it and lose the gate, relying on the holder; a raw unlock then
-   strands the queued work (the yggdrasil fork-init flake: its queued fork
+   strands the queued work (once a flake of the store layer: its queued fork
    was never processed). `with-held-gate`'s releases against the raw one."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as core]

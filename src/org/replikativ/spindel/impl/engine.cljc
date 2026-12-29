@@ -3010,6 +3010,13 @@
     (when-not r (throw (invalid-ex :outside-body "effect outside a body")))
     (when (and (g r rw/R-SLICE) (not (== rw/ACT-DONE (gl r rw/R-ACT)))) r)))
 
+(defn ^:no-doc in-task?
+  "Engine layers: whether this thread runs a slice of a task body now, not of
+   a computation's."
+  []
+  (let [r (processing-run*)]
+    (boolean (and r (not (comp? (rv (processing-world*) (g r rw/R-OF))))))))
+
 (defn ^:no-doc isolated-task-turn?
   "A running task with no other live runs or pending lexical finalizers in
   its world. For a compiler which can replace an unobservable child call."
@@ -12562,6 +12569,11 @@
        (same-family? w ancestor)
        (let [a (long (g ancestor rw/ID))]
          (boolean (some #(== a (long (first %))) (g w rw/W-LINEAGE))))))
+
+(defn ^:no-doc derived?
+  "Engine layers: whether `w` descends from another world of its family."
+  [w]
+  (boolean (seq (g w rw/W-LINEAGE))))
 
 (defn ^:no-doc fork-effect!
   "D3/Q4 `(fork)` in a task body: the fork boundary is this effect's commit.

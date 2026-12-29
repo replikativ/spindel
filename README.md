@@ -217,7 +217,7 @@ arbitrary concurrent runtime histories remains open.
 - [Foerster](https://github.com/replikativ/foerster) branches an inference particle at a choice and resumes each copy with its own value. Try the [savepoint walkthrough](docs/savepoints.md).
 - **[SaltRim](https://saltrim.michelada.uno)** ([source](https://github.com/michelada-uno/saltrim)), a collaborative spreadsheet: formulas recompute reactively through Spindel's dependency graph, and a sheet can be branched and merged like a git repository. Built on Spindel 0.1.
 - **[CIID, the Cuba–Ireland Immigration Database](https://gisellegonzalezgarcia.github.io/ciid/)**, an interactive web application over immigration records, with Datahike running in the browser. Built on Spindel 0.1.
-- [Dvergr](https://github.com/replikativ/dvergr) runs agent work in rooms and uses speculative workspaces for evaluation. The [historical workspace guide](docs/historical-workspaces.md) explains how a registered store follows a fork, and how its owner observes settlement.
+- [Dvergr](https://github.com/replikativ/dvergr) runs agent work in rooms and uses speculative workspaces for evaluation. [World stores](docs/world-stores.md) explains how a database or a repository follows a fork.
 
 ## Documentation
 

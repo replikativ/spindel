@@ -191,7 +191,7 @@ first-class.
 - choosing merge policies (the engine applies a caller-supplied resolver,
   Z#74).
 
-These belong to yggdrasil and dvergr, which build on §9. What §9 says about
+These belong to the layers above, such as dvergr, which build on §9. What §9 says about
 world stores binds a layer over the engine, not the engine.
 
 **Gates:**
@@ -3272,9 +3272,6 @@ reclamation bookkeeping without the commit log (§11, item 4), the ownership and
 close journals, the payload interner or the commit observer. Forks and
 savepoint instances inherit the mode. `:verify? true` keeps the full
 verifier and implies the registry.
-
-The Yggdrasil layer's `fork-handle?` recognizes a fork handle in any
-settlement state; `fork?` asks whether a world is a fork.
 
 ---
 

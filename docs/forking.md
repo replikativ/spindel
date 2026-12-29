@@ -102,10 +102,9 @@ for an owned child to close uses `sp/close-world!` with
 `sp/await-finalization`.
 
 A host that owns an external store needs to know when it may free it: request
-release, then wait for completion. A managed Yggdrasil fork adds store cleanup
-and final hooks; its owner awaits settlement and checks `:acknowledged?`
-before reusing the store. [Historical workspaces](historical-workspaces.md)
-walks through that.
+release, then wait for completion. [World stores](world-stores.md) do that for
+databases and repositories: a fork has its own version, and closing it removes
+what it made.
 
 ## What if a write races the fork?
 

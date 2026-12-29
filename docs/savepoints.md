@@ -162,6 +162,6 @@ adds addresses, terminal events and ownership of its child worlds.
 
 Savepoints suspend task bodies only. Publishing from a spin, a nested slice
 or a `finally` is refused. An anchor keeps an in-process copy of the world and
-the continuation. For storage-backed history see
-[Historical workspaces](historical-workspaces.md); for the exact rules, the
+the continuation. For data in external stores see
+[World stores](world-stores.md); for the exact rules, the
 [engine specification](engine-spec.md).

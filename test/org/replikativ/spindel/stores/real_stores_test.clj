@@ -1,0 +1,199 @@
+(ns org.replikativ.spindel.stores.real-stores-test
+  "The stores that come with the layer, on disk: what docs/engine-spec.md §9 (World stores)
+   obliges a store to, and worlds on top."
+  (:require [clojure.core.async :as async]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [datahike.api :as d]
+            [datahike.gc :as gc]
+            [datahike.versioning :as versioning]
+            [geschichte.repo :as repo]
+            [org.replikativ.spindel.core :as sp :refer [task world]]
+            [org.replikativ.spindel.stores :as stores]
+            [org.replikativ.spindel.stores.datahike :as datahike]
+            [org.replikativ.spindel.stores.git :as git :refer [git]]
+            [org.replikativ.spindel.stores.killed :as killed]
+            [org.replikativ.spindel.stores.store :as store])
+  (:import [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
+
+(defn- with-directory [f]
+  (let [dir (.toFile (Files/createTempDirectory "spindel-stores" (make-array FileAttribute 0)))]
+    (try (f (str dir)) (finally (run! io/delete-file (reverse (file-seq dir)))))))
+(defn- error-type [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))
+(defn- value [h] (sp/value h 20000 ::timeout))
+
+;; Each kind: a store on disk, with what a test does to it. `put` writes x, `all` reads
+;; the set of what is there, `app-write!` is the application on the canonical branch,
+;; `collect!` the store's collection, `reopen` a new store on the same data.
+
+(defn- numbers [db] (into #{} (map first) (d/q '[:find ?n :where [_ :n ?n]] db)))
+(defn- collect! [conn] (async/<!! (gc/gc-storage! @conn (java.util.Date. 0) {:min-age-ms 0})))
+(defn- with-datahike [f]
+  (with-directory
+    (fn [dir]
+      (let [config {:store {:backend :file :path (str dir "/db") :id (random-uuid)} :schema-flexibility :read :keep-history? false}
+            _ (d/create-database config) conn (d/connect config)]
+        (d/transact conn [{:n 0}])
+        (try (f {:store (datahike/datahike-store conn) :conn conn :all numbers
+                 :put (fn [x] (fn [c] (d/transact c [{:n x}]))) :app-write! #(d/transact conn [{:n %}]) :collect! #(collect! conn)
+                 :reopen #(datahike/datahike-store (d/connect config))})
+             (finally (d/release conn true)))))))
+
+(defn- commit-file! [dir x]
+  (spit (io/file dir (str "f" x)) (str x)) (git dir "add" ".") (git dir "commit" "-q" "-m" (str x)))
+(defn- with-git [f]
+  (with-directory
+    (fn [dir]
+      (git dir "init" "-q" "-b" "main") (git dir "config" "user.name" "test") (git dir "config" "user.email" "test@example.org")
+      (commit-file! dir 0)
+      (f {:store (git/git-store dir "main") :dir dir :app-write! #(commit-file! dir %) :put (fn [x] #(commit-file! % x))
+          :all (fn [{:keys [dir commit]}] (into #{} (map #(parse-long (subs % 1))) (str/split-lines (git dir "ls-tree" "--name-only" commit))))
+          ;; allowed only while no world uses the repository, but what a branch has it keeps
+          :collect! #(git dir "gc" "-q" "--prune=now") :reopen #(git/git-store dir "main")}))))
+
+(deftest worlds-on-real-stores
+  (doseq [[kind with] {:datahike with-datahike :git with-git}]
+    (testing kind
+      (with
+       (fn [{:keys [store all put app-write! collect! reopen]}]
+         (let [root (world) _ (stores/register! root "s" store) f (stores/fork! root) g (stores/fork! f)
+               on (fn [w body] (value (sp/with-world w (body)))) seen #(stores/view-in % "s" all)
+               before (store/-head store)]
+           (is (= #{0 1} (on f #(task (stores/write "s" (put 1)) (stores/view "s" all)))))
+           (testing "several writes at once, none lost"
+             (run! value (sp/with-world g (mapv #(task (stores/write "s" (put %))) (range 10 16)))))
+           (app-write! 2)
+           (collect!)
+           (is (= [#{0} #{0 1} (into #{0} (range 10 16))] (map seen [root f g])))
+           (is (= {"s" before} (stores/versions root)))
+           (testing "a cold store opens every version"
+             (is (= (seen g) (store/-view (reopen) (get (stores/versions g) "s") all))))
+           (stores/refresh! root)
+           (is (= #{0 2} (seen root)))
+           (testing "a version that is gone is an error"
+             (let [gone (get (stores/versions g) "s") k (stores/holder g)]
+               (stores/close! g)
+               (is (= {:status :deleted} (stores/await-closed k 20000)))
+               (collect!)
+               (is (= ::stores/version-gone (error-type #(store/-view (reopen) gone all))))
+               (is (= ::stores/version-gone (error-type #(store/-branch! (reopen) "x" gone))))))
+           (is (= #{0 1} (seen f)))
+           (let [k (stores/holder root)]
+             (stores/close! root)
+             (is (= {:status :deleted} (stores/await-closed k 20000))))
+           (is (empty? (stores/leftovers store)))
+           (testing "removing again"
+             (is (nil? (error-type #(store/-remove! store ["spindel-never" "x"])))))))))))
+
+(deftest a-datahike-version-is-complete
+  (with-datahike
+    (fn [{:keys [store conn all]}]
+      (testing "V7: transactions nobody waited for are in it, also when they began late"
+        (dotimes [i 5]
+          (let [b (str "b" i)]
+            (store/-branch! store b (store/-head store))
+            (let [[version] (store/-write! store b (fn [c] (dotimes [n 8] (d/transact! c [{:n (+ 100 n)}])) nil))]
+              (is (= (into #{0} (range 100 108)) (store/-view store version all)))))))
+      (testing "a write that changes nothing keeps the version"
+        (store/-branch! store "same" (store/-head store))
+        (is (= [(store/-head store) :read] (store/-write! store "same" (fn [_] :read)))))
+      (testing "a reset branch"
+        (let [first-version (store/-head store) first-db @conn]
+          (d/transact conn [{:n 1}])
+          (store/-branch! store "reset" (store/-head store))
+          (is (= ::stores/incomplete
+                 (error-type #(store/-write! store "reset" (fn [c] (versioning/force-branch! first-db (:branch (:config @c)) #{first-version}))))))))
+      (testing "a database without a commit graph"
+        (is (= ::stores/unsupported (error-type #(datahike/datahike-store (atom {:config {:commit-graph? false}})))))))))
+
+(deftest a-datahike-collection-in-between
+  (testing "V17: one that has read its list of branches keeps what is protected meanwhile"
+    (with-datahike
+      (fn [{:keys [store conn all put]}]
+        (let [root (world) _ (stores/register! root "s" store) f (stores/fork! root)
+              write! #(value (sp/with-world f (task (stores/write "s" (put %)))))
+              _ (write! 1)
+              lost (do (store/-branch! store "lost" (store/-head store)) (first (store/-write! store "lost" (put :lost))))
+              _ (store/-remove! store ["lost"])
+              reached (promise) go (promise)
+              reachable (var-get #'gc/reachable-in-branch)]
+          (with-redefs-fn {#'gc/reachable-in-branch (fn [& args] (deliver reached true) (deref go 20000 nil) (apply reachable args))}
+            (fn []
+              (let [collection (future (collect! conn))]
+                (is (true? (deref reached 20000 ::timeout)))
+                (write! 2) (write! 3)
+                (deliver go true)
+                @collection)))
+          (is (= #{0 1 2 3} (stores/view-in f "s" all)))
+          (is (= ::stores/version-gone (error-type #(store/-view store lost all))) "the collection did collect"))))))
+
+(deftest a-geschichte-workspace-with-uncommitted-files
+  (with-datahike
+    (fn [{:keys [conn store]}]
+      (let [put! (fn [c path text] (repo/write! c path (.getBytes ^String text)))
+            text (fn [path] (fn [db] (some-> (repo/read (atom db) path) (String.))))
+            _ (do (repo/init! conn) (put! conn "a" "one") (repo/stage-all! conn) (repo/commit! conn {:message "first" :author "t"}))
+            root (world) _ (stores/register! root "files" store) f (stores/fork! root)]
+        (value (sp/with-world f (task (stores/write "files" (fn [c] (put! c "a" "two") (put! c "draft" "new") nil)))))
+        (is (= [["one" nil] ["two" "new"]] (for [w [root f]] (mapv #(stores/view-in w "files" (text %)) ["a" "draft"]))))
+        (is (= "one" ((text "a") @conn)))))))
+
+(deftest many-git-writes-at-once
+  (with-git
+    (fn [{:keys [store dir put all]}]
+      (let [head (store/-head store)
+            write! (fn [n]
+                     (let [b (str "b" n)]
+                       (store/-branch! store b head)
+                       (let [[version] (store/-write! store b (put n))]
+                         (when-not (= #{0 n} (store/-view store version all)) (throw (ex-info "another write's files" {:n n}))))
+                       (store/-remove! store [b])))
+            writes (mapv (fn [i] (future (run! write! (range (* 10 i) (+ 5 (* 10 i)))))) (range 1 13))]
+        (is (= [] (keep #(try @% nil (catch Throwable t (ex-message t))) writes)))
+        (is (= 1 (count (str/split-lines (git dir "worktree" "list")))))))))
+
+(defn- check-after-the-kill [{:keys [store app-write! collect! all]} [ended & versions]]
+  (let [version (last versions)]
+    (testing "what was announced is there, and the canonical branch is as it was"
+      (is (= 3 (count versions)))
+      (is (= (into #{0} (range 1000 1012)) (store/-view store version all)))
+      (is (= #{0} (store/-view store (store/-head store) all))))
+    (is (= #{ended} (set (keys (stores/leftovers store)))))
+    (stores/remove-session! store ended)
+    (is (empty? (stores/leftovers store)))
+    (app-write! 1)
+    (collect!)
+    (is (= #{0 1} (store/-view store (store/-head store) all)))
+    (is (= ::stores/version-gone (error-type #(store/-view store version all))))))
+
+(deftest a-killed-process
+  (testing "V18"
+    (let [git (future (with-git (fn [{:keys [dir] :as s}]
+                                  (check-after-the-kill s (killed/killed-after 3 'org.replikativ.spindel.stores.killed/git dir))
+                                  (is (= 1 (count (str/split-lines (git dir "worktree" "list"))))))))]
+      (with-datahike
+        (fn [{:keys [conn] :as s}]
+          (let [config (select-keys (:config @conn) [:store :schema-flexibility :keep-history?])]
+            (check-after-the-kill s (let [[ended & versions] (killed/killed-after 3 'org.replikativ.spindel.stores.killed/datahike config)] (cons ended (map parse-uuid versions)))))))
+      @git)))
+
+(deftest a-git-version-is-complete
+  (with-git
+    (fn [{:keys [store dir put all]}]
+      (let [head (store/-head store)
+            attempt (fn [b f] (store/-branch! store b head) (store/-write! store b f))]
+        (is (= #{0 7} (store/-view store (first (attempt "ok" (put 7))) all)))
+        (doseq [[b why f] [["dirty" :uncommitted #(spit (io/file % "new") "x")]
+                           ["detached" :head #(do (git % "checkout" "-q" "--detach") (commit-file! % 8))]
+                           ["orphan" :history #(git % "update-ref" "refs/heads/orphan" (git % "commit-tree" "-m" "new" "HEAD^{tree}"))]]]
+          (is (= [::stores/incomplete why] (try (attempt b f) (catch clojure.lang.ExceptionInfo e ((juxt :type :why) (ex-data e))))) b))
+        (testing "nothing but the branches is left, and the checkout is as before"
+          (is (= 1 (count (str/split-lines (git dir "worktree" "list")))))
+          (is (= [head ""] [(git dir "rev-parse" "main") (git dir "status" "--porcelain")])))
+        (testing "a worktree that a killed process left goes with its branch"
+          (git dir "worktree" "add" "-q" (str (io/file (:worktrees store) "ok")) "ok")
+          (store/-remove! store ["ok" "dirty" "detached" "orphan"])
+          (is (= ["main"] (store/-branches store)))
+          (is (= 1 (count (str/split-lines (git dir "worktree" "list"))))))))))
