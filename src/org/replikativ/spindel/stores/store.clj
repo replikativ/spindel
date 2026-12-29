@@ -11,7 +11,7 @@
     "The version at the head of the canonical branch, nil if there is none.")
   (-view [store version f]
     "`(f view)`, `view` an immutable view of exactly `version`. Throws `gone` if the
-     store does not have the version completely.")
+     store does not have the version, or `f` failed on a part of it that is missing.")
   (-branch! [store branch version]
     "Makes the private branch `branch`, a string, at `version`.")
   (-write! [store branch f]

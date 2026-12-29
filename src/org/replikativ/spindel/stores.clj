@@ -106,15 +106,13 @@
    (V5), when it has physically ended. `skip?` is asked before it starts."
   [k what skip? f deliver]
   (if-let [id (enter! k what)]
-    (try
-      (run-on! operations-pool
-               (fn []
-                 (deliver (try (if (skip?)
-                                 {:error (fail ::cancelled "Cancelled before it began" {:op (first what)})}
-                                 {:value (binding [*inside* true] (f))})
-                               (catch Throwable t {:error t})
-                               (finally (leave! k id))))))
-      (catch Throwable t (leave! k id) (deliver {:error t})))
+    (run-on! operations-pool
+             (fn []
+               (deliver (try (if (skip?)
+                               {:error (fail ::cancelled "Cancelled before it began" {:op (first what)})}
+                               {:value (binding [*inside* true] (f))})
+                             (catch Throwable t {:error t})
+                             (finally (leave! k id))))))
     (deliver {:error (closed k (first what))})))
 
 (defn- operate-and-wait!
@@ -149,9 +147,7 @@
 
 (defn- delete-soon! "Claims the deletion of `k` if it is due (V10)." [k]
   (let [[old new] (swap-vals! (:state k) holder/claim)]
-    (when (and (:working? new) (not (:working? old)))
-      (try (run-on! deletions-pool #(delete! k))
-           (catch Throwable t (swap! (:state k) holder/step-failed [:start] t))))))
+    (when (and (:working? new) (not (:working? old))) (run-on! deletions-pool #(delete! k)))))
 
 (defn- anchor-done! [k]
   (swap! (:state k) holder/anchor-done)
@@ -167,26 +163,22 @@
     (engine/on-complete world #(anchor-done! k))
     true))
 
-(defn- child-of! "A new holder that has entered `parent`." [parent actions]
+(defn- child-of! "A new holder, if `parent` admits it." [parent actions]
   (let [k (new-holder parent actions)]
-    (when-not (contains? (:children (swap! (:state parent) holder/enter-child (:id k) k)) (:id k))
-      (refused! k)
-      (throw (closed parent :fork!)))
-    k))
+    (if (contains? (:children (swap! (:state parent) holder/enter-child (:id k) k)) (:id k))
+      k
+      (throw (closed parent :fork!)))))
 
 (defn- retry-below! [k]
-  (let [{:keys [anchor children] :as state} (swap! (:state k) holder/retry)]
-    (when (holder/owes-release? state)
-      (engine/release-world! anchor)
-      ;; if the engine found no thread for the release, this item gets it going again
-      (engine/on-complete anchor #(anchor-done! k)))
+  (let [{:keys [children]} (swap! (:state k) holder/retry)]
     (delete-soon! k)
     (run! retry-below! (vals children))))
 
 (defn- close-holder! [k]
-  (swap! (:state k) holder/seal)
-  (retry-below! k)
-  k)
+  (let [{:keys [anchor]} (swap! (:state k) (comp holder/seal holder/retry))]
+    (when anchor (engine/without-inline-turns #(engine/release-world! anchor))) ; does not wait
+    (delete-soon! k)
+    k))
 
 ;; ---------------------------------------------------------------------------
 ;; The host's side
@@ -213,7 +205,7 @@
 
 (defn- commit-registration!
   "One item of `world`: it gets the entry, and `k` as its holder if it has none. ::done, or why not."
-  [world k sid entry]
+  [world k sid store entry]
   (engine/host-call!
    world
    (fn []
@@ -221,33 +213,28 @@
        (cond (and holder (not (identical? k holder))) ::again ; another first registration was faster
              (or (contains? map sid) (some #(= (identity entry) (identity %)) (vals map))) ::taken
              (not (or holder (anchor! k world))) ::given-up
-             :else (do (engine/swap-world! world update ::stores #(assoc-in (or % {:map {} :base {} :holder k}) [:map sid] entry))
+             :else (do (swap! (:state k) holder/add-store (identity entry) store)
+                       (engine/swap-world! world update ::stores #(assoc-in (or % {:map {} :base {} :holder k}) [:map sid] entry))
                        ::done))))))
 
 (defn register!
   "V1: registers `store` as `sid` in `world` at the present head of its canonical
-   branch, and returns that version. In a fork, `version` can name another one that is protected
-   until this returns. The first registration makes a world without a holder an
-   anchor. From now on, until the holder is deleted, the canonical branch may only grow,
-   and no collection may drop its history (V17)."
-  ([world sid store] (register! world sid store nil))
-  ([world sid store version]
-   (host! :register!)
-   (when (and version (not (engine/derived? world)))
-     (throw (fail ::root "A root world follows the canonical branches" {:sid sid})))
-   (let [identity (store/-identity store)
-         found (holder-of world)
-         k (or found (child-of! session-holder nil))
-         [outcome v] (try
-                       (let [v (operate-and-wait! k [:register sid]
-                                                  #(do (swap! (:state k) holder/add-store identity store)
-                                                       (if version (do (new-branch! k identity store version) version) (head sid store))))]
-                         [(commit-registration! world k sid {:id (next-id) :reg {:identity identity :origin v} :version v}) v])
-                       (finally (when-not found (refused! k))))]
-     (case outcome
-       ::again (recur world sid store version)
-       ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world" {:sid sid :store identity}))
-       v))))
+   branch, and returns that version. The first registration makes a world without
+   a holder an anchor, also a root world. From now on, until the holder is deleted, the
+   canonical branch may only grow, and no collection may drop its history (V17)."
+  [world sid store]
+  (host! :register!)
+  (let [found (holder-of world)
+        k (or found (child-of! session-holder nil))
+        [outcome {:keys [reg version]}]
+        (try (let [[identity version] (operate-and-wait! k [:register sid] #(vector (store/-identity store) (head sid store)))
+                   entry {:id (next-id) :reg {:identity identity :origin version} :version version}]
+               [(commit-registration! world k sid store entry) entry])
+             (finally (when-not found (refused! k))))]
+    (case outcome
+      ::again (recur world sid store)
+      ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world" {:sid sid :store (:identity reg)}))
+      version)))
 
 (defn- begin [state holder]
   (let [entries (get-in state [::stores :map] {})]
@@ -281,7 +268,7 @@
    (host! :fork!)
    (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after} (keys opts)))]
      (throw (fail ::unknown-options "Unknown options" {:options (vec unknown)})))
-   ;; The item goes on when its caller is interrupted. Who is first decides: the item, with the
+   ;; The item goes on when its caller stops waiting. Who is first decides: the item, with the
    ;; holder, or the caller, and then nobody gets the fork and the layer closes it.
    (let [decided (atom nil)]
      (try (engine/host-call! world
@@ -289,9 +276,9 @@
                                 (let [[k child] (construct! world opts)]
                                   (when-not (compare-and-set! decided nil k) (close-holder! k))
                                   child)))
-          (catch InterruptedException e
+          (catch Throwable t
             (when-not (compare-and-set! decided nil ::given-up) (close-holder! @decided))
-            (throw e))))))
+            (throw t))))))
 
 (defn view-in
   "V3 for the host: `(f view)` on the version that `world` has of `sid`. See `view`."
@@ -322,7 +309,7 @@
   "V10: `x` is an anchor (`fork!`, or a world that registered the first store) or its
    holder. Releases the world. When it has completed, no operation is running and the
    anchors below it are gone, the private branches are removed. Does not wait. Called
-   again, it does what `retry!` does. Returns the holder."
+   again, it tries again what failed in this holder. Returns the holder."
   [x]
   (host! :close!)
   (if (instance? Holder x)
@@ -333,7 +320,7 @@
       (close-holder! k))))
 
 (defn retry!
-  "V10: tries again what failed or found no thread, in holder `k` and those below it, or in
+  "V10: tries again what failed, in holder `k` and those below it, or in
    all of this session, also where a construction that failed gave nobody its holder."
   ([] (retry! session-holder))
   ([k] (host! :retry!) (retry-below! k)))

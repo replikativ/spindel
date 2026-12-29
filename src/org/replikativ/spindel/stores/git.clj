@@ -10,8 +10,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [org.replikativ.spindel.stores.store :as store])
-  (:import [java.io File]
-           [java.lang ProcessBuilder$Redirect]))
+  (:import [java.io File]))
 
 (set! *warn-on-reflection* true)
 
@@ -22,20 +21,20 @@
       (recur true))))
 
 (defn- run
-  "Runs Git and returns {:exit :out :err}. It uses no other thread, and has ended when this
-   returns or throws."
+  "Runs Git, `in` being its input, and returns {:exit :out :err}. It has ended when this returns
+   or throws: it is not killed, since what it started would go on. All its streams are files, so
+   that it never waits for this thread, nor ends because this thread has failed."
   [dir args in]
-  (let [err (File/createTempFile "spindel-git" ".err")]
+  (let [[in-file out err :as files] (vec (repeatedly 3 #(File/createTempFile "spindel-git" nil)))]
     (try
-      (let [process (.start (doto (ProcessBuilder. ^java.util.List (into ["git" "--no-replace-objects" "-C" (str dir)] args))
-                              (.redirectError (ProcessBuilder$Redirect/to err))))]
-        (try
-          (with-open [stdin (io/writer (.getOutputStream process))] (.write stdin (str in)))
-          (let [out (slurp (.getInputStream process))]
-            (wait-for! process)
-            {:exit (.exitValue process) :out (str/trim out) :err (str/trim (slurp err))})
-          (finally (when (.isAlive process) (.destroyForcibly process) (wait-for! process)))))
-      (finally (.delete err)))))
+      (spit in-file (str in))
+      (let [process (.start (doto (ProcessBuilder. ^java.util.List (into ["git" "--no-replace-objects" "-c" "core.ignoreStat=false" "-C" (str dir)] args))
+                              (.redirectInput ^File in-file)
+                              (.redirectOutput ^File out)
+                              (.redirectError ^File err)))]
+        (wait-for! process)
+        {:exit (.exitValue process) :out (str/trim (slurp out)) :err (str/trim (slurp err))})
+      (finally (run! #(.delete ^File %) files)))))
 
 (defn- check [args {:keys [exit out err]}]
   (if (zero? exit)
@@ -65,7 +64,9 @@
 (defrecord GitStore [identity dir canonical worktrees]
   store/Store
   (-identity [_] identity)
-  (-head [_] (not-empty (git dir "for-each-ref" "--format=%(objectname)" (reference canonical))))
+  (-head [_]
+    (let [args ["rev-parse" "--verify" "--quiet" (reference canonical)] result (run dir args nil)]
+      (when-not (= 1 (:exit result)) (check args result)))) ; 1: there is no such branch
   (-view [_ version f]
     (when-not (commit? dir version) (throw (store/gone version)))
     (try (f {:dir (str dir) :commit version})

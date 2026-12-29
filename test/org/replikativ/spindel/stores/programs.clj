@@ -243,7 +243,7 @@
         (on-host! #(if (stores/holder root) (stores/close! root) (sp/release-world! root)))
         (drain!)
               ;; what failed is owed until it is asked for again
-        (on-host! #(run! stores/close! (filter (fn [k] (:failure @(:state k))) @(:holders run))))
+        (on-host! #(run! stores/retry! @(:holders run)))
         (drain!)
         (when (empty? @(:violations *run*))
           (doseq [k @(:holders *run*) :when (not (:deleted? @(:state k)))] (violation! :not-deleted (stores/status k)
@@ -259,9 +259,9 @@
   "Calls `(f)` with the threads of the layer replaced by the queue of the program that
    the caller, or the holder, belongs to."
   [f]
-  (let [new-holder @#'stores/new-holder anchor-done! @#'stores/anchor-done!]
+  (let [child-of! @#'stores/child-of! anchor-done! @#'stores/anchor-done!]
     (with-redefs-fn {#'stores/run-on! (fn [_ f] (let [run *run*] (enqueue! #(binding [*run* run] (f)))))
-                     #'stores/new-holder (fn [parent actions] (doto (with-meta (new-holder parent actions) {:run *run*}) watch-holder!))
+                     #'stores/child-of! (fn [parent actions] (doto (with-meta (child-of! parent actions) {:run *run*}) watch-holder!))
                      ;; a world's completion is told on a thread of the engine
                      #'stores/anchor-done! (fn [k] (binding [*run* (:run (meta k))] (anchor-done! k)))}
       f)))

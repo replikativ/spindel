@@ -122,7 +122,13 @@
         (testing "the function's error, not that of the end of the write"
           (store/-branch! store "b" version)
           (with-redefs-fn {#'versioning/fast-forward! (fn [& _] (throw (ex-info "store" {:type ::store})))}
-            #(is (= ::mine (error-type (fn [] (store/-write! store "b" (fn [_] (throw (ex-info "mine" {:type ::mine}))))))))))))))
+            #(is (= ::mine (error-type (fn [] (store/-write! store "b" (fn [_] (throw (ex-info "mine" {:type ::mine})))))))))
+          (testing "V9: a writer that takes longer to end than Datahike waits"
+            (let [release (var-get #'d/release) calls (atom 0)]
+              (store/-branch! store "slow" version)
+              (with-redefs-fn {#'d/release (fn [& args] (if (< (swap! calls inc) 3) (throw (ex-info "closing" {:type :datahike/connection-closing})) (apply release args)))}
+                #(is (= ::mine (error-type (fn [] (store/-write! store "slow" (fn [_] (throw (ex-info "mine" {:type ::mine})))))))))
+              (is (= 3 @calls)))))))))
 
 (deftest a-datahike-collection-in-between
   (testing "V17: one that has read its list of branches keeps what is protected meanwhile"
@@ -201,8 +207,9 @@
       (let [head (store/-head store)
             attempt (fn [b f] (store/-branch! store b head) (store/-write! store b f))]
         (is (= #{0 7} (store/-view store (first (attempt "ok" (put 7))) all)))
-        (git dir "config" "status.showUntrackedFiles" "no") ; must not hide the first
-        (doseq [[b why f] [["dirty" :uncommitted #(spit (io/file % "new") "x")]
+        ;; neither may hide what is not committed
+        (git dir "config" "status.showUntrackedFiles" "no") (git dir "config" "core.ignoreStat" "true")
+        (doseq [[b why f] [["dirty" :uncommitted #(spit (io/file % "new") "x")] ["changed" :uncommitted #(spit (io/file % "f0") "other")]
                            ["detached" :head #(do (git % "checkout" "-q" "--detach") (commit-file! % 8))]
                            ["orphan" :history #(git % "update-ref" "refs/heads/orphan" (git % "commit-tree" "-m" "new" "HEAD^{tree}"))]]]
           (is (= [::stores/incomplete why] (try (attempt b f) (catch clojure.lang.ExceptionInfo e ((juxt :type :why) (ex-data e))))) b))
@@ -211,7 +218,7 @@
           (is (= [head ""] [(git dir "rev-parse" "main") (git dir "status" "--porcelain")])))
         (testing "a worktree that a killed process left goes with its branch"
           (git dir "worktree" "add" "-q" (str (io/file (:worktrees store) "ok")) "ok")
-          (store/-remove! store ["ok" "dirty" "detached" "orphan"])
+          (store/-remove! store ["ok" "dirty" "changed" "detached" "orphan"])
           (is (= ["main"] (store/-branches store)))
           (is (= 1 (count (str/split-lines (git dir "worktree" "list"))))))))))
 
@@ -239,7 +246,10 @@
         (is (= ::stores/version-gone (error-type read)))
         (testing "without the canonical branch"
           (git dir "update-ref" "-d" "refs/heads/main")
-          (is (nil? (store/-head store))))))))
+          (git dir "update-ref" "refs/heads/main/topic" head)
+          (is (nil? (store/-head store)) "nor another one below its name")
+          (io/delete-file (io/file dir ".git" "HEAD"))
+          (is (= ::git/failed (error-type #(store/-head store))) "but a failure is one"))))))
 
 (deftest a-git-repository-without-all-its-objects
   (with-git
@@ -251,12 +261,16 @@
           (git dir "config" "remote.origin.promisor" "true")
           (is (= ::stores/unsupported (error-type #(git/git-store dir "main")))))))))
 
-(deftest a-process-of-an-interrupted-thread
-  (testing "V9: has ended when the call returns"
+(deftest a-git-process-has-ended
+  (testing "V9: with what it started, when the call returns or throws"
     (with-git
       (fn [{:keys [dir]}]
-        (let [marker (io/file dir "marker")
-              t (doto (Thread. #(try (git dir "-c" "alias.slow=!sleep 0.5; touch marker" "slow") (catch Throwable _))) (.start))]
-          (Thread/sleep 100)
+        (let [file #(io/file dir %) slow (fn [n] ["-c" (str "alias.slow=!touch begun" n "; sleep 0.5; echo x; touch ended" n) "slow"])
+              begun? (fn [n] (loop [i 0] (or (.exists (file (str "begun" n))) (when (< i 500) (Thread/sleep 10) (recur (inc i))))))
+              t (doto (Thread. #(try (apply git dir (slow 1)) (catch Throwable _))) (.start))]
+          (is (begun? 1))
           (.interrupt t) (.join t 5000)
-          (let [then (.exists marker)] (Thread/sleep 700) (is (= then (.exists marker)))))))))
+          (is (.exists (file "ended1")))
+          (with-redefs [slurp (fn [& _] (throw (java.io.IOException. "no")))]
+            (is (thrown? java.io.IOException (apply git dir (slow 2)))))
+          (is (and (begun? 2) (.exists (file "ended2")))))))))

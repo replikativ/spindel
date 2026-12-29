@@ -37,8 +37,6 @@
 
 (defn give-up "There will be no anchor, unless there is one already." [state]
   (if (:anchor state) state (anchor-done state)))
-(defn owes-release? "Whether the world still has to be asked to close, or has not completed." [{:keys [sealed? anchor]}]
-  (and sealed? (some? anchor)))
 
 (defn deletable? "The three conditions of V10." [{:keys [sealed? anchor-done? operations children]}]
   (and sealed? anchor-done? (empty? operations) (empty? children)))

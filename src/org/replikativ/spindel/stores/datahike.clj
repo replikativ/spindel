@@ -13,17 +13,14 @@
 (defn- commit [db] (d/commit-id db))
 
 (defn- cause? "Whether the data of `t` or of a cause satisfy `p`." [t p] (some p (keep ex-data (take-while some? (iterate ex-cause t)))))
-(defn- part-missing? [{:keys [type] :as data}] (or (= :schema-meta-missing type) (and (= :node-not-found type) (contains? data :address))))
 
-(defn- found
-  "`(f)`. If Datahike finds that a part of the version is not there, the version is gone."
-  [version f]
-  (try (f)
-       (catch Throwable t
-         (throw (if (cause? t part-missing?) (store/gone version t) t)))))
+(defn- database "The database at `version`." [conn version]
+  (or (try (versioning/commit-as-db conn version)
+           (catch Throwable t (throw (if (cause? t #(#{:node-not-found :schema-meta-missing} (:type %))) (store/gone version t) t))))
+      (throw (store/gone version))))
 
-(defn- database [conn version]
-  (or (found version #(versioning/commit-as-db conn version)) (throw (store/gone version))))
+(defn- node-missing? "Whether Datahike did not find a part of the database." [t]
+  (cause? t #(and (= :node-not-found (:type %)) (contains? % :address))))
 
 (defn- durable!
   "Waits until the writer of `conn` has written every transaction it accepted, also
@@ -43,32 +40,37 @@
             :else (recur (into (pop todo) (filter uuid?) (some->> (versioning/commit-as-db conn c) versioning/parent-commit-ids))
                          (conj seen c))))))
 
-(defn- finished
-  "The value of `(f own)` when the writer of `own` has finished, also when `f` throws."
-  [own f]
-  (let [[value error] (try [(f own)] (catch Throwable t [nil t]))]
-    (try (durable! own)
-         (catch Throwable t (if error (.addSuppressed ^Throwable error t) (throw t))))
+(defn- release! "Returns when the writer of `conn` has ended, however long that takes." [conn]
+  (when-not (try (d/release conn {:sync? true}) true
+                 (catch Exception e (when-not (cause? e #(= :datahike/connection-closing (:type %))) (throw e))))
+    (recur conn)))
+
+(defn- with-end
+  "`(f)`, and then `(end)`, also when `f` throws. An error of `f` goes before one of `end`."
+  [f end]
+  (let [[value error] (try [(f)] (catch Throwable t [nil t]))]
+    (try (end) (catch Throwable t (if error (.addSuppressed ^Throwable error t) (throw t))))
     (if error (throw error) value)))
 
 (defrecord DatahikeStore [identity conn]
   store/Store
   (-identity [_] identity)
   (-head [_] (commit @conn))
-  (-view [_ version f] (let [db (database conn version)] (found version #(f db))))
+  (-view [_ version f]
+    (let [db (database conn version)]
+      (try (f db) (catch Throwable t (throw (if (node-missing? t) (store/gone version t) t))))))
   (-branch! [_ branch version]
     (database conn version)
     (versioning/branch! conn version (keyword branch)))
   (-write! [_ branch f]
     (let [own (d/connect (assoc (:config @conn) :branch (keyword branch)))
           before (commit @own)]
-      (try
-        (let [value (finished own f) version (commit @own)]
-          (when-not (descends? own version before)
-            (throw (store/incomplete :history "The branch lost the version it began with" {:before before :after version})))
-          [version value])
-        ;; the operation ends when the writer has
-        (finally (d/release own {:sync? true})))))
+      (with-end
+        #(let [value (with-end (fn [] (f own)) (fn [] (durable! own))) version (commit @own)]
+           (when-not (descends? own version before)
+             (throw (store/incomplete :history "The branch lost the version it began with" {:before before :after version})))
+           [version value])
+        #(release! own))))
   (-remove! [_ branches]
     (let [there (versioning/branches conn)]
       (run! #(versioning/delete-branch! conn %) (filter there (map keyword branches)))))

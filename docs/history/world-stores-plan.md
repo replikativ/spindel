@@ -121,6 +121,15 @@ hosts after Foerster, except V14.
   failed gave nobody a holder to ask again. The parent is taken in the item of the fork: before,
   a first registration in between gave the fork entries without their holder.
 
+- 2026-12-29, from the second review. V1: a registration at another version than the head is gone. Nobody
+  needs it, V9 gives a fork a retained version, its source was not protected if the caller was
+  interrupted, and V13 takes what was registered below as canonical. V3: says what is found out about an
+  incomplete version. V9: a refused child has no holder. New: which faults the rules cover.
+- 2026-12-29, not changed: the model starts with a root that has a holder. First registrations and the
+  session's holder are in the random programs only.
+- 2026-12-29, not changed: a private Git branch that `f` made a symbolic one to nothing, in a process that
+  died before the adapter refused it, is not among the leftovers. It has no history, and `f` broke V6.
+
 ## 5. What happens to the existing work
 
 - `feat/ygg-adapter`, `feat/ygg-core`, `design/ygg-lazy-forks` stay as local branches

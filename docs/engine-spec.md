@@ -2869,9 +2869,8 @@ that needs another mutable thing needs a change of this specification first.
 #### Versions in worlds
 
 - **V1 – registration.** `register!(world, sid, store)` adds an entry with the
-  present head of the canonical branch. In a fork the host can name another
-  version, which is protected (V8); the world's holder first makes a branch at it. In
-  every store map a `sid` keeps its registration, and a canonical branch has one `sid`: a commit
+  present head of the canonical branch, and is refused if there is none. (A fork that is to begin with a
+  retained version gets it at its birth, V9.) In every store map a `sid` keeps its registration, and a canonical branch has one `sid`: a commit
   that would break this is refused, here and when a change set lands. There is no unregistering. The layer never deletes a store.
 - **V2 – the cut covers stores.** Application state is copied at the cut. So a fork, a
   copy and an instance have the store map of that moment, a commit in one world
@@ -2879,8 +2878,8 @@ that needs another mutable thing needs a change of this specification first.
   fork inherited can make one as soon as it runs. An anchor can begin with other entries, V9.)
 - **V3 – read.** `view(sid, f)` is an effect of a task. An attempt takes the entry of the
   executing world and runs `f` on an immutable view of that version, in an
-  operation. A version that is gone, or that the store finds incomplete, is
-  `::version-gone` and never an empty result. The host can read a version in the same
+  operation. A version that is gone, or of which `f` reads a part that is gone, is
+  `::version-gone` and never an empty result. (Nobody looks for missing parts that are not read.) The host can read a version in the same
   way, through a holder that protects it.
 - **V4 – write.** `write(sid, f)` is an effect of a task, in a fork. An attempt
   1. takes the entry `e` of the executing world;
@@ -2932,7 +2931,7 @@ that needs another mutable thing needs a change of this specification first.
   A world's holder is never replaced.
   - **Admission.** A child, before its anchor is forked, and an operation, before it
     touches the store, enter the holder. A sealed holder refuses: `::closed`.
-    Entering and sealing are ordered. An operation that needs several holders enters all
+    Such a child has no holder, and its host's actions do not run. Entering and sealing are ordered. An operation that needs several holders enters all
     before it touches a store, or none. One that was admitted finishes, and can still
     record and make branches after the seal.
   - **Leaving.** An operation leaves when the store has physically finished it: a
@@ -3018,8 +3017,8 @@ that needs another mutable thing needs a change of this specification first.
   entry whose version is the head stays the same entry. The heads are read one after another, and can have
   moved on since. The application writes a canonical branch with its own connection; a world sees
   that only through a refresh.
-- **V15 – retaining.** `retain!(changes)` makes a holder without anchor and parent, with a
-  private branch at each version after, also of *unchanged* entries; the versions before are in their
+- **V15 – retaining.** `retain!(changes)` makes a holder without anchor, below the
+  session's, with a private branch at each version after, also of *unchanged* entries; the versions before are in their
   history (V7). The host
   can read, land and prepare the change set when the world it came from is long gone. It ends with
   `close!` only. It exists when all its branches do; before, it is only something to clean up.
@@ -3040,6 +3039,11 @@ that needs another mutable thing needs a change of this specification first.
   Discarding needs no rule: a change set that is not landed changes nothing.
 
 #### Obligations of the host and the store
+
+- **Faults.** The rules hold when a store, `f`, an action or an `init-state` throws, when a caller is
+  interrupted, and when tasks are cancelled and worlds released at any time. A process that ends is V18. If the
+  runtime itself fails, because it has no memory or cannot start a thread, nothing is promised to
+  that process: end it, and V18 holds.
 
 - **V17 – collection.** From its registration on, as long as a holder can reach a store: its
   canonical branch only grows, and no collection drops history that a branch still

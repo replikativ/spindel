@@ -3,7 +3,6 @@
    mistakes they have to find, and by name what they reach only by chance."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.core :as sp :refer [task world]]
-            [org.replikativ.spindel.impl.host :as hs]
             [org.replikativ.spindel.stores :as stores]
             [org.replikativ.spindel.stores.fake-store :as fake]
             [org.replikativ.spindel.stores.mistakes :as mistakes]
@@ -196,20 +195,7 @@
       (is (= #{} (seen root)))
       (is (= 1 (on (stores/fork! root) #(task (stores/write "a" (fn [h] (swap! h conj 1) 1)))))))))
 
-(deftest a-deletion-that-finds-no-thread
-  (testing "V10: it is owed, and what waited for the operation goes on"
-    (let [{:keys [s root]} (fixture) f (stores/fork! root) k (stores/holder f) run-on! @#'stores/run-on! refuse? (atom true)]
-      (on f #(task (stores/write "a" (put 1))))
-      (with-redefs-fn {#'stores/run-on! (fn [pool f] (if (and @refuse? (identical? pool @#'stores/deletions-pool)) (throw (OutOfMemoryError. "no thread")) (run-on! pool f)))}
-        (fn []
-          (stores/close! f)
-          (is (until #(= :failed (:status (stores/status k)))))
-          (reset! refuse? false)
-          (stores/close! k)
-          (is (closed? k))
-          (is (empty? (fake/private-branches s))))))))
-
-;; What the review of 2026-12-29 found (docs/history/world-stores-plan.md)
+;; What the reviews of 2026-12-29 found (docs/history/world-stores-plan.md)
 
 (defn- owed "The holders below the session's that are not open, by status." []
   (frequencies (remove #{:open} (map :status (vals (:children (stores/status)))))))
@@ -247,28 +233,29 @@
       (is (until #(= {} (owed))))
       (is (= 2 @times)))))
 
+(deftest a-fork-that-a-closed-holder-refuses
+  (testing "V9: has no holder, and no action runs"
+    (let [{:keys [root]} (fixture) f (stores/fork! root) k (stores/holder f) survivor (sp/fork! f {:owner root}) actions (atom 0)]
+      (stores/close! f)
+      (is (closed? k))
+      (is (= ::stores/closed (error-type #(stores/fork! survivor {:before (fn [] (swap! actions inc))}))))
+      (is (= ::stores/closed (error-type #(seen survivor))))
+      (is (zero? @actions))
+      (is (nil? (:children (stores/status (stores/holder root))))))))
+
+(deftest a-refused-registration-changes-nothing
+  (testing "V1: also not the store through which an entry is read"
+    (let [{:keys [s root]} (fixture) f (stores/fork! root)
+          broken (reify store/Store (-identity [_] (store/-identity s)) (-head [_] (store/-head s)) (-view [_ _ _] (throw (ex-info "closed" {:type ::broken}))))]
+      (is (= ::stores/taken (error-type #(stores/register! f "a" broken))))
+      (is (= ::stores/taken (error-type #(stores/register! f "b" broken))))
+      (is (= #{} (seen f))))))
+
 (deftest an-exception-that-names-a-child
   (testing "V9: only the engine's says that there is a fork"
     (let [{:keys [root]} (fixture) other (sp/fork! root)]
       (is (= ::mine (error-type #(stores/fork! root {:init-state (fn [_ _] (throw (ex-info "no" {:type ::mine :child other})))}))))
       (is (until #(nil? (:children (stores/status (stores/holder root)))))))))
-
-(deftest a-release-that-finds-no-thread
-  (testing "V10: closing again gets it going"
-    (let [refuse? (atom false) pool (java.util.concurrent.Executors/newCachedThreadPool)
-          executor (reify java.util.concurrent.Executor
-                     (execute [_ r] (if @refuse? (throw (java.util.concurrent.RejectedExecutionException. "no")) (.execute pool r))))
-          root (world {:inline? false :executor executor}) s (fake/fake-store "a")
-          _ (stores/register! root "a" s) f (stores/fork! root) k (stores/holder f)]
-      (on f #(task (stores/write "a" (put 1))))
-      (with-redefs-fn {#'hs/execute-surely! (let [execute @#'hs/execute-surely!] (fn [& args] (if @refuse? (throw (OutOfMemoryError. "no thread")) (apply execute args))))}
-        (fn []
-          (reset! refuse? true)
-          (try (stores/close! k) (catch Throwable _))
-          (reset! refuse? false)
-          (stores/close! k)
-          (is (closed? k))))
-      (.shutdown pool))))
 
 (deftest a-start-that-is-refused-with-the-engines-type
   (testing "V5: is not the engine's"
@@ -294,21 +281,14 @@
         (is (= :closing (:status (stores/status k))))
         (deliver free true) @other
         (is (closed? k))
-        (is (= k (stores/close! f)))))))
-
-(deftest a-registration-at-another-version
-  (testing "V1: in a fork, with a branch of its holder; and the origin stays"
-    (let [{:keys [s root]} (fixture) other (fake/fake-store "b") old (store/-head other) f (stores/fork! root)]
-      (fake/app-write! other 1)
-      (is (= ::stores/root (error-type #(stores/register! root "b" other old))))
-      (is (= old (stores/register! f "b" other old)))
-      (is (= #{} (stores/view-in f "b" identity)))
-      (is (= 1 (count (fake/private-branches other))))
-      (is (= ::stores/version-gone (error-type #(stores/register! f "c" (fake/fake-store "c") 0))))
-      (let [origin (get (stores/versions root) "a")]
-        (fake/app-write! s 1)
-        (stores/refresh! root)
-        (is (= origin (get-in (sp/get-in-world root [::stores/stores]) [:map "a" :reg :origin])))))))
+        (is (= k (stores/close! f))))))
+  (testing "nor for what the host does when the world has completed"
+    (let [{:keys [root]} (fixture) f (stores/fork! root) free (promise)]
+      (sp/on-complete f #(deref free 5000 nil))
+      (let [k (as-host #(stores/close! f))]
+        (is (not= ::timeout k))
+        (deliver free true)
+        (is (closed? k))))))
 
 (deftest a-refresh-without-a-head
   (testing "V14: changes nothing"
@@ -325,7 +305,7 @@
     (is (until #(= 1 (count (:children (stores/status (stores/holder root)))))))))
 
 (deftest a-refresh-follows-the-canonical-branch
-  (let [{:keys [s root]} (fixture)
+  (let [{:keys [s root]} (fixture) origin (get (stores/versions root) "a")
         entry #(get-in (sp/get-in-world root [::stores/stores]) [:map "a"]) old (entry) f (stores/fork! root)]
     (stores/refresh! root)
     (is (= old (entry)) "V14: nothing new, the same entry")
@@ -339,7 +319,8 @@
                               (when (compare-and-set! stale true false) (as-host #(do (fake/app-write! s 2) (stores/refresh! root))))
                               v)))]
       (with-redefs-fn {#'stores/store-of (fn [_ _] (if @stale slow s))} #(stores/refresh! root)))
-    (is (= [#{1 2} #{}] [(seen root) (seen f)]))))
+    (is (= [#{1 2} #{}] [(seen root) (seen f)]))
+    (is (= origin (get-in (entry) [:reg :origin])) "V1")))
 
 (deftest what-a-crash-leaves
   (let [{:keys [s root]} (fixture) f (stores/fork! root) ended (apply str (repeat 32 "a"))]
