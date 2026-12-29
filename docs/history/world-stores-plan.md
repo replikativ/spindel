@@ -1,6 +1,6 @@
 # World stores: plan of the restart
 
-Status: sixth draft, 2026-12-29. The design is now in the specification. No code yet.
+Status: seventh draft, 2026-12-29. The design is now in the specification. No code yet.
 It replaces the settlement layer of `org.replikativ.spindel.yggdrasil` and the
 unreleased redesign of it (branch `feat/ygg-adapter`).
 
@@ -37,10 +37,21 @@ After the first review of the rules (2026-12-29, "do not approve") two things ch
 
 The second review kept this design and asked for corrections. The rules now begin with the principle
 (immutable values, four things that change) and were run as a model, `world-stores-model.clj`, before
-they were written down again. The model made two rules simpler: a retained change set needs one branch per
+they were written down again. The model made some rules simpler: a retained change set needs one branch per
 store, and waiting for the world is not needed for the stores. Left out: landing several times from one
 fork that goes on (make a new fork of the target), and taking up a holder again after a restart (retain the recorded
 change set anew).
+
+The third review said "approve after these corrections". They are in the rules, and the model was made weaker where it had been
+kinder than the text: a refresh reads and commits in two steps, a prepared version need not have the source in
+its history, constructions fail, and at the end only the root and the retained change sets are closed by the host.
+
+For the prototype, from the same review: a Datahike collection stopped between reading the list and the
+heads; data missing below an existing commit; `fast-forward!` when the head moved to an ancestor of the target
+(it accepts, V13 has to refuse); Geschichte's `publish!`, which writes another physical state than the approved one; Git
+files that are repaired after the branch moved on; removal while the store still works; the end of an inference on one
+thread. For dvergr: a room that is given up is hidden by the host at once, and its store is deleted when the last
+holder that can reach it is gone.
 
 Checked on the engine at 8fd84708 with small scripts, without stores: the slower of two writers begins
 again, also when a landing was faster; one store of a change set lands alone after the child has ended,
@@ -57,7 +68,7 @@ three real stores, on disk, with a cold reopen.
 
 | Rule | Tested by | Error put back |
 |---|---|---|
-| V1 | P: register in roots and forks, the same `sid` in two children, a world without a holder | a taken `sid` is replaced |
+| V1 | model, P: register in roots and forks, the same `sid` in two children, two `sid`s for one branch, a world without a holder | a taken `sid` is replaced; two names for a branch land |
 | V2 | P: each world reads what its own history says; count of store calls while copying is 0 | the map is kept in a shared mutable cell |
 | V3 | P, S: a view during a write; the commit record removed; data below it removed | a missing version reads as empty |
 | V4 | P: no write is lost or seen early; throw and cancel before the commit; exactly the set number of contentions | commit without comparing; commit in the world of the site |
@@ -68,13 +79,13 @@ three real stores, on disk, with a cold reopen.
 | V9 | P: inherited work at birth; an interrupted fork that is made anyway; `init-state` throws; an operation that ends after its cancellation | the child enters after the fork; leaving when the call returns; no admission |
 | V10 | model, P with failing removals and actions: the conditions at every removal that is tried; replay in `HolderReach` | each of the three conditions left out; a finished step repeated |
 | V11 | P: the world writes on after `changes`; parts in both orders, with *unchanged* entries | the change set reads the world when it lands; a part loses its conditions |
-| V12 | model, P: land, refuse, a part, into two targets, a grandchild meanwhile; fail, interrupt, close source or target at each step | the branch is made after the commit; compare by version instead of id |
-| V13 | S, P: stop after each step; head moved to a descendant; lost reply with a late effect; a store registered below, its `sid` taken meanwhile | ancestry instead of the exact version; a lost reply counts as refused |
+| V12 | model, P: land, refuse, a part, into two targets, a grandchild meanwhile; fail, interrupt, close source or target at each step | the branch is made after the commit; compare by version instead of id; an entry that is not concerned is dropped |
+| V13 | S, P: stop after each step; head moved to a descendant; lost reply with a late effect; a store registered below, its `sid` taken meanwhile; never written, with a crash before and after the host's decision | ancestry instead of the exact version; a lost reply counts as refused |
 | V14 | P: two refreshes, refresh and landing, nothing new | commit without comparing; a new entry for the same version |
-| V15 | model, P, S: source closed and collected, then land; crash after each branch | ready before all branches exist |
+| V15 | model, P, S: source closed and collected, then land, also with private *unchanged* entries; crash after each branch | ready before all branches exist; *unchanged* ones get no branch; a failed one is left behind |
 | V16 | model, P, S: both inputs closed and collected, then every version opened cold; the target moves meanwhile | carried versions get no branch |
 | V17 | S: a collection at each step of a write, a landing and a removal, with a control that has to vanish | - (an obligation; the control shows that the collection works) |
-| V18 | S: process killed at each step, then cleaned up; making a branch fails while the holder closes | the name is recorded after the branch |
+| V18 | S: process killed at each step, then cleaned up, or retained anew while a cleanup is tried; making a branch fails while the holder closes | the name is recorded after the branch |
 
 V11 to V16 are specified now and tested on the fake store from the start. They are built for
 hosts after Foerster, except V14.

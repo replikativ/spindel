@@ -2840,7 +2840,7 @@ with a persistent data structure. Four things change, and nothing else may:
 | the store map of a world | by compare-and-set, in one commit of that world (V4, V12, V14) |
 | a canonical branch | by the application, or by a compare-and-set in the store (V13) |
 | a private branch | during the one attempt that made it (V7); after that it is only removed (V10) |
-| a holder | entering and leaving; once sealed, it only shrinks (V9, V10) |
+| a holder | entering and leaving; once sealed, nothing new enters (V9, V10) |
 
 A garbage collector would make the last one unnecessary, but a store does not see which
 versions a world refers to. A landing reads its source and changes only its target.
@@ -2867,13 +2867,13 @@ that needs another mutable thing needs a change of this specification first.
 
 - **V1 – registration.** `register!(world, sid, store)` adds an entry with the
   present head of the canonical branch. In a fork the host can name another
-  version, which is protected (V8); the world's holder first makes a branch at it. A
-  `sid` that is taken, and a canonical branch that the map has under another `sid`, are
-  refused. There is no unregistering. The layer never deletes a store.
+  version, which is protected (V8); the world's holder first makes a branch at it. In
+  every store map a `sid` keeps its registration, and a canonical branch has one `sid`: a commit
+  that would break this is refused, here and when a change set lands. There is no unregistering. The layer never deletes a store.
 - **V2 – the cut covers stores.** Application state is copied at the cut. So a fork, a
   copy and an instance have the store map of that moment, a commit in one world
   is seen by no other, and copying a world makes no access to a store. (Work that a
-  fork inherited can make one as soon as it runs.)
+  fork inherited can make one as soon as it runs. An anchor can begin with other entries, V9.)
 - **V3 – read.** `view(sid, f)` is an effect of a task. An attempt takes the entry of the
   executing world and runs `f` on an immutable view of that version, in an
   operation. A version that is gone, or that the store finds incomplete, is
@@ -2926,12 +2926,13 @@ that needs another mutable thing needs a change of this specification first.
   A world's holder is never replaced.
   - **Admission.** A child, before its anchor is forked, and an operation, before it
     touches the store, enter the holder. A sealed holder refuses: `::closed`.
-    Entering and sealing are ordered. An operation that needs two holders enters both
-    before it touches a store, or none.
+    Entering and sealing are ordered. An operation that needs several holders enters all
+    before it touches a store, or none. One that was admitted finishes, and can still
+    record and make branches after the seal.
   - **Leaving.** An operation leaves when the store has physically finished it: a
     cancellation, an interruption or the return of a call are not that. A child
-    leaves when its deletion is finished (V10). That includes a child whose anchor
-    was certainly not forked.
+    leaves when its deletion is finished (V10). A construction that certainly failed,
+    of an anchor or of a retained change set (V15), seals its holder, and the layer deletes it.
   - **Construction.** The layer learns what became of a fork also when its caller was interrupted. An
     accepted anchor, also one that an exception reports (F7), is kept reachable by its holder
     until it has completed.
@@ -2948,7 +2949,8 @@ that needs another mutable thing needs a change of this specification first.
   thread at a time, outside every gate, and is not itself admitted (V9). A step that failed
   stays owed, stops those after it, is reported and can be asked for again. Steps that
   succeeded are not repeated; a host action that can take effect and then throw has to tolerate it.
-  `close!` does not wait. It returns something to wait for, whose deadline ends the
+  A child whose anchor has another owner is not closed with this holder; the
+  deletion waits until its owner closes it. `close!` does not wait. It returns something to wait for, whose deadline ends the
   waiting and not the obligation, and which names what is outstanding.
 
   It follows that **every version in the map of a world can be opened while the
@@ -2964,13 +2966,14 @@ that needs another mutable thing needs a change of this specification first.
   value: for each `sid` whose entry differs, the entry before, or *none*, and the one after.
   Whatever is reviewed, approved or tested is this value. What the world does later is not in it. A
   part of it, by `sid`, is again a change set; each part is decided alone. The host can add
-  entries that must be *unchanged* in the target; every part keeps them. A change set is used through
+  entries that must be *unchanged* in the target; every part keeps them. Such an entry is one with
+  the same entry before and after, and is treated like the others. A change set is used through
   a holder that protects it: its world's, or its own (V15).
 - **V12 – landing in a fork.** `land!(target, changes)`, where the target has holder `K`:
   1. In one operation of `K` and of the change set's holder, make a private branch of `K`
-     at each new version.
-  2. In one commit of the target: if each `sid` still has the entry before, or none, and each
-     *unchanged* one its entry, set all entries after. Else nothing.
+     at each version after, unless `K` protects it already.
+  2. In one commit of the target: if each `sid` still has the entry before, or none, set all
+     entries after. Else nothing.
 
   So all of it lands or nothing does. The target's own writes meet V4.3. The
   operation ends when it is decided, and the decision is kept for a caller
@@ -2985,36 +2988,46 @@ that needs another mutable thing needs a change of this specification first.
     for a descendant or an ancestor;
   - what the store shows beside the branch, as the files of a Git worktree, follows, and can be repeated.
 
-  Then the target takes the new heads (V14) and the entries of new stores (V1).
+  Then the target takes the new heads (V14), and new stores with the registration, and so the origin, that
+  the change set has.
 
   *Landed* means: the canonical branch has the version after in its history. Versions are never made
   twice, so it does not matter who asked. A lost reply is *unknown* until the attempt can no longer
-  take effect; then the store is asked. So a host that crashed goes through the recorded stores in
-  order and asks, and needs no other record of the layer.
+  take effect; then the store is asked. So after a crash the stores say what was published. They do not
+  say whether the host had allowed it, or whether a new store was adopted: a store registered below and never written
+  counts as published from the start. The host records such decisions itself. Until everything is settled, or
+  the rest is given up, it does not close the change set.
 
   Refused before the first publication: a `sid` or a canonical branch that the target has with another
   registration, an *unchanged* entry that differs, and a store that cannot publish a version as it
-  is. Before each publication the host can check once more, and refuse. Each publication is atomic,
-  several together are not: if one is refused after another landed, or the target does not take
+  is. An *unchanged* entry is checked and not published. Before each publication the host can check
+  once more, and refuse. Each publication is atomic, several together are not: if one is refused after another landed, or the target does not take
   an entry, the outcome is *incomplete* and names what landed and what is owed. Nothing is undone.
   The rest is a change set, to be prepared again or dropped.
 - **V14 – refresh.** `refresh!` sets entries of a root world to heads of the canonical branches. It
-  reads the heads and commits if the entries are still those it saw, else it reads again. An
+  reads the heads and commits if the entries are still those it saw, else it reads again, up to a number of
+  contentions as in V4; after a publication, giving up leaves the landing incomplete. An
   entry whose version is the head stays the same entry. The heads are read one after another, and can have
   moved on since. The application writes a canonical branch with its own connection; a world sees
   that only through a refresh.
 - **V15 – retaining.** `retain!(changes)` makes a holder without anchor and parent, with a
-  private branch at each version after; the versions before are in their history (V7). The host
+  private branch at each version after, also of *unchanged* entries; the versions before are in their
+  history (V7). The host
   can read, land and prepare the change set when the world it came from is long gone. It ends with
   `close!` only. It exists when all its branches do; before, it is only something to clean up.
 - **V16 – preparing.** `prepare(changes, target, f)` makes a new retained change set against
-  the entries of the target, taken in one read, for a root world after a refresh. For each `sid` that
-  changed on both sides, and each that the host names, `f` gets a new private branch at the target's
-  version, and views of the entries before and after, and writes the merged state there (V6, V7). The
-  others are carried over, with a branch of their own. An *unchanged* entry becomes the present one. A
-  `sid` with another registration in the target is refused. The operation enters the holders of the change
-  set, the target and the new holder. Neither source nor target is changed, and no world is made.
-  What was approved was another value.
+  the entries of the target, taken in one read, for a root world after a refresh. For each `sid`:
+  - *merged*, if the target has another entry than the one before, or the host names the `sid`: `f` gets a
+    new private branch at the target's version, and views of the entries before (if there is one) and after, and
+    writes the new state there (V6, V7). The target's entry becomes the one before.
+  - *carried over* otherwise, with a branch of its own.
+  - An *unchanged* entry is never merged. It becomes the target's present one, with a branch of its own.
+  - A store that neither the target nor the change set's base has: the present head of its canonical branch takes the place
+    of the target's version. If that is no longer the origin, it is merged, and the head becomes the origin.
+  - *Refused*: a `sid` that has another registration in the target, or none although there is an entry before.
+
+  The operation enters the holders of the change set and the target, and the new one. After the refresh neither
+  source nor target is changed, and no world is made. What was approved was another value.
 
   Discarding needs no rule: a change set that is not landed changes nothing.
 
@@ -3031,8 +3044,9 @@ that needs another mutable thing needs a change of this specification first.
 - **V18 – crash.** The name of a private branch says which session made it. A host that wants to
   clean up after a crash records its stores before their first branch. When a session has physically
   ended, it can list and remove the session's branches, after it settled every landing it
-  recorded (V13). To go on with a recorded change set, it retains it first, in its new session. The layer
-  removes none on its own.
+  recorded (V13). To go on with a recorded change set, it retains it first, in its new session:
+  until the host removes them, the old session's branches protect it in place of a holder, V17 holds for them, and
+  nothing removes them meanwhile. The layer removes none on its own.
 - **Application state.** The host's `init-state` and its changes of the whole state keep the layer's
   fields.
 
@@ -3048,14 +3062,15 @@ effect of `f` outside its store is not undone.
 `holder-delete-safe` (`formal/src/spindel/layer2/settlement.clj`) proves that a deletion in `HolderReach`
 implies the seal and the three acknowledgements: *worldDone* is V10.1, *hostDone* V10.2, *pending* V10.3.
 Its deletion is one step, and it has no child that was never forked and no holder without anchor; the
-layer's trace gives them as a world that is complete from the start. The three conditions have to hold before the
+layer's trace gives them as a world that is complete from the start. It does not prove that a deletion comes. The three conditions have to hold before the
 first removal is tried.
 
-`docs/history/world-stores-model.clj` runs V2, V4, V7 to V10 and V12 to V16 as a transition system in random
-order (without registration, parts and *unchanged* entries). After every step it checks that what V10 and V15 promise is protected, that no write
-is lost, that canonical branches only grow, and at the end that no private branch is left. It has
-errors to put in. In it the protection of stores does not need V10.1, because every use enters
-a holder; the condition is there for the host's actions.
+`docs/history/world-stores-model.clj` runs V1, V2, V4 and V7 to V16 as a transition system in random order. After every
+step it checks that what V10 and V15 promise is protected, that each commit met the entries it relied on and
+lost no other, that no write is lost, that canonical branches only grow, and at the end that every holder
+is deleted and no private branch is left. It has errors to put in. In it the protection of stores does not need
+V10.1, because every use enters a holder; the condition is there for the host's actions. It leaves out
+V3, V5 and V6, crashes, lost replies, owners other than the parent and the root, and all that a real store does.
 
 Application state is outside the formal model (F7), and engine replay does not look into it. So the
 layer's commits, and all rules about stores, are tested: the first against this model as
