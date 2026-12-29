@@ -65,20 +65,32 @@
 ;; that is half made. Files are written outside the lock.
 (def ^:private worktrees-lock (Object.))
 
-(defn- add-worktree! [dir path branch]
+(defn- add-worktree! [dir path branch settings]
   (locking worktrees-lock (git dir "worktree" "add" "-q" "--no-checkout" (str path) branch))
-  (git path "reset" "-q" "--hard"))
+  (apply git path (concat settings ["reset" "-q" "--hard"])))
 
 (defn- remove-worktree! [dir path]
   (when (.exists (io/file path))
     (locking worktrees-lock (git dir "worktree" "remove" "--force" "--force" (str path)))))
 
+(defn- file-settings
+  "Settings by which Git sees all of a file that the file system of `dir` has, whatever the
+   repository says: whether it can be executed, and whether it is a symbolic link."
+  [dir]
+  (.mkdirs (io/file dir))
+  (let [probe (File/createTempFile "probe" nil (io/file dir)) link (io/file dir (str (.getName probe) ".link"))
+        can? (fn [f] (try (boolean (f)) (catch Exception _ false)))
+        mode? (can? #(and (not (.canExecute probe)) (.setExecutable probe true) (.canExecute probe) (.setExecutable probe false) (not (.canExecute probe))))
+        links? (can? #(Files/createSymbolicLink (.toPath link) (.toPath probe) (make-array FileAttribute 0)))]
+    (.delete link) (.delete probe)
+    (cond-> [] mode? (into ["-c" "core.fileMode=true"]) links? (into ["-c" "core.symlinks=true"]))))
+
 (defn- changed?
   "Whether the worktree at `path` has anything that is not committed. Its own index knows what
    is staged, but can be told to pass over changed files; a new `index` of the commit cannot."
-  [path index]
-  (let [args ["-c" "core.ignoreCase=false" "-c" "core.fsmonitor=false" "-c" "core.untrackedCache=false"
-              "status" "--porcelain" "--untracked-files=all" "--ignore-submodules=none"]]
+  [path settings index]
+  (let [args (concat settings ["-c" "core.ignoreCase=false" "-c" "core.fsmonitor=false" "-c" "core.untrackedCache=false"
+                               "status" "--porcelain" "--untracked-files=all" "--ignore-submodules=none"])]
     (not= "" (check args (run path args {:index index})))))
 
 (defrecord GitStore [identity dir canonical worktrees]
@@ -86,12 +98,12 @@
   (-identity [_] identity)
   (-head [_]
     ;; the pattern also names what is below it, and `rev-parse` tries other names
-    (let [args ["for-each-ref" "--format=%(refname) %(objectname)" (reference canonical)]
+    (let [args ["for-each-ref" "--format=%(refname) %(objecttype) %(objectname)" (reference canonical)]
           {:keys [err] :as result} (run dir args)
-          head (some (fn [line] (let [[name commit] (str/split line #" ")] (when (= name (reference canonical)) commit)))
-                     (str/split-lines (check args result)))]
-      (when-not (or head (= "" err)) (check args (assoc result :exit :broken)))
-      head))
+          [_ type commit] (some #(when (= (reference canonical) (first %)) %) (map #(str/split % #" ") (str/split-lines (check args result))))]
+      (when-not (if type (= "commit" type) (= "" err))
+        (check args (assoc result :exit :no-commit)))
+      commit))
   (-view [_ version f]
     (when-not (commit? dir version) (throw (store/gone version)))
     (try (f {:dir (str dir) :commit version})
@@ -100,16 +112,16 @@
     (when-not (commit? dir version) (throw (store/gone version)))
     (git dir "update-ref" "--no-deref" (reference branch) version (apply str (repeat (count version) "0"))))
   (-write! [_ branch f]
-    (let [path (io/file worktrees branch) own (reference branch) before (git dir "rev-parse" own)]
+    (let [path (io/file worktrees branch) own (reference branch) before (git dir "rev-parse" own) settings (file-settings worktrees)]
       (try
-        (add-worktree! dir path branch)
+        (add-worktree! dir path branch settings)
         (let [value (f (str path)) version (git dir "rev-parse" own)
               refuse! (fn [why message] (throw (store/incomplete why message {:before before :after version})))]
           (when-not (= own (:out (run path ["symbolic-ref" "-q" "HEAD"])))
             (refuse! :head "The worktree is not on its branch any more"))
-          (when (or (changed? path nil) (with-temporary #(let [index (io/file % "index")]
-                                                           (check ["read-tree"] (run path ["read-tree" version] {:index index}))
-                                                           (changed? path index))))
+          (when (or (changed? path settings nil) (with-temporary #(let [index (io/file % "index")]
+                                                                    (check ["read-tree"] (run path ["read-tree" version] {:index index}))
+                                                                    (changed? path settings index))))
             (refuse! :uncommitted "The worktree has uncommitted files"))
           (when-not (git? dir "merge-base" "--is-ancestor" before version)
             (refuse! :history "The branch lost the version it began with"))
@@ -122,16 +134,23 @@
     nil)
   (-branches [_] (remove str/blank? (str/split-lines (git dir "for-each-ref" "--format=%(refname:lstrip=2)" "refs/heads")))))
 
+(def ^:private selecting
+  ["GIT_DIR" "GIT_WORK_TREE" "GIT_INDEX_FILE" "GIT_COMMON_DIR" "GIT_OBJECT_DIRECTORY" "GIT_ALTERNATE_OBJECT_DIRECTORIES" "GIT_NAMESPACE"])
+(defn- environment [name] (System/getenv name))
+
 (defn git-store
   "The repository at `dir`, `branch` being the canonical one. The worktrees of running
    writes are made in the repository's Git directory, or in the directory `:worktrees`.
    Refused are repositories whose objects are partly elsewhere: another one can remove
-   them (alternates, `git clone --shared`), or they are only fetched when read (partial clones)."
+   them (alternates, `git clone --shared`), or they are only fetched when read (partial clones).
+   So is a process whose environment names a repository, a worktree or an index: every Git that
+   it starts, also in `f`, would use that one."
   ([dir branch] (git-store dir branch nil))
   ([dir branch {:keys [worktrees]}]
-   (let [common (git dir "rev-parse" "--path-format=absolute" "--git-common-dir")
-         refuse! (fn [why] (throw (ex-info (str "The repository does not have all its objects itself: " why)
-                                           {:type :org.replikativ.spindel.stores/unsupported :why why})))]
-     (when (.exists (io/file common "objects" "info" "alternates")) (refuse! :alternates))
-     (when (git? dir "config" "--get-regexp" "^(extensions\\.partialclone|remote\\..*\\.promisor)$") (refuse! :partial-clone))
-     (->GitStore [:git common branch] (str dir) branch (or worktrees (io/file common "spindel-worktrees"))))))
+   (let [refuse! (fn [why message data] (throw (ex-info message (assoc data :type :org.replikativ.spindel.stores/unsupported :why why))))
+         partly "The repository does not have all its objects itself"]
+     (when-let [names (seq (filter environment selecting))] (refuse! :environment "The environment selects a repository" {:names (vec names)}))
+     (let [common (git dir "rev-parse" "--path-format=absolute" "--git-common-dir")]
+       (when (.exists (io/file common "objects" "info" "alternates")) (refuse! :alternates partly nil))
+       (when (git? dir "config" "--get-regexp" "^(extensions\\.partialclone|remote\\..*\\.promisor)$") (refuse! :partial-clone partly nil))
+       (->GitStore [:git common branch] (str dir) branch (.getAbsoluteFile (io/file (or worktrees (io/file common "spindel-worktrees")))))))))

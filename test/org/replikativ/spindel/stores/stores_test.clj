@@ -10,7 +10,7 @@
             [org.replikativ.spindel.stores.programs :as programs]
             [org.replikativ.spindel.stores.store :as store]))
 
-(use-fixtures :each (fn [t] (t) (programs/close-all!)))
+(use-fixtures :each programs/closing)
 
 (deftest random-programs
   (let [start (rand-int 1000000000)

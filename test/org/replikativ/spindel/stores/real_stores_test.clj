@@ -23,7 +23,7 @@
 
 (defn- with-directory [f]
   (let [dir (.toFile (Files/createTempDirectory "spindel-stores" (make-array FileAttribute 0)))]
-    (try (f (str dir)) (finally (programs/close-all!) (run! io/delete-file (reverse (file-seq dir)))))))
+    (try (programs/closing #(f (str dir))) (finally (run! io/delete-file (reverse (file-seq dir)))))))
 (defn- error-type [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))
 (defn- value [h] (sp/value h 20000 ::timeout))
 
@@ -39,13 +39,13 @@
       (let [config {:store {:backend :file :path (str dir "/db") :id (random-uuid)} :schema-flexibility :read :keep-history? false}
             _ (d/create-database config) conn (d/connect config)]
         (d/transact conn [{:n 0}])
-        (try (f {:store (datahike/datahike-store conn) :conn conn :all numbers
-                 :put (fn [x] (fn [c] (d/transact c [{:n x}]))) :app-write! #(d/transact conn [{:n %}]) :collect! #(collect! conn)
-                 :cold (fn [g] (binding [connections/*connections* (atom {})]
-                                 (let [other (d/connect config)]
-                                   (is (not (identical? (:store @conn) (:store @other))))
-                                   (try (g (datahike/datahike-store other)) (finally (d/release other true))))))})
-             (finally (programs/close-all!) (d/release conn true)))))))
+        (try (programs/closing #(f {:store (datahike/datahike-store conn) :conn conn :all numbers
+                                    :put (fn [x] (fn [c] (d/transact c [{:n x}]))) :app-write! (fn [x] (d/transact conn [{:n x}])) :collect! (fn [] (collect! conn))
+                                    :cold (fn [g] (binding [connections/*connections* (atom {})]
+                                                    (let [other (d/connect config)]
+                                                      (is (not (identical? (:store @conn) (:store @other))))
+                                                      (try (g (datahike/datahike-store other)) (finally (d/release other true))))))}))
+             (finally (d/release conn true)))))))
 
 (defn- commit-file! [dir x]
   (spit (io/file dir (str "f" x)) (str x)) (git dir "add" ".") (git dir "commit" "-q" "-m" (str x)))
@@ -129,6 +129,7 @@
             #(is (= ::stores/version-gone (error-type (fn [] (store/-view store version all)))))))
         (testing "V5: an error of the function stays its own"
           (is (= :node-not-found (error-type #(store/-view store version (fn [_] ((missing {:type :node-not-found :address "building A"})))))))
+          (is (= :node-not-found (error-type #(store/-view store version (fn [db] ((missing {:type :node-not-found :store (:store db)})))))))
           (let [same (ex-info "same" {:type ::same})]
             (store/-branch! store "same" version)
             (with-redefs-fn {#'versioning/fast-forward! (fn [& _] (throw same))}
@@ -289,6 +290,9 @@
           (.delete (io/file dir ".git" "refs" "heads" "main"))
           (spit (io/file dir ".git" "refs" "heads" "main") "broken")
           (is (= ::git/failed (error-type #(store/-head store))) "a broken one is not absent")
+          (doseq [object [(apply str (repeat 40 "1")) (git dir "rev-parse" (str head "^{tree}"))]]
+            (spit (io/file dir ".git" "refs" "heads" "main") object)
+            (is (= ::git/failed (error-type #(store/-head store))) "nor is one that names no commit"))
           (io/delete-file (io/file dir ".git" "HEAD"))
           (is (= ::git/failed (error-type #(store/-head store))) "but a failure is one"))))))
 
@@ -315,3 +319,89 @@
           (with-redefs [slurp (fn [& _] (throw (java.io.IOException. "no")))]
             (is (thrown? java.io.IOException (apply git dir (slow 2)))))
           (is (and (begun? 2) (.exists (file "ended2")))))))))
+
+(deftest a-git-store-in-its-environment
+  (with-git
+    (fn [{:keys [dir put all]}]
+      (testing "V4: a write uses the worktree and the index of its own"
+        (doseq [name ["GIT_INDEX_FILE" "GIT_WORK_TREE" "GIT_DIR"]]
+          (with-redefs-fn {#'git/environment #(when (= name %) "/somewhere")}
+            #(is (= ::stores/unsupported (error-type (fn [] (git/git-store dir "main"))))))))
+      (testing "V10: worktrees in a directory relative to this process"
+        (with-directory
+          (fn [other]
+            (let [here (.toAbsolutePath (.toPath (io/file "")))
+                  store (git/git-store dir "main" {:worktrees (str (.relativize here (.toPath (io/file other))) "/w")})]
+              (store/-branch! store "b" (store/-head store))
+              (is (= #{0 1} (store/-view store (first (store/-write! store "b" (put 1))) all)))
+              (is (= [] (vec (.list (io/file other "w")))))
+              (is (= 1 (count (str/split-lines (git dir "worktree" "list"))))))))))))
+
+;; Whatever `f` does and the repository's configuration says: a write is refused, or its version is
+;; what is in the worktree, read here without Git.
+
+(defn- plain-git "Git without the adapter's settings; whether it succeeded." [dir & args]
+  (zero? (.waitFor (.start (doto (ProcessBuilder. ^java.util.List (into ["git" "-C" (str dir)] args))
+                             (.redirectErrorStream true) (.redirectOutput (io/file "/dev/null")))))))
+
+(def ^:private settings
+  [["core.ignoreStat" "true"] ["core.fileMode" "false"] ["core.symlinks" "false"] ["core.ignoreCase" "true"] ["core.checkStat" "minimal"]
+   ["core.trustctime" "false"] ["core.untrackedCache" "true"] ["core.splitIndex" "true"] ["core.fsmonitor" "/bin/true"] ["core.sparseCheckout" "true"]
+   ["index.sparse" "true"] ["index.version" "4"] ["feature.manyFiles" "true"] ["status.showUntrackedFiles" "no"] ["diff.ignoreSubmodules" "all"]
+   ["add.ignoreErrors" "true"] ["core.quotePath" "false"] ["status.relativePaths" "false"]])
+
+(defn- in-the-worktree [dir]
+  (into {} (for [file (file-seq (io/file dir)) :let [path (str (.relativize (.toPath (io/file dir)) (.toPath ^java.io.File file))) link? (Files/isSymbolicLink (.toPath ^java.io.File file))]
+                 :when (and (or link? (.isFile ^java.io.File file)) (not= ".git" path) (not (str/ends-with? path ".ignored")))]
+             [path (cond link? ["120000" (str (Files/readSymbolicLink (.toPath ^java.io.File file)))]
+                         (.canExecute ^java.io.File file) ["100755" (slurp file)]
+                         :else ["100644" (slurp file)])])))
+(defn- in-the-version [dir version]
+  (into {} (for [line (str/split-lines (git dir "ls-tree" "-r" version)) :when (seq line)
+                 :let [[_ mode object path] (re-matches #"(\d+) \w+ (\w+)\t(.*)" line)]]
+             [path [mode (git dir "cat-file" "-p" object)]])))
+
+(defn- random-edit! [^java.util.Random rng dir]
+  (let [pick #(nth % (.nextInt rng (count %)))
+        path (pick ["a" "A" "x" "link" "d/b" "new" "new2" "c.ignored"]) file (io/file dir path) there? #(or (.isFile file) (Files/isSymbolicLink (.toPath file)))]
+    (case (pick [:write :write :write :delete :mode :mode :link :add :add :commit :commit-all :commit-all :bit])
+      :write (do (when (there?) (when (Files/isSymbolicLink (.toPath file)) (.delete file))) (io/make-parents file) (spit file (str "v" (.nextInt rng 1000))))
+      :delete (when (there?) (.delete file))
+      :mode (when (.isFile file) (.setExecutable file (not (.canExecute file))))
+      :link (do (when (there?) (.delete file)) (io/make-parents file)
+                (Files/createSymbolicLink (.toPath file) (.toPath (io/file (str "t" (.nextInt rng 10)))) (make-array FileAttribute 0)))
+      :add (plain-git dir "add" (pick ["." "-A" path]))
+      :commit (plain-git dir "commit" "-q" "-m" "x")
+      :commit-all (do (plain-git dir "add" "-A") (plain-git dir "commit" "-q" "-am" "x"))
+      :bit (plain-git dir "update-index" (pick ["--assume-unchanged" "--skip-worktree"]) path))))
+
+(defn- random-git-writes "How many writes were accepted and refused, or what an accepted one lost." [seed n]
+  (with-git
+    (fn [{:keys [dir]}]
+      (spit (io/file dir ".gitignore") "*.ignored") (spit (io/file dir "a") "a") (spit (io/file dir "x") "x") (.setExecutable (io/file dir "x") true)
+      (.mkdirs (io/file dir "d")) (spit (io/file dir "d/b") "b")
+      (Files/createSymbolicLink (.toPath (io/file dir "link")) (.toPath (io/file "a")) (make-array FileAttribute 0))
+      (git dir "add" ".") (git dir "commit" "-q" "-m" "start")
+      (let [rng (java.util.Random. seed) store (git/git-store dir "main") head (store/-head store)]
+        (reduce (fn [counts i]
+                  (let [b (str "b" i) mine (filterv (fn [_] (zero? (.nextInt rng 5))) settings) seen (promise)]
+                    (doseq [[k _] settings] (plain-git dir "config" "--unset-all" k))
+                    (doseq [[k v] mine] (git dir "config" k v))
+                    (store/-branch! store b head)
+                    (let [clean? (and (empty? mine) (zero? (.nextInt rng 2)))
+                          result (try (first (store/-write! store b (fn [w]
+                                                                      (dotimes [_ (inc (.nextInt rng 7))] (random-edit! rng w))
+                                                                      (when clean? (plain-git w "read-tree" "HEAD") (plain-git w "add" "-A") (plain-git w "commit" "-q" "-m" "all"))
+                                                                      (deliver seen (in-the-worktree w)))))
+                                      (catch clojure.lang.ExceptionInfo e (when-not (= [::stores/incomplete :uncommitted] ((juxt :type :why) (ex-data e))) (throw e))))]
+                      (cond (and clean? (nil? result)) (reduced {:refused-without-reason [seed i]})
+                            (nil? result) (update counts :refused inc)
+                            (= @seen (in-the-version dir result)) (update counts :accepted inc)
+                            :else (reduced {:lost [seed i mine (remove (set (in-the-version dir result)) @seen) (remove (set @seen) (in-the-version dir result))]})))))
+                {:accepted 0 :refused 0} (range n))))))
+
+(deftest no-git-write-loses-anything
+  (testing "V7"
+    (let [start (rand-int 1000000)]
+      (doseq [result (mapv deref (mapv #(future (random-git-writes % 25)) (concat [1 2] (range start (+ start 4)))))]
+        (is (and (< 2 (:accepted result 0)) (< 2 (:refused result 0))) (pr-str result))))))

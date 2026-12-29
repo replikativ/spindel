@@ -2957,6 +2957,7 @@ that needs another mutable thing needs a change of this specification first.
   stays owed, stops those after it, is reported and can be asked for again, through the holder or one above it: a
   construction that failed gave nobody its holder. Steps that
   succeeded are not repeated; a host action that can take effect and then throw has to tolerate it.
+  A bounded number of deletions run at once, so an action does not wait for another action or deletion.
   A child whose anchor has another owner is not closed with this holder; the
   deletion waits until its owner closes it. `close!` does not wait. It returns something to wait for, whose deadline ends the
   waiting and not the obligation, and which names what is outstanding.

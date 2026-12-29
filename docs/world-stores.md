@@ -67,8 +67,8 @@ To do something of your own, pass `:before` and `:after` to `stores/fork!`:
 functions that run before the branches are removed, and after. One that throws runs
 again with the next `retry!`. If `stores/fork!` throws, they have run or will if it had begun to make the
 fork, for example when your `:init-state` throws. They don't run if it had not: the fork above was
-closed, or you were interrupted while it waited. So let `:before` and `:after` clean up only what
-`:init-state` made.
+closed, or you were interrupted while it waited. An action must not wait for another holder's
+action or deletion, and `:init-state` makes a value and opens nothing.
 
 A process that ends without closing leaves its private branches. Record where your stores are
 and `stores/session` before the first fork. When that process has certainly ended,
@@ -91,7 +91,8 @@ If the process runs out of memory or threads, end it and clean up as after a cra
 this process too, and don't pass `gc-storage!` a `remove-before` date. A memory store works, but doesn't survive its process.
 
 **Git**: set `gc.auto` to 0, and don't run `git gc` or `git prune` while a world uses the
-repository. Partial and shared clones are refused.
+repository. Partial and shared clones are refused, and so is a process
+that was started with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the like.
 
 ## Git
 

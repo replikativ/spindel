@@ -5,6 +5,7 @@
    has to see: those at its cut and those that happened in it. After every step it is
    compared with what the layer and the store have."
   (:require [clojure.set :as set]
+            [clojure.test :refer [is]]
             [org.replikativ.spindel.core :as sp :refer [task]]
             [org.replikativ.spindel.diagnostics :as diag]
             [org.replikativ.spindel.impl.rows :as rw]
@@ -272,10 +273,12 @@
                      #'stores/anchor-done! (fn [k] (binding [*run* (:run (meta k))] (anchor-done! k)))}
       f)))
 
-(defn close-all! "Closes what tests left open in this session; whether all of it is gone in time." []
-  (let [ks (vals (:children @(:state @#'stores/session-holder)))]
-    (run! stores/close! ks)
-    (every? #(= :deleted (:status (stores/await-closed % 20000))) ks)))
+(defn closing "Calls `(f)`, and closes what has been opened in this session meanwhile." [f]
+  (let [holders #(:children @(:state @#'stores/session-holder)) before (keys (holders))]
+    (try (f)
+         (finally (let [ks (vals (apply dissoc (holders) before))]
+                    (run! stores/close! ks)
+                    (is (every? #(= :deleted (:status (stores/await-closed % 20000))) ks) "everything is closed in the end"))))))
 
 (defn run-program "The program of `seed` with `n` actions." [seed n] (on-the-queue #(run-program* seed n)))
 

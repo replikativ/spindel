@@ -22,7 +22,7 @@
 (defn- node-missing?
   "Whether Datahike did not find a part of `db`. Its error has the store, or a copy of it."
   [db t]
-  (cause? t #(and (= :node-not-found (:type %)) (= (class (:store db)) (class (:store %))))))
+  (cause? t #(and (= :node-not-found (:type %)) (contains? % :address) (= (class (:store db)) (class (:store %))))))
 
 (defn- durable!
   "Waits until the writer of `conn` has written every transaction it accepted, also
