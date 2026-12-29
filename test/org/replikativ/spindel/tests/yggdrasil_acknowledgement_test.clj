@@ -113,11 +113,11 @@
           base-var (ns-resolve 'org.replikativ.spindel.yggdrasil 'base-of)
           base-of @base-var]
       (with-redefs-fn
-        {base-var (fn [holder sid]
+        {base-var (fn [hk holder sid]
                     (deliver reading true)
                     (when-not (deref proceed 10000 false)
                       (throw (ex-info "test did not release the snapshot read" {})))
-                    (base-of holder sid))}
+                    (base-of hk holder sid))}
         (fn []
           (let [constructor (future (try (ygg/fork! w {:owner owner})
                                          (catch clojure.lang.ExceptionInfo _ :refused)))]

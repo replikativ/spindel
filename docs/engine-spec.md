@@ -2850,6 +2850,30 @@ boot cleanup. It must preserve any in-process obligation that still needs
 those stores, including an in-flight constructor or a decided child whose
 hook requires recovery.
 
+**Engine forks of worlds with stores (F10).** Each world's state records,
+per registered system, the version it sees (`:head`). That version is set
+at registration, at a branch, by `write!` and by `sync-heads!`. Any engine
+fork inherits it with the rest of the state at the cut, savepoint instances
+and copies included. A commit belongs to a fork iff its version was recorded
+before the cut. An unmanaged fork reads at its inherited version and never
+at an ancestor's moving head.
+
+Its first write registers a settlement record late, under its *anchor*:
+the nearest ancestor that a layer `fork!` made or that registered the
+system. This is the racing-fork rule above, with the record admitted at
+first write instead of at construction. The record inherits the anchor
+record's meta and journal, not its pre-cleanup or discard actions, and it
+settles by discard only. A merge, transfer or partition of the anchor
+discards its lazy children once its claim holds; once published they never
+block it (one still under construction does, briefly, like any child).
+The anchor's end or discard discards it, like any child (F11), and so does the end of a world marked with `scope!` that the fork derives from. A first write after the anchor settled or the scope ended is refused before it runs, so it does not land; a scope retries discards that failed, and `scope-leftovers` lists the lazy records of ended scopes that are not settled yet. These discards are asynchronous. Recorded versions carry an order number, and a later one is never replaced by an earlier one. A merge or an adoption records the parent's new version. An engine fork cannot register a system or make a layer fork (`::lazy-world`). A body records versions in its own state at its site and does only the store's I/O in an offload (`offload-write!`, `offload-view`), as §5.0 requires. The fork's
+overlay opens on the nearest handle of the anchor's line, at the inherited
+version. Every overlay of a system shares its store, so that version may
+lie on a sibling's or an ended ancestor's branch. Such a version must
+therefore name the store, not one workspace: Geschichte needs a checkpoint
+origin through the `:head` policy. A fork that never writes creates no
+record and no branch.
+
 The per-holder safety model for destructive settlement is in `formal/src/spindel/layer2/settlement.clj`.
 It assumes each child acknowledgement belongs to the registered incarnation
 and each host acknowledgement truthfully reports physical exit. Live-process
