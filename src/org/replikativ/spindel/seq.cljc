@@ -1173,7 +1173,7 @@
     [(nth chunk i) (if (< j (cc/count chunk)) [chunk j nx] nx)]))
 
 #?(:clj
-   (defmacro ^:no-doc for
+   (defmacro ^{:no-doc true :superficie/role :for-form} for
      "Lazy sequential comprehension over collections and Spindel positions.
       Like clojure.core/for, bindings nest with the rightmost varying fastest.
       :let introduces locals, :when skips an item, :while ends its binding.
