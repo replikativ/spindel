@@ -1528,6 +1528,35 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     out: its rest runs in order, before any later callback, but the next
     turn's items and slices may commit first. If work remains, it schedules
     the world's drainer on the world's executor and releases the gate.
+  - **Service within a world.** Queued host items keep FIFO order. When
+    a queued item competes with pending internal work and no reservation
+    exists, the gate holder reserves one unit at the tail of the queue
+    before running that item. Later arrivals queue behind the reservation,
+    which survives a turn boundary.
+    At that position the drainer checks eligibility again. It may run
+    one internal step or spend the unit on an empty check. The reservation
+    belongs to the world. A fork or savepoint instance starts without it.
+    - For example, a queued cancellation ahead of that position can
+      suppress a pending start. One behind it can arrive before the body
+      runs and still take effect after the body. The cancellation commits
+      at T14. The same ordering applies to writes, forks and release.
+      H1's held-gate operations, first entry (T28), activation (E4) and
+      callback delivery (H3) retain their own rules.
+    - Given continued service of ordinary units and finite steps, every
+      continuously pending internal queue gets service. Each reservation
+      has finitely many items ahead of it. Inherited waits form a finite
+      prefix, then the implementation rotates across cleanup, task starts,
+      resumptions and ready computations. Applications may rely on progress,
+      but the order among eligible internal queues is unspecified. This
+      gives no latency bound or guarantee of convergence (L2, L5).
+    - To see progress, fix a continuously nonempty queue. At ordinary
+      selections, count inherited waits, cyclic distance from the cursor
+      to that queue, whether a reservation is missing (1 or 0), and items
+      ahead of the reservation (0 if absent). Before service this tuple
+      decreases lexicographically. A competing host item installs the
+      reservation or shortens its prefix. An internal step consumes a
+      wait or advances the cursor without skipping the chosen queue.
+      New arrivals cannot extend an existing prefix.
   - **Inline is optional,** per world and per JVM host thread. A
     world created with `:inline? false` runs no user slice on host threads;
     it suits UI threads. A JVM thread inside `without-inline-turns` that
@@ -2334,14 +2363,17 @@ the lineage of every world object, live or released and uncollected; a
 publication's basis until `dispose`; instances through the shared basis
 lineage), **or** at its fork's finish if it is unshared: the fork is released,
 its metadata is closed, and it has no pending work (ingress, callbacks,
-ready/resume/start/cleanup queues), no queued cleanup and no armed resource.
+ready/resume/start/cleanup queues) and no unretired run. A cancelled
+resource can still owe an acknowledgement (T15). Retiring its run (T13)
+can consult inherited rows. A discarded unborn instance
+abandons its copied runs (E4).
 Deriving a world from a fork (a fork of it, an instance of its basis) marks the
 fork's token shared; shared is sticky (conservative), so a shared token ends
 only when unreachable. A finished world resolves no inherited row again:
-released worlds refuse host items (T21), and finish requires no slice or armed
-resource. When a token ends, its owner prunes the versions it listed (as a
-completion item under the owner's gate); a version stays while any live token
-covers its range.
+released worlds refuse host items (T21), and finish leaves no run to retire.
+When a token ends, its owner prunes the versions it listed (as a completion
+item under the owner's gate). A version stays while any live token covers
+its range.
 
 **Mode (Q3, decided):** a fork is **frozen**: untouched reads see the
 fork-time basis. Computations in `W′` are always local. Following forks are
