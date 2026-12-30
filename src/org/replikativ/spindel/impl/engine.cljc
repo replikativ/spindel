@@ -9624,6 +9624,7 @@
 #?(:clj
    (do
      (deftype ^:no-doc StateDependency [^Ref source])
+     (alter-meta! #'->StateDependency assoc :no-doc true)
 
      (defn ^:no-doc state-dependency!
        "For layers under the current world's gate. T1 at the root even when
@@ -11810,6 +11811,7 @@
 #?(:clj
    (do
      (deftype ^:no-doc InitialState [state deps])
+     (alter-meta! #'->InitialState assoc :no-doc true)
 
      (defn ^:no-doc with-invalidations
        "Pure result for a layer's host-fork init-state. V9 may replace

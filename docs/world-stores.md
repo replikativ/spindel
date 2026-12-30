@@ -94,7 +94,10 @@ After 64 repetitions, `write` throws `::stores/contention`; set another number w
 `view` and `write` are for task bodies. A `spin` runs again when its inputs
 change, and would write again. A root world doesn't write: change the canonical
 branch as you always do, then call `stores/refresh!` for the root to follow.
-Outside a task, read with `(stores/view-in world sid f)`.
+Outside a task, read with `(stores/view-in world sid f)`. To join data from
+several stores, use `(stores/view-many world sids f)`. It captures one world
+map and calls `f` with a map of ids to immutable views. Realize the result
+inside the callback. All views stay open until the callback returns.
 
 ## Reactive reads
 
@@ -149,12 +152,15 @@ thread safe, nonblocking and return literal true to permit the operation.
 It may run under the world gate or on a worker. Do not call Spindel from it.
 
 The callback gets `:world-id`, `:sid`, `:registration`, `:version`,
-`:operation` and `:phase`. A read (including `view-in`), write or membership
+`:operation` and `:phase`. A read (including `view-in` and each binding in
+`view-many`), write or membership
 read uses `:read`, `:write` or `:membership` at `:use` and `:deliver`.
 Membership has no sid. Restore, preparation, landing and activation check
 each proposed entry at use and before acceptance, with `:restore`, `:prepare`
 or `:adopt`. For `:publish`, delivery checks precede backend dispatch, including
-each move in a sequence. The host still serializes grants through publication.
+each move in a sequence. An unchanged guard needs only `:read` and carries
+the enclosing operation in `:operation-context`. The host still serializes
+grants through publication.
 A write denied on delivery leaves its attempt for
 normal cleanup. A check that returns false or nil yields `::stores/denied`.
 Keep initial registration, host inspection and all delivery of computed
