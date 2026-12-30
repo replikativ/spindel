@@ -35,3 +35,36 @@
                [(nth page i) [p page (inc i)]]
                (when-let [[chunk tail] (sp/await p)]
                  [(nth chunk 0) [tail chunk 1]])))))
+
+(defn- advance
+  "Pull only as far as the reducer requests. Never call next or rest after
+  reduced. At the boundary leave the remaining seq unforced."
+  [f size [acc xs]]
+  (loop [a acc p xs left size]
+    (if (zero? left)
+      [a [a p]]
+      (if-let [s (seq p)]
+        (let [r (f a (first s))]
+          (if (reduced? r)
+            [r nil]
+            (recur r (rest s) (dec left))))
+        (when (< left size) [a nil])))))
+
+(defn bounded-reduce
+  "Experiment for replayable host collections and a pure, synchronous step.
+  Each private realization produces an accumulator. Unlike sp/reduce, f runs
+  in the root-owned realizer and may finish a batch after reader withdrawal.
+  No Spindel positions, external reads or effectful callbacks."
+  [f init xs size]
+  {:pre [(pos-int? size)]}
+  (let [partials (sp/aseq [state [init xs]]
+                         (when state (advance f size state)))]
+    (sp/reduce (fn [_ a] a) init partials)))
+
+(defn direct-map
+  "One observable position per result. Fuse a private synchronous source
+  read with its pure mapping step. No input position or speculative mapping."
+  [f xs]
+  (sp/aseq [p xs]
+           (when-let [s (seq p)]
+             [(f (first s)) (rest s)])))
