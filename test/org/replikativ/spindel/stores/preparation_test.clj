@@ -323,9 +323,9 @@
         version (stores/register! root :a a)
         begin {:a {:identity (store/-identity a) :version version}}
         caller (Thread. ^Runnable
-                        (fn []
-                          (try (deliver completed (stores/fork! root {:begin begin}))
-                               (catch InterruptedException _ (deliver completed :interrupted)))))]
+                (fn []
+                  (try (deliver completed (stores/fork! root {:begin begin}))
+                       (catch InterruptedException _ (deliver completed :interrupted)))))]
     (try
       (.start caller)
       (is (true? (deref entered 10000 false)))
