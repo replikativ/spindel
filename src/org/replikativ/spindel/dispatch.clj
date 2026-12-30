@@ -9,7 +9,7 @@
 
 (set! *warn-on-reflection* true)
 
-(defprotocol Accounts
+(defprotocol ^:no-doc Accounts
   (account [dispatcher]
     "A new Executor. Share the same instance across a group of worlds
      using :executor. Forks inherit it. A second call creates a separate

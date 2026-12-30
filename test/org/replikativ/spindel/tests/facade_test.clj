@@ -50,6 +50,7 @@
     org.replikativ.spindel.compiler.frontend #{resolve-form}
     org.replikativ.spindel.compiler.control #{normalizer verify! partition-program}
     org.replikativ.spindel.host #{executor execute! weak deref-weak schedule! unschedule!}
+    org.replikativ.spindel.dispatch #{dispatcher account}
     org.replikativ.spindel.work #{start! offer! writable-op snapshot close! cancel! completion}
     org.replikativ.spindel.incremental #{swap-recording-deltas! imap ifilter ireduce islice for-keyed}
     org.replikativ.spindel.incremental.interval
