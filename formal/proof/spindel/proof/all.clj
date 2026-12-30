@@ -14,6 +14,7 @@
             [spindel.proof.edits]
             [spindel.proof.engine]
             [spindel.proof.inv]
+            [spindel.proof.op-join]
             [spindel.proof.inv.acts]
             [spindel.proof.inv.acyclic]
             [spindel.proof.inv.alive-runs]

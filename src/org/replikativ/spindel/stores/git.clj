@@ -132,6 +132,21 @@
     (when-not (commit? dir version) (throw (store/gone version)))
     (try (f {:dir (str dir) :commit version})
          (catch Throwable t (throw (if (incomplete? dir version) (store/gone version t) t)))))
+  (-attempt! [this root base f]
+    (if (or (.exists (io/file worktrees root))
+            (try (store/-branch! this root base) false
+                 (catch Exception e
+                   (if (git? dir "show-ref" "--verify" "--quiet" (reference root)) true (throw e)))))
+      ::store/root-exists
+      (store/-write! this root f)))
+  (-remove! [_ branches]
+    (run! #(remove-worktree! dir (io/file worktrees %)) branches)
+    ;; `f` can have made its branch a symbolic one: only that goes, not what it names
+    (check ["update-ref"] (run dir ["update-ref" "--no-deref" "--stdin"] {:in (apply str (map #(str "delete " (reference %) "\n") branches))}))
+    nil)
+  (-branches [_] (remove str/blank? (str/split-lines (git dir "for-each-ref" "--format=%(refname:lstrip=2)" "refs/heads"))))
+
+  store/PrivateBranches
   (-branch! [_ branch version]
     (when-not (commit? dir version) (throw (store/gone version)))
     (git dir "update-ref" "--no-deref" (reference branch) version (apply str (repeat (count version) "0"))))
@@ -150,13 +165,7 @@
           (when-not (git? dir "merge-base" "--is-ancestor" before version)
             (refuse! :history "The branch lost the version it began with"))
           [version value])
-        (finally (remove-worktree! dir path)))))
-  (-remove! [this branches]
-    (run! #(remove-worktree! dir (io/file worktrees %)) branches)
-    ;; `f` can have made its branch a symbolic one: only that goes, not what it names
-    (check ["update-ref"] (run dir ["update-ref" "--no-deref" "--stdin"] {:in (apply str (map #(str "delete " (reference %) "\n") branches))}))
-    nil)
-  (-branches [_] (remove str/blank? (str/split-lines (git dir "for-each-ref" "--format=%(refname:lstrip=2)" "refs/heads")))))
+        (finally (remove-worktree! dir path))))))
 
 (def ^:private selecting
   ["GIT_DIR" "GIT_WORK_TREE" "GIT_INDEX_FILE" "GIT_COMMON_DIR" "GIT_OBJECT_DIRECTORY" "GIT_ALTERNATE_OBJECT_DIRECTORIES" "GIT_NAMESPACE"])
@@ -177,4 +186,4 @@
      (let [common (git dir "rev-parse" "--path-format=absolute" "--git-common-dir")]
        (when (.exists (io/file common "objects" "info" "alternates")) (refuse! :alternates partly nil))
        (when (git? dir "config" "--get-regexp" "^(extensions\\.partialclone|remote\\..*\\.promisor)$") (refuse! :partial-clone partly nil))
-       (->GitStore [:git common branch] (str dir) branch (.getAbsoluteFile (io/file (or worktrees (io/file common "spindel-worktrees")))))))))
+       (->GitStore [:git (.getCanonicalPath (io/file common)) branch] (str dir) branch (.getAbsoluteFile (io/file (or worktrees (io/file common "spindel-worktrees")))))))))

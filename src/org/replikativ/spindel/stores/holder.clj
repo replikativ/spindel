@@ -7,11 +7,11 @@
 (defn initial
   "`before` and `after` are the host's actions, functions without arguments, that run
    before the branches are removed and after."
-  [{:keys [before after]}]
+  [{:keys [before after unanchored?]}]
   {:sealed? false
    :anchor nil              ; the world, from its construction to its completion
    :world nil               ; its id
-   :anchor-done? false      ; it has completed, or there will be none
+   :anchor-done? (boolean unanchored?) ; it has completed, or there will be none
    :children {}             ; id -> holder
    :operations {}           ; id -> what it does
    :stores {}               ; registration -> store

@@ -42,3 +42,19 @@
                              (fn [outcome]
                                (is (= :joined outcome))
                                (is (false? @started?)))))))
+
+(deftest joined-operation-delivers-once-after-start
+  (async done
+         (let [world (core/world)
+               returned (atom false)
+               handle (core/with-world world
+                        (core/task
+                         (let [value (core/await-op (fn [resolve _]
+                                                      (resolve :first)
+                                                      (resolve :second)
+                                                      (reset! returned true))
+                                                    {:join-before-resume? true})]
+                           [value @returned])))]
+           (checked-outcome! world handle done
+                             #(core/value-async handle (fn [value err?] (% [value err?])))
+                             #(is (= [[:first true] false] %))))))

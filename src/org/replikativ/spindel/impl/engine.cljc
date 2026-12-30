@@ -10466,7 +10466,8 @@
 
 ;; controller: [0 state :new|:started|:never  1 cancelled?  2 result
 ;;              3 start-returned?  4 hooks  5 hooks-pending  6 acked?
-;;              7 detach?  8 world  9 resource  10 executor  11 optional terminal flag]
+;;              7 detach?  8 world  9 resource  10 executor  11 optional terminal flag
+;;              12 join-before-resume?]
 (defn- op-physically-done? [^objects c]
   (and (zero? (long (aget c 5)))
        ;; cancelled before it started, or started, returned and settled (a
@@ -10508,7 +10509,10 @@
   (let [fire (rw/locking-row c
                              (when (nil? (aget c 2))
                                (aset c 2 [v (boolean err?)])
-                               (when-not (aget c 1) [(aget c 8) (aget c 9)])))]
+                               ;; Joined waits use op-finish!'s single fire + ack
+                               ;; item. An early fire could resume into S8 while
+                               ;; this resource still belongs to the run.
+                               (when-not (or (aget c 1) (aget c 12)) [(aget c 8) (aget c 9)])))]
     (when-let [[w z] fire]
       (when w (internal! w #(let [z (rv w z)] (when (== rw/Z-ARMED (gl z rw/Z-PHASE)) (resource-fire! w z [v (boolean err?)]))))))
     (op-finish! c)))
@@ -10563,16 +10567,17 @@
     joined?))
 
 (defn ^:no-doc await-op-effect!
-  "`(await-op op)` / `(await-op op {:detach? true})`."
+  "Await an operation. :join-before-resume? delays delivery through its physical join."
   [op opts k ek]
-  (if-let [refusal (or (option-error :await-op #{:detach?} #{} opts) (finalizer-refusal))] (ek refusal)
+  (if-let [refusal (or (option-error :await-op #{:detach? :join-before-resume?} #{} opts) (finalizer-refusal))] (ek refusal)
           (if-let [r (valid-run)]
             (let [#?@(:clj [frame (thread-frame)])]
               (arm-and-park!
                r :op k ek
                (fn [w z]
                  (let [ex (g w rw/W-EXEC)
-                       c (object-array [:new false nil false [] 0 false (boolean (:detach? opts)) w z ex nil])
+                       c (object-array [:new false nil false [] 0 false (boolean (:detach? opts)) w z ex nil
+                                        (boolean (:join-before-resume? opts))])
                        ;; the start's accounting ends however the start ends
                        start (fn []
                                (try

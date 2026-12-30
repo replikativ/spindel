@@ -82,7 +82,7 @@
    layers and the ClojureScript-only browser discharge."
   '#{org.replikativ.spindel.core org.replikativ.spindel.sci
      org.replikativ.spindel.stores org.replikativ.spindel.stores.store org.replikativ.spindel.stores.holder
-     org.replikativ.spindel.stores.datahike org.replikativ.spindel.stores.git
+     org.replikativ.spindel.stores.datahike org.replikativ.spindel.stores.git org.replikativ.spindel.stores.yggdrasil
      org.replikativ.spindel.dom.browser})
 
 (deftest the-name-table-covers-every-export

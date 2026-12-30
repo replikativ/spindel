@@ -28,9 +28,10 @@
    :v10-actions-in-the-wrong-order [["holder" "(cond before [:before before]\n        (seq branches) (into [:remove] (first branches))\n        after [:after after]"
                                      "(cond before [:before before]\n        after [:after after]\n        (seq branches) (into [:remove] (first branches))"]]
    :v10-the-parent-is-not-told [["stores" "(swap! (:state (:parent k)) holder/leave-child (:id k))" "nil"]]
-   :v14-refresh-does-nothing [["stores" "(or (empty? new) (commit! world map new)) (versions world)" "true (versions world)"]]
-   :v18-the-name-is-recorded-late [["stores" "(swap! (:state k) holder/note-branch identity branch)\n    (store/-branch! store branch version)"
-                                    "(store/-branch! store branch version)\n    (swap! (:state k) holder/note-branch identity branch)"]]})
+   :v14-refresh-does-nothing [["stores" "(or (empty? new) (commit! world entries new))" "true"]]
+   :v18-the-name-is-recorded-late
+   [["stores" "(swap! (:state k) holder/note-branch identity branch)\n    (let [result (reserve branch)]"
+     "(let [result (reserve branch)] (swap! (:state k) holder/note-branch identity branch)"]]})
 
 (def ^:private files {"stores" "org/replikativ/spindel/stores.clj" "holder" "org/replikativ/spindel/stores/holder.clj"})
 

@@ -387,3 +387,18 @@ says how to run it).
 - `notes/LAYER2.md`: the design of layer 2. `notes/ansatz-fixes.md` and `notes/ansatz-gaps.md`: the ansatz
   gaps the model depends on, with repros. `notes/proof-layout.md` and `notes/generic-preservation.md`: the
   design of the generic preservation proofs, with measurements.
+
+### Store completion and savepoint consumption
+
+The [controller model](src/spindel/op_join.clj) covers one uncancelled
+operation at engine item boundaries. A result can arrive before start
+returns or while its acknowledgment is queued. In an ordinary wait,
+the continuation can reach S8 while the operation still counts as an
+additional S6 resource. The [proof](proof/spindel/proof/op_join.clj)
+shows that joined delivery and acknowledgment coincide at every modeled
+cut. This depends on firing and acknowledging in the same engine item.
+It does not prove cancellation behavior, progress, or the absence of
+other resources owned by the run.
+
+From the Spindel root, replay result-first delivery against both modes
+with `clojure -M:test:checkpoint-oracle -d integration/oracle -n org.replikativ.spindel.stores.op-join-oracle-test`.

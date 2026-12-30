@@ -36,6 +36,8 @@ jobs:
           command: |
             clojure -P -M
             clojure -P -M:test
+            clojure -X:deps prep :aliases '[:test :world-versions :guarded-writer :checkpoint-oracle]'
+            clojure -P -M:test:world-versions:guarded-writer:checkpoint-oracle
             clojure -P -M:format
             clojure -P -T:build
             clojure -P -M:cljs
@@ -167,6 +169,11 @@ jobs:
       - run:
           name: JVM tests with Rule R checked against the reference live set at every commit
           command: clojure -J-Dspindel.verify.rule-r=true -M:test
+      - run:
+          name: Check joined waits, checkpoint retention and publication against real stores
+          command: >-
+            clojure -M:test:world-versions:guarded-writer:checkpoint-oracle
+            -d integration/oracle -d integration/yggdrasil -d integration/publication
       - run:
           name: Scheduling explorer taint control, in a JVM of its own
           command: clojure -X:test :nses '[org.replikativ.spindel.tests.sched-explore-test]' :includes '[:taint]'

@@ -35,6 +35,13 @@ access to a store. A `write` runs its function on a new private branch. When the
 task goes on, the world has the new version; if the function throws or the task is
 cancelled before that, the write has not happened.
 
+Both store effects wait for the operation to finish before the task
+continues. This includes the return of the operation's start function,
+even for an immediate result. Spindel delivers and acknowledges the result
+in one engine item so the next savepoint can be copied without retaining
+the store wait. Ordinary `await-op` keeps early delivery unless the caller
+requests `{:join-before-resume? true}`.
+
 **Your function can run more than once**, when another task of the world wrote
 first or the world was forked in between. Use only what it is given, wait for what
 you start, commit what you change, and return plain data: not a connection,
@@ -46,6 +53,140 @@ After 64 repetitions, `write` throws `::stores/contention`; set another number w
 change, and would write again. A root world doesn't write: change the canonical
 branch as you always do, then call `stores/refresh!` for the root to follow.
 Outside a task, read with `(stores/view-in world sid f)`.
+
+## Trying the Yggdrasil integration
+
+The optional provider `org.replikativ.spindel.stores.yggdrasil` ships in
+the Spindel jar. Include Yggdrasil 0.5 and the desired backend dependencies
+in your application before requiring the provider.
+
+The development alias `:world-versions` pins Yggdrasil for testing.
+Use `:test:world-versions` for the matching
+Datahike and Geschichte dependencies. The normal classpath remains independent
+of Yggdrasil. Choose one provider per physical registration.
+
+```clojure
+(require '[org.replikativ.spindel.stores.yggdrasil :as y]
+         '[yggdrasil.adapters.datahike :as dh])
+
+(def root (world))
+(stores/register! root "kb" (y/world-store (dh/create conn)))
+(def source (stores/fork! root))
+(def target (stores/fork! root))
+```
+
+Use the ordinary Yggdrasil constructor for Git or Geschichte.
+`world-store` checks `p/supports-isolated-writes?` and then calls
+`p/with-checkpoints`. Git reads receive a directory and commit. Always
+query that commit with `yggdrasil.adapters.git/checkpoint-git`.
+A physical Geschichte checkpoint includes its dirty working files.
+For a process-local register, pass `{:ephemeral true}` to `y/world-store`.
+Each opening has its own fixed base. Keep one registration for that scope.
+
+## Review and land into another fork
+
+After waiting for the source's writes, capture what you want to review.
+Dereferencing a change set yields a map from sid to the exact before and
+after entries. Later writes in the source leave it unchanged.
+
+```clojure
+(def review (stores/changes source))
+(def held @(stores/retain! review))
+(stores/close! source)
+(when (= :retained (:status held))
+  (try
+    (let [chosen (stores/select-changes (:changes held) ["kb"])]
+      ;; Review @chosen and inspect the payload before deciding.
+      (when (approve? @chosen (stores/view-change chosen "kb" :after inspect-db))
+        @(stores/land-in-fork! target chosen)))
+    (finally (stores/close! (:holder held)))))
+```
+
+Here `approve?` and `inspect-db` belong to the application. Without `retain!`
+a review borrows its source's lifetime. Close the independent holder after
+using all parts of a retained review. Keep connections open until deletion
+finishes. Retention here is local to the running process. Restart recovery
+of the approval and its obligations is still pending.
+
+Pass inherited, unchanged dependencies as the second argument to
+`stores/changes`. Each selection keeps all of them. Landing needs shared
+registrations. It refuses a new registration or a root target. While both
+holders protect the operation, the target acquires a separate root for
+each changed entry. In one world commit it compares every required entry
+by ID and installs exactly the reviewed entries. The promise reports
+`:landed`, `:conflict` or `:failed` with an error. Keep the promise if a
+wait times out. A stale target receives no changes. Its holder cleans up
+any roots acquired during the attempt. A diverged target requires preparing
+and approving a new review.
+
+Durable GSet, TwoPSet, ORSet and ORMap systems accept
+`(y/world-store committed-system {:exclusive? true})` for a single local
+JVM with one Konserve handle. Commit the canonical value first. A reader
+receives the CRDT value, a writer a private atom. For example, call
+`(swap! writer g/conj x)` on a GSet. The owning collector follows the
+entire captured canonical history and retained private histories.
+
+### Conditional canonical publication
+
+The optional `:guarded-writer` alias selects the public
+`datahike.api/compare-and-fast-forward!` operation. Publication is available for
+revision-fenced Datahike and physical Geschichte stores on this writer.
+Datahike 0.8.2080 supports private attempts and retention.
+
+For a retained review with two changed stores the host builds
+`(stores/publication-plan changes ["code" "room"])`. Persist and approve
+that exact data, including the session, entries, guards and order. Call
+`(stores/publish! root changes approved-plan)` while excluding changes to
+the unchanged dependencies. Every changed registration must support the
+operation before the first move. The backend compares each approved base
+in its writer. A mismatch stops the sequence and leaves earlier successes
+in place. A successful prefix triggers a refresh of the root.
+
+Keep the promise and the retained holder. Record the acknowledged
+`:published` prefix, any `:unknown` store and the `:remaining` order.
+Check `:refresh-error` separately. A timeout or lost reply requires
+reconciliation after the attempt has physically ended. An uncertain
+store may already contain the result. A new session must reconstruct
+protection and reconcile the recorded work before releasing roots.
+The host owns the durable journal and establishes that the process and
+outstanding attempts have stopped. Keep the recorded roots protected and
+reopen every registration in a fresh root world. Call
+`@(stores/recover! root recorded-plan)`. The result provides a new
+`:holder`, inspection-only `:changes`, independent `:roots` and per-store
+`:observations`. Record the new roots with `stores/session` before retiring
+the old ones. An included version may have been published by another
+writer. A pending version has its exact base, a divergent one needs review,
+and an unknown observation must be checked again. An unchanged dependency
+must match exactly. No observation reauthorizes publication.
+
+```sh
+clojure -X:deps prep :aliases '[:test :world-versions :guarded-writer]'
+clojure -M:test:world-versions:guarded-writer -d integration/publication \
+  -n org.replikativ.spindel.stores.publication-test
+```
+
+Run the integration tests with sibling writes, closure during retention,
+a stale comparison and a joint Git and Geschichte landing.
+
+```sh
+clojure -M:test:world-versions -d integration/yggdrasil \
+  -n org.replikativ.spindel.stores.yggdrasil-test
+```
+
+### Model replay
+
+The optional `:checkpoint-oracle` alias loads the Yggdrasil formal project
+only in the test JVM. The oracle samples the real target entry before the
+decision and feeds its ID, the reviewed IDs and the scheduled retention
+outcome into the kernel-checked `install-held` function. Six schedules
+cover success, target advancement, a same-content write, continued source
+edits, refused retention and loss of a reply after acquisition. Each run
+checks the decision, exact new entry, readable payload and final inventory.
+
+```sh
+clojure -M:test:world-versions:checkpoint-oracle -d integration/oracle \
+  -n org.replikativ.spindel.stores.checkpoint-oracle-test
+```
 
 ## Clean up
 
@@ -120,9 +261,11 @@ version and are lost. Of a submodule or a file in LFS, a version has only the re
 Conversions in `.gitattributes` (line ends, `ident`, filters) apply as in any commit, so `view` can
 show a file otherwise than `write` left it.
 
-## Not there yet
+## Adapter requirements
 
-Bringing a fork's versions into its parent or into the canonical branch is
-specified, but not implemented. For another store, implement the protocol
-`org.replikativ.spindel.stores.store/Store`. The exact rules are in the
-[engine specification](engine-spec.md#world-stores).
+Implement `org.replikativ.spindel.stores.store/Store` for isolated attempts.
+Implement `Retainable` for independent review and fork adoption. The
+branch-based providers delegate attempts to `PrivateBranches`. The
+[engine specification](engine-spec.md#world-stores) also describes pending
+work on adopting new registrations and conflict preparation. Implement
+`ConditionalPublication` only for atomic comparison and installation.

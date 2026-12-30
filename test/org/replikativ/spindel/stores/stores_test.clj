@@ -358,3 +358,31 @@
     (is (= #{stores/session} (set (keys (stores/leftovers s)))))
     (is (contains? (fake/private-branches s) "spindel-notes") "the host's own branch")
     (is (= #{1} (seen f)))))
+
+(deftest fast-store-results-wait-for-physical-join
+  ;; Return a result on the start thread, then hold that start open.
+  ;; The store continuation may immediately publish a consumable savepoint.
+  (let [{:keys [root]} (fixture)
+        child (stores/fork! root)]
+    (try
+      (doseq [kind [:write :view]]
+        (let [settled (promise) finish (promise) resumed (promise)]
+          (with-redefs-fn
+            {#'stores/run-on! (fn [_ run]
+                                (run)
+                                (deliver settled true)
+                                (deref finish 5000 nil))}
+            (fn []
+              (let [t (sp/with-world child
+                        (task
+                         (if (= kind :view) (stores/view "a" identity) (stores/write "a" (put 1)))
+                         (deliver resumed true)
+                         :done))]
+                (try
+                  (is (true? (deref settled 2000 nil)))
+                  (is (nil? (deref resumed 50 nil)))
+                  (finally (deliver finish true)))
+                (is (= :done (value t))))))))
+      (finally
+        (is (closed? (stores/close! child)))
+        (is (closed? (stores/close! root)))))))
