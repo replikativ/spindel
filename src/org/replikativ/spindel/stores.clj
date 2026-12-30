@@ -76,12 +76,20 @@
 (defn- same? "Entries are compared by identity (V4, V12)." [a b] (= (:id a) (:id b)))
 
 (defn- commit!
-  "One commit of `world`'s store map (V2): sets the entries `new` if the entries at
-   the sids of `expected` are still those. Whether it did."
-  [world expected new]
-  (let [as-expected? (fn [st] (every? (fn [[sid e]] (same? e (get-in st [:map sid]))) expected))
-        state (engine/swap-world! world update ::stores (fn [st] (if (as-expected? st) (update st :map merge new) st)))]
-    (every? (fn [[sid e]] (same? e (get-in state [::stores :map sid]))) new)))
+  "One gated comparison and installation. A first registration installs the holder too."
+  ([world expected new] (commit! world expected new nil))
+  ([world expected new first-holder]
+   (engine/host-call!
+    world
+    (fn []
+      (let [st (stores-of world)]
+        (if (every? (fn [[sid e]] (same? e (get-in st [:map sid]))) expected)
+          (do
+            (engine/swap-world! world assoc ::stores
+                                (cond-> (update st :map merge new)
+                                  (and first-holder (not (:holder st))) (assoc :holder first-holder :base {})))
+            true)
+          false))))))
 
 (defn- store-of [k identity]
   (or (get-in @(:state k) [:stores identity])
@@ -586,98 +594,123 @@
                              carried merges)))
               retained))))))))
 
-(defn publication-plan
-  "V13. Freeze the order and exact entries to authorize and record before
-   canonical publication. Only retained reviews of shared registrations."
-  [^ChangeSet reviewed order]
-  (host! :publication-plan)
-  (let [entries @reviewed
-        writes (into #{} (keep (fn [[sid {:keys [before after]}]]
-                                 (when-not (same? before after) sid))) entries)
-        k (.-holder reviewed)]
+(defn- require-retained! [^ChangeSet reviewed]
+  (let [k (.-holder reviewed)]
     (when-not (and (nil? (:world @(:state k))) (:anchor-done? @(:state k)))
       (throw (fail ::not-retained "Retain the change set before publication" {})))
-    (when-not (and (vector? order) (seq writes) (= writes (set order)) (= (count writes) (count order)))
-      (throw (fail ::invalid-order "Order each changed store exactly once" {})))
-    (doseq [[sid {:keys [before after]}] entries]
-      (when-not (and before (= (:reg before) (:reg after)))
-        (throw (fail ::unsupported "Publishing a new registration is unsupported" {:sid sid}))))
+    k))
+
+(defn- base-version [{:keys [before after]}]
+  (if before (:version before) (get-in after [:reg :origin])))
+
+(defn- valid-order? [entries order]
+  (let [writes (into #{} (keep (fn [[sid {:keys [before after] :as pair}]]
+                                 (when (if before
+                                         (not (same? before after))
+                                         (not= (base-version pair) (:version after)))
+                                   sid))) entries)]
+    (and (vector? order) (or (seq writes) (seq (additions entries)))
+         (= writes (set order)) (= (count writes) (count order)))))
+
+(defn publication-plan
+  "V13. Freeze the order and exact retained entries to authorize and record.
+   Order only backend moves. A pure attachment needs no backend move."
+  [reviewed order]
+  (host! :publication-plan)
+  (let [entries @reviewed
+        k (require-retained! reviewed)]
+    (when-not (valid-order? entries order)
+      (throw (fail ::invalid-order "Order each backend move exactly once" {})))
     {:session session :entries entries :order order :roots (retained-roots k entries)}))
 
-(defn- verify-record! [source current {:keys [entries order session roots]}]
+(defn- compatible? [current sid {:keys [before after]}]
+  (let [reg (get-in current [sid :reg])]
+    ;; A root reopened after a crash may have registered its existing
+    ;; stores at newer origins. An adoption must keep its approved origin.
+    (if before
+      (= (:identity reg) (get-in after [:reg :identity]))
+      (or (nil? reg) (= reg (:reg after))))))
+
+(defn- publishable? [s]
+  (and (satisfies? store/ConditionalPublication s) (store/-can-publish? s)))
+
+(defn- includes-version? [s actual version]
+  (or (= actual version) (store/-includes? s actual version)))
+
+(defn- verify-record! [source current {:keys [entries order session roots]} bindings]
   (when-not (and (string? session) (re-matches #"[0-9a-f]{32}" session)
                  (map? entries) (map? roots) (= (set (keys entries)) (set (keys roots)))
-                 (vector? order) (seq order) (= (count order) (count (set order)))
-                 (every? #(contains? entries %) order))
+                 (valid-order? entries order) (distinct-stores? current entries))
     (throw (fail ::invalid-plan "Incomplete publication record" {})))
+  (check-bindings! entries bindings)
   (let [writes (set order)]
-    (doseq [[sid {:keys [before after]}] entries]
-      (let [identity (get-in before [:reg :identity])
-            s (store-of source identity)
+    (doseq [[sid {:keys [before after] :as pair}] entries]
+      (let [s (provider source bindings sid after)
             names (get roots sid)]
-        (when-not (and identity s (= identity (get-in current [sid :reg :identity]))
-                       (= (:reg before) (:reg after))
-                       (every? #(and (integer? (:id %)) (some? (:version %))) [before after])
+        (when-not (and s (contains? pair :before) (get-in after [:reg :identity])
+                       (some? (get-in after [:reg :origin]))
+                       (compatible? current sid pair)
+                       (or (nil? before) (= (:reg before) (:reg after)))
+                       (every? #(and (integer? (:id %)) (some? (:version %)))
+                               (if before [before after] [after]))
                        (set? names) (seq names)
                        (every? #(and (string? %)
                                      (= session (second (re-matches #"spindel-([0-9a-f]{32})-\d+" %)))) names))
           (throw (fail ::invalid-plan "Registration or protection does not match" {:sid sid})))
         (if (contains? writes sid)
-          (when-not (and (not (same? before after)) (satisfies? store/ConditionalPublication s)
-                         (store/-can-publish? s)
-                         (store/-includes? s (:version after) (:version before)))
+          (when-not (and (publishable? s) (includes-version? s (:version after) (base-version pair)))
             (throw (fail ::invalid-plan "Cannot verify the recorded publication lineage" {:sid sid})))
-          (when-not (= before after)
+          (when (and before (not= before after))
             (throw (fail ::invalid-plan "A read dependency changed in the record" {:sid sid}))))))))
 
-(defn- observe [k sid {:keys [before after]}]
-  (let [s (store-of k (get-in before [:reg :identity]))]
+(defn- observe [k sid {:keys [before after] :as pair}]
+  (let [s (store-of k (get-in after [:reg :identity]))]
     (try
       (let [actual (head sid s)]
         (cond
           (same? before after) (if (= actual (:version before)) :unchanged :diverged)
-          (store/-includes? s actual (:version after)) :included
-          (= actual (:version before)) :pending
+          (includes-version? s actual (:version after)) :included
+          (= actual (base-version pair)) :pending
           :else :diverged))
       (catch Exception _ :unknown))))
 
 (defn- fresh-entries [{:keys [before after]}]
   ;; Never compare a dead process's numeric IDs with those of a live fork.
-  (let [base (assoc before :id (next-id))]
+  (let [base (when before (assoc before :id (next-id)))]
     {:before base :after (if (same? before after) base (assoc after :id (next-id)))}))
 
 (defn recover!
-  "V18. Call only after physical quiescence, while the old protections
-   remain live. Rebind a trusted journal record to the same physical stores
-   and return a promise of independent holds and per-store observations.
-   Does not dispatch, release old roots or confer a new approval."
-  [root plan]
-  (host! :recover!)
-  (when (engine/derived? root)
-    (throw (fail ::not-a-root "Recovery requires a canonical root" {})))
-  (let [{source :holder current :map} (stores-of root)
-        what [:recover (:order plan)]]
-    (when-not source (throw (fail ::not-an-anchor "Register the recorded stores first" {})))
-    (submit-review!
-     source what
-     (fn []
-       (verify-record! source current plan)
-       (let [entries (update-vals (:entries plan) fresh-entries)]
-         (retain-entries! source entries nil what
-                          (fn [k changes]
-                            {:status :recovered :holder k :changes changes
-                             :roots (retained-roots k entries)
-                             :observations (into {} (for [[sid pair] entries]
-                                                      [sid (observe k sid pair)]))})))))))
+  "V18. Rebind a trusted journal record after physical quiescence, while
+   old protections remain live. Supply :bindings for new registrations.
+   Returns independent holds and per-store observations. Does not dispatch,
+   activate a registration, release old roots or confer a new approval."
+  ([root plan] (recover! root plan {}))
+  ([root plan {:keys [bindings]}]
+   (host! :recover!)
+   (when (engine/derived? root)
+     (throw (fail ::not-a-root "Recovery requires a canonical root" {})))
+   (let [source (or (holder-of root) session-holder)
+         what [:recover (:order plan)]]
+     (submit-review!
+      source what
+      (fn []
+        (verify-record! source (target-map root source) plan bindings)
+        (let [entries (update-vals (:entries plan) fresh-entries)]
+          (retain-entries! source entries bindings what
+                           (fn [k changes]
+                             {:status :recovered :holder k :changes changes
+                              :roots (retained-roots k entries)
+                              :observations (into {} (for [[sid pair] entries]
+                                                       [sid (observe k sid pair)]))}))))))))
 
 (defn- publish-ordered! [stores entries order]
   (loop [published [] todo order]
     (if (empty? todo)
       {:status :landed :published published :remaining []}
       (let [sid (first todo)
-            {:keys [before after]} (get entries sid)
-            prepared (:version after)
-            result (try (store/-publish! (get stores sid) (:version before) prepared)
+            pair (get entries sid)
+            prepared (get-in pair [:after :version])
+            result (try (store/-publish! (get stores sid) (base-version pair) prepared)
                         (catch Throwable t t))]
         (cond
           (= ::store/stale-head result)
@@ -691,52 +724,93 @@
            :error (if (instance? Throwable result) result
                       (fail ::invalid-outcome "Store did not acknowledge the prepared version" {:sid sid}))})))))
 
-(defn- publish-reviewed! [target k {:keys [entries order]}]
-  (let [current (:map (stores-of target))
-        stores (into {} (for [[sid {:keys [before]}] entries]
-                          [sid (store-of k (get-in before [:reg :identity]))]))]
-    (if-not (and (every? (fn [[sid {:keys [before]}]] (= before (get current sid))) entries)
-                 (every? (fn [[sid s]] (= (get-in entries [sid :before :version]) (head sid s))) stores))
+(defn- publish-reviewed! [target k {:keys [entries order]} bindings]
+  (check-bindings! entries bindings)
+  (let [current (target-map target k)
+        stores (into {} (for [[sid {:keys [after]}] entries]
+                          [sid (provider k bindings sid after)]))]
+    (if-not (and (matches-base? entries current)
+                 (every? (fn [[sid s]] (= (base-version (get entries sid)) (head sid s))) stores))
       {:status :conflict :published [] :remaining order}
       (do
-        (doseq [sid order :let [s (get stores sid)]]
-          (when-not (and (satisfies? store/ConditionalPublication s) (store/-can-publish? s))
+        (doseq [sid order]
+          (when-not (publishable? (get stores sid))
             (throw (fail ::unsupported "Store cannot compare and publish a canonical version" {:sid sid}))))
         (let [outcome (publish-ordered! stores entries order)]
           ;; A refresh failure must preserve the known physical outcomes.
-          (if-not (seq (:published outcome))
-            outcome
+          (if (and (seq (:published outcome)) (identical? k (holder-of target)))
             (try
               (refresh-world! target (fn [_ f] (f)))
               outcome
               (catch Throwable t
                 (assoc outcome :refresh-error t
-                       :status (if (= :unknown (:status outcome)) :unknown :incomplete))))))))))
+                       :status (if (= :unknown (:status outcome)) :unknown :incomplete))))
+            outcome))))))
 
 (defn publish!
-  "V13. The host records and authorizes the plan durably, excludes changes
-   to read dependencies and keeps the review open until reconciliation.
-   Returns a promise. An unknown outcome requires checking the backend
-   after physical completion. Never automatically retries a publication."
-  [target ^ChangeSet reviewed approved]
-  (host! :publish!)
-  (when (engine/derived? target)
-    (throw (fail ::not-a-root "Publish only to a canonical root" {})))
-  (let [plan (publication-plan reviewed (:order approved))
-        k (or (holder-of target) (throw (fail ::not-an-anchor "Target needs a holder" {})))
-        result (promise)
-        what [:publish (:order plan)]]
-    (when-not (= approved plan)
-      (throw (fail ::unapproved "Publication plan does not match the retained review" {})))
-    (if-let [id (enter! k what)]
-      (operate! (.-holder reviewed) what (constantly false)
-                #(publish-reviewed! target k plan)
-                (fn [{:keys [value error]}]
-                  (leave! k id)
-                  (deliver result (if error {:status :failed :error error :published [] :remaining (:order plan)}
-                                      value))))
-      (deliver result {:status :failed :error (closed k :publish) :published [] :remaining (:order plan)}))
-    result))
+  "V13. Record and authorize the plan durably. Exclude changes to grants,
+   registrations and read dependencies. Supply :bindings for new registrations.
+   Dispatch does not install them. Keep the promise and the review open
+   until physical completion and reconciliation. Never retries a publication."
+  ([target reviewed approved] (publish! target reviewed approved {}))
+  ([target reviewed approved {:keys [bindings]}]
+   (host! :publish!)
+   (when (engine/derived? target)
+     (throw (fail ::not-a-root "Publish only to a canonical root" {})))
+   (let [plan (publication-plan reviewed (:order approved))]
+     (when-not (= approved plan)
+       (throw (fail ::unapproved "Publication plan does not match the retained review" {})))
+     (submit-target! target reviewed [:publish (:order plan)] {:published [] :remaining (:order plan)}
+                     #(publish-reviewed! target % plan bindings)))))
+
+(defn- activate-reviewed! [root k entries bindings]
+  (check-bindings! entries bindings)
+  (let [current (target-map root k)]
+    (if-not (and (distinct-stores? current entries)
+                 (every? (fn [[sid pair]] (compatible? current sid pair)) entries))
+      :conflict
+      (let [heads (into {} (for [[sid {:keys [after]}] entries
+                                 :let [s (provider k bindings sid after)]]
+                             [sid (head sid s)]))
+            included? (fn [[sid {:keys [before after]}]]
+                        (if (same? before after)
+                          (= (:version before) (heads sid) (get-in current [sid :version]))
+                          (includes-version? (provider k bindings sid after) (heads sid) (:version after))))]
+        (if-not (every? included? entries)
+          :conflict
+          (let [missing (remove #(contains? current %) (keys bindings))
+                writes (into {} (for [sid missing]
+                                  [sid (assoc (get-in entries [sid :after]) :id (next-id) :version (heads sid))]))
+                stores (into {} (for [[sid e] writes] [(get-in e [:reg :identity]) (bindings sid)]))
+                expected (into {} (for [sid (keys entries)] [sid (get current sid)]))]
+            (engine/host-call!
+             root
+             (fn []
+               (let [m (target-map root k)]
+                 (cond
+                   (or (not (distinct-stores? m entries))
+                       (not-every? (fn [[sid e]] (same? e (get m sid))) expected)) :conflict
+                   (empty? writes) :landed
+                   (or (holder-of root) (anchor! k root))
+                   (do (swap! (:state k) accept-bindings stores {})
+                       (commit! root expected writes k)
+                       :landed)
+                   :else :conflict))))))))))
+
+(defn activate!
+  "V13. Only after the host's durable membership decision. Install the new
+   registrations of a retained or recovered review, together, at canonical
+   heads including their results. Already installed registrations are accepted
+   if they match. No backend writes. Returns a promise as for land-in-fork!."
+  [root reviewed {:keys [bindings]}]
+  (host! :activate!)
+  (when (engine/derived? root)
+    (throw (fail ::not-a-root "Activate only in a canonical root" {})))
+  (require-retained! reviewed)
+  (when-not (seq (additions @reviewed))
+    (throw (fail ::invalid-plan "No new registrations to activate" {})))
+  (submit-target! root reviewed [:activate (vec (keys bindings))] {}
+                  (fn [k] {:status (activate-reviewed! root k @reviewed bindings)})))
 
 (defn close!
   "V10: `x` is an anchor (`fork!`, or a world that registered the first store) or its

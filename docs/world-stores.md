@@ -162,7 +162,27 @@ that exact data, including the session, entries, guards and order. Call
 the unchanged dependencies. Every changed registration must support the
 operation before the first move. The backend compares each approved base
 in its writer. A mismatch stops the sequence and leaves earlier successes
-in place. A successful prefix triggers a refresh of the root.
+in place. A successful prefix triggers a refresh of existing root entries.
+
+New registrations need a separate membership decision. Save the authorized
+physical descriptors, grants and adoption intent alongside the plan. Order only
+backend moves. For a new registration at its origin the order omits that name.
+A pure attachment has an empty order.
+
+```clojure
+(def opts {:bindings {"files" files-store}})
+(def plan (stores/publication-plan changes []))
+;; Persist and authorize plan before dispatch.
+(def result @(stores/publish! root changes plan opts))
+;; Reconcile outcomes and commit the host's membership decision durably.
+;; Only then install the chosen registrations in this root.
+@(stores/activate! root changes opts)
+```
+
+Keep grants, guards and registrations stable during dispatch and activation.
+A conflict after a physical success still requires reconciliation. Activation
+checks inclusion and accepts previously installed matching registrations.
+No backend operation grants access or authorizes adoption.
 
 Keep the promise and the retained holder. Record the acknowledged
 `:published` prefix, any `:unknown` store and the `:remaining` order.
@@ -172,8 +192,9 @@ store may already contain the result. A new session must reconstruct
 protection and reconcile the recorded work before releasing roots.
 The host owns the durable journal and establishes that the process and
 outstanding attempts have stopped. Keep the recorded roots protected and
-reopen every registration in a fresh root world. Call
-`@(stores/recover! root recorded-plan)`. The result provides a new
+reopen existing registrations in a fresh root world. Supply authorized
+bindings for new names without installing them. Call
+`@(stores/recover! root recorded-plan opts)` with the same binding keys. The result provides a new
 `:holder`, inspection-only `:changes`, independent `:roots` and per-store
 `:observations`. Record the new roots with `stores/session` before retiring
 the old ones. An included version may have been published by another

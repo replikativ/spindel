@@ -171,3 +171,92 @@
         (finally
           (deliver resume true)
           (doseq [w [source target root]] (close! w)))))))
+
+(deftest registration-recovery-and-activation
+  (doseq [mode [:attach :write :lost :stale :alias]]
+    (testing mode
+      (let [writes? (#{:write :lost :stale} mode)
+            calls (atom 0)
+            a (fake/fake-store :late (fn [event]
+                                       (when (= :publish event) (swap! calls inc))
+                                       (when (and (= mode :lost) (= event :published))
+                                         (throw (ex-info "Reply lost" {})))))
+            root (sp/world)
+            source (stores/fork! root)
+            opts {:bindings {:late a}}]
+        (try
+          (stores/register! source :late a)
+          (when writes? (add! source :late :peer))
+          (let [{:keys [changes holder]} (result (stores/retain! (stores/changes source)))
+                order (if writes? [:late] [])
+                plan (stores/publication-plan changes order)]
+            (try
+              (close! source)
+              (is (thrown? Exception (stores/publication-plan changes (if writes? [] [:late]))))
+              (is (= :failed (:status (result (stores/publish! root changes plan)))))
+              (is (= :failed (:status (result (stores/recover! root plan)))))
+              (is (= :failed (:status (result (stores/recover! root (update-in plan [:entries :late] dissoc :before) opts)))))
+              (when writes?
+                (is (= :conflict (:status (result (stores/activate! root changes opts))))))
+              (when (= mode :stale) (fake/app-write! a :human))
+              (let [outcome (result (stores/publish! root changes plan opts))]
+                (is (= (case mode :lost :unknown :stale :conflict :landed) (:status outcome)))
+                (is (= (if (= mode :write) [:late] []) (:published outcome)))
+                (when (= mode :lost) (is (= :late (:unknown outcome)))))
+              (is (empty? (stores/versions root)))
+              (let [recovered (result (stores/recover! root plan opts))]
+                (try
+                  (is (= :recovered (:status recovered)))
+                  (is (= {:late (if (= mode :stale) :diverged :included)} (:observations recovered)))
+                  (is (nil? (get-in @(:changes recovered) [:late :before])))
+                  (is (empty? (stores/versions root)))
+                  (is (nil? (stores/holder root)))
+                  (close! holder)
+                  (fake/collect! a)
+                  (when (= mode :alias) (stores/register! root :other a))
+                  (if (#{:alias :stale} mode)
+                    (is (= :conflict (:status (result (stores/activate! root (:changes recovered) opts)))))
+                    (do
+                      (dotimes [_ 2]
+                        (is (= :landed (:status (result (stores/activate! root (:changes recovered) opts))))))
+                      (is (= (if writes? #{:peer} #{}) (stores/view-in root :late identity)))
+                      (let [again (result (stores/recover! root plan opts))]
+                        (is (= :recovered (:status again)))
+                        (close! (:holder again)))))
+                  (finally (close! (:holder recovered)))))
+              (finally (close! holder))))
+          (finally (close! source)
+                   (if (stores/holder root) (close! root) (sp/release-world! root))))
+        (is (= (if (#{:write :lost} mode) 1 0) @calls))
+        (is (empty? (fake/private-branches a)))))))
+
+(deftest prepare-root-and-publish-mixed-review
+  (let [root (sp/world)
+        a (fake/fake-store :a)
+        b (fake/fake-store :b)
+        c (fake/fake-store :c)
+        _ (stores/register! root :a a)
+        source (stores/fork! root)
+        opts {:bindings {:b b :c c}}]
+    (try
+      (stores/register! source :b b)
+      (stores/register! source :c c)
+      (add! source :a :helper)
+      (add! source :b :helper)
+      (fake/app-write! a :human)
+      (fake/app-write! b :human)
+      (let [{:keys [changes holder]} (result (stores/prepare! (stores/changes source) root combine! opts))
+            plan (stores/publication-plan changes [:a :b])]
+        (try
+          (close! source)
+          (is (= #{:human} (stores/view-in root :a identity)))
+          (is (= (store/-head b) (get-in @changes [:b :after :reg :origin])))
+          (is (= {:status :landed :published [:a :b] :remaining []}
+                 (result (stores/publish! root changes plan opts))))
+          (is (= #{:a} (set (keys (stores/versions root)))))
+          (is (= {:status :landed} (result (stores/activate! root changes opts))))
+          (doseq [sid [:a :b]] (is (= #{:human :helper} (stores/view-in root sid identity))))
+          (is (= #{} (stores/view-in root :c identity)))
+          (finally (close! holder))))
+      (finally (close! source) (close! root)))
+    (is (every? empty? (map fake/private-branches [a b c])))))
