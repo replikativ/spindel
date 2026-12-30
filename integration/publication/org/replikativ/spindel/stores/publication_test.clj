@@ -145,9 +145,9 @@
 
 (defn- merge-files!
   "This fixture allows independent edits to a known set of existing files."
-  [{:keys [before after target writer]}]
+  [{:keys [before origin after target writer]}]
   (doseq [file ["bus" "walk" "human"]
-          :let [old (read-file before file)
+          :let [old (read-file (or before origin) file)
                 proposal (read-file after file)
                 current (read-file target file)]
           :when (not= old proposal)]
@@ -179,10 +179,7 @@
              (is (= :landed (:status @(stores/land-in-fork! workspace changes))))
              (finally (close! holder))))
          (put-file! c "human" "H")
-         (let [resolve! (fn [{:keys [writer after]}]
-                          (doseq [file ["bus" "walk"]]
-                            (put-file! writer file (read-file after file))))
-               {:keys [changes holder]} @(stores/prepare! (stores/changes workspace) root resolve! opts)
+         (let [{:keys [changes holder]} @(stores/prepare! (stores/changes workspace) root merge-files! opts)
                plan (edn/read-string (pr-str (stores/publication-plan changes [:files])))]
            (try
              (close! workspace)
@@ -202,3 +199,24 @@
            (doseq [w [a b workspace]] (close! w))
            (if (stores/holder root) (close! root) (sp/release-world! root))))
        (is (empty? (stores/leftovers store)))))))
+
+(deftest conflicting-edits-on-a-late-registration
+  (db
+   (fn [c]
+     (repo/init! c)
+     (doseq [file ["bus" "walk" "human"]] (put-file! c file "base"))
+     (let [root (sp/world)
+           store (y/world-store (gs/create c))
+           workspace (stores/fork! root)]
+       (try
+         (stores/register! workspace :files store)
+         (write! workspace :files #(put-file! % "bus" "helper"))
+         (put-file! c "bus" "human")
+         (let [original (stores/changes workspace)
+               result @(stores/prepare! original root merge-files! {:bindings {:files store}})]
+           (is (= :failed (:status result)))
+           (is (= "bus" (:file (ex-data (:error result)))))
+           (is (= "helper" (stores/view-change original :files :after #(read-file % "bus"))))
+           (is (= "human" (read-file @c "bus")))
+           (is (empty? (stores/versions root))))
+         (finally (close! workspace) (sp/release-world! root)))))))

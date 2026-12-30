@@ -208,12 +208,13 @@ and approving a new review.
 ```clojure
 (def prepared
   @(stores/prepare! chosen target
-                    (fn [{:keys [sid before after target writer]}]
-                      (resolve! sid before after target writer))))
+                    (fn [{:keys [sid before origin after target writer]}]
+                      (resolve! sid (or before origin) after target writer))))
 ```
 
-Here the application's `resolve!` reads the original base (nil for a new
-registration), proposal and current target. It writes to a private branch of
+Here the application's `resolve!` reads the original base, proposal and
+current target. A new registration has nil `:before` and an `:origin` view
+of the original canonical version for detecting overlapping edits. It writes to a private branch of
 the target and throws on unresolved conflicts. Each moved entry needs a
 resolver. For an exact match Spindel carries the proposed version unless
 requested in `:merge`, a set of names in the optional fourth argument.

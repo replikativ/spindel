@@ -669,13 +669,15 @@
                   (with-root! k identity
                     #(store/-attempt! s % version
                                       (fn [writer]
-                                        (resolve! {:sid sid :writer writer :before old
-                                                   :after proposed :target target})))))
+                                        (resolve! (cond-> {:sid sid :writer writer :before (when before old)
+                                                           :after proposed :target target}
+                                                    (nil? before) (assoc :origin old)))))))
         views (fn [old]
                 (store/-view original (:version after)
                              (fn [proposed] (store/-view s version #(attempt old proposed %)))))]
     (swap! (:state k) holder/add-store identity s)
-    (let [[v _] (if before (store/-view original (:version before) views) (views nil))]
+    (let [original-base (if before (:version before) (get-in after [:reg :origin]))
+          [v _] (store/-view original original-base views)]
       {:before (when (:id base) base)
        :after {:id (next-id) :reg reg :version v}})))
 
@@ -683,7 +685,8 @@
   "V16. Prepare a new independently retained review against one target snapshot.
    For a moved entry (or a sid named in :merge), resolve! takes a map of :sid,
    immutable views :before (nil for a new registration), :after, :target and a
-   private :writer at the target. Throw to refuse. A changed read guard conflicts.
+   private :writer at the target. A new registration adds an :origin view of
+   its original canonical version. Throw to refuse. A changed read guard conflicts.
    Supply :bindings as for land-in-fork!. Returns a promise as for retain! or
    {:status :conflict}. Keep all providers open through holder deletion."
   ([reviewed target resolve!] (prepare! reviewed target resolve! {}))

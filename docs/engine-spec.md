@@ -3130,7 +3130,8 @@ that needs another mutable thing needs a change of this specification first.
     absent, preserve the absence comparison and use a target provider as in V12.
 
   The resolver receives immutable before (if present), proposed and target views,
-  and the writer. It must throw to refuse. The result protects its target base
+  and the writer. For a new registration there is no entry before. Its proposed
+  origin view supplies a common base for detecting overlapping edits. It must throw to refuse. The result protects its target base
   through V7. A resolver need not preserve the proposal's history. Keep the original
   review separately if it is still needed.
 
