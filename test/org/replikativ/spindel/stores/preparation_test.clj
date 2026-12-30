@@ -407,9 +407,9 @@
   (let [root (sp/world)
         contexts (atom #{})
         _ (stores/set-access-check! root
-                                   (fn [{:keys [sid operation operation-context]}]
-                                     (when (= sid :guard) (swap! contexts conj operation-context))
-                                     (or (not= :guard sid) (= :read operation))))
+                                    (fn [{:keys [sid operation operation-context]}]
+                                      (when (= sid :guard) (swap! contexts conj operation-context))
+                                      (or (not= :guard sid) (= :read operation))))
         _ (stores/register! root :guard (fake/fake-store :guard))
         store (fake/fake-store :late)
         source (stores/fork! root)

@@ -340,7 +340,7 @@
             deps (keep (get-in state [::stores :dependencies] {}) (concat changed exclude))
             membership (get-in state [::stores :membership])]
         (engine/with-invalidations initialized
-                                   (cond-> deps (and (seq exclude) membership) (conj membership)))))))
+          (cond-> deps (and (seq exclude) membership) (conj membership)))))))
 
 (defn- construct!
   "In one item of world. The child's holder has already entered its parent."
