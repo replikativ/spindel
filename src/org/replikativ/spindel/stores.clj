@@ -197,11 +197,16 @@
 (defn- head [sid store]
   (or (store/-head store) (throw (fail ::no-version "The canonical branch has no version" {:sid sid}))))
 
-(defn- new-branch! "V8, V9: records a new name in `k` and makes the branch at `version`." [k identity store version]
+(defn- with-root!
+  "Record the root before dispatch. A definite collision grants no ownership."
+  [k identity reserve]
   (let [branch (branch-name)]
     (swap! (:state k) holder/note-branch identity branch)
-    (store/-branch! store branch version)
-    branch))
+    (let [result (reserve branch)]
+      (when (= ::store/root-exists result)
+        (swap! (:state k) update-in [:branches identity] disj branch)
+        (throw (fail ::store/root-exists "Private root already exists" {:root branch})))
+      result)))
 
 (defn- commit-registration!
   "One item of `world`: it gets the entry, and `k` as its holder if it has none. ::done, or why not."
@@ -288,22 +293,318 @@
         {:keys [reg version]} (or (get map sid) (throw (unknown sid)))]
     (operate-and-wait! holder [:view sid] #(store/-view (store-of holder (:identity reg)) version f))))
 
+;; A change set borrows the source holder. Dereferencing it gives just the
+;; reviewed data. Later writes in the source do not change this value.
+(deftype ChangeSet [holder entries]
+  clojure.lang.IDeref
+  (deref [_] entries))
+
+(defn changes
+  "V11. Freeze changes in an anchor relative to its fork, optionally requiring
+   unmodified sids as read dependencies. Keep the source open until admission."
+  ([world] (changes world []))
+  ([world unchanged]
+   (host! :changes)
+   (let [{:keys [holder base map]} (stores-of world)]
+     (when-not (and holder (engine/derived? world) (= (engine/world-id world) (:world @(:state holder))))
+       (throw (fail ::not-an-anchor "Review a stores/fork! anchor" {})))
+     (let [guards (set unchanged)]
+       (doseq [sid guards]
+         (when-not (and (contains? base sid) (same? (base sid) (map sid)))
+           (throw (fail ::invalid-guard "A dependency must be inherited and unchanged" {:sid sid}))))
+       (ChangeSet. holder
+                   (into {} (for [[sid after] map
+                                  :let [before (base sid)]
+                                  :when (or (contains? guards sid) (not (same? before after)))]
+                              [sid {:before before :after after}])))))))
+
+(defn select-changes
+  "Choose changed sids for one decision. All unchanged dependencies follow."
+  [^ChangeSet reviewed sids]
+  (let [selected (set sids)]
+    (doseq [sid selected]
+      (when-not (contains? @reviewed sid) (throw (unknown sid))))
+    (ChangeSet. (.-holder reviewed)
+                (into {} (filter (fn [[sid {:keys [before after]}]]
+                                   (or (contains? selected sid) (same? before after)))) @reviewed))))
+
+(defn- matches-base? [entries current]
+  (every? (fn [[sid {:keys [before]}]] (same? before (get current sid))) entries))
+
+(defn- protect! [source k entries]
+  ;; Check support for the whole set before the first allocation. An
+  ;; independent holder must be able to remove its roots without its source.
+  (let [stores (into {} (for [[sid {:keys [reg]}] entries
+                              :let [s (store-of source (:identity reg))]]
+                          (do (when-not (satisfies? store/Retainable s)
+                                (throw (fail ::unsupported "Store cannot retain a version" {:sid sid})))
+                              [sid s])))]
+    (doseq [[sid {:keys [reg version]}] entries]
+      (let [identity (:identity reg)
+            s (stores sid)]
+        (when-not (identical? source k)
+          (swap! (:state k) holder/add-store identity s))
+        (with-root! k identity #(store/-retain! s % version))))))
+
+(defn- retain-entries! [source entries what finish]
+  (let [k (child-of! session-holder {:unanchored? true})
+        id (enter! k what)]
+    (try
+      (protect! source k (update-vals entries :after))
+      (finish k (ChangeSet. k entries))
+      (catch Throwable t
+        (refused! k)
+        (throw t))
+      (finally (leave! k id)))))
+
+(defn- retained-roots [k entries]
+  (let [branches (:branches @(:state k))]
+    (update-vals entries #(get branches (get-in % [:after :reg :identity])))))
+
+(defn- submit-review! [source what run]
+  (let [result (promise)]
+    (operate! source what (constantly false) run
+              (fn [{:keys [value error]}]
+                (deliver result (if error {:status :failed :error error} value))))
+    result))
+
+(defn retain!
+  "V15. Returns a promise of {:status :retained :holder k :changes reviewed}
+   or {:status :failed :error t}. Close k when the review and all its parts
+   are done. Keep the underlying stores open until k has been deleted."
+  [^ChangeSet reviewed]
+  (host! :retain!)
+  (let [source (.-holder reviewed)
+        what [:retain (vec (keys @reviewed))]]
+    (submit-review! source what
+                    #(retain-entries! source @reviewed what
+                                      (fn [k changes] {:status :retained :holder k :changes changes})))))
+
+(defn view-change
+  "Read one side (:before or :after) of a review through its holder."
+  [^ChangeSet reviewed sid side f]
+  (host! :view-change)
+  (when-not (#{:before :after} side)
+    (throw (fail ::invalid-side "Expected :before or :after" {:side side})))
+  (let [k (.-holder reviewed)
+        {:keys [reg version]} (or (get-in @reviewed [sid side]) (throw (unknown sid)))]
+    (operate-and-wait! k [:view-change sid side]
+                       #(store/-view (store-of k (:identity reg)) version f))))
+
+(defn- adopt! [target k entries]
+  ;; Preflight avoids unnecessary roots. Only the second comparison decides
+  ;; success. The host item keeps the comparison and update together, even
+  ;; when the same change set has already landed elsewhere.
+  (if-not (matches-base? entries (:map (stores-of target)))
+    :conflict
+    (let [writes (into {} (for [[sid {:keys [before after]}] entries
+                                :when (not (same? before after))]
+                            [sid after]))]
+      (protect! k k writes)
+      (engine/host-call!
+       target
+       (fn []
+         (if (matches-base? entries (:map (stores-of target)))
+           (do (engine/swap-world! target update-in [::stores :map] merge writes)
+               :landed)
+           :conflict))))))
+
+(defn land-in-fork!
+  "V12 for shared registrations. Returns a promise of {:status :landed},
+   {:status :conflict} or {:status :failed :error t}. Neither a timeout nor
+   closing the source cancels an admitted operation. Never publishes a head."
+  [target ^ChangeSet reviewed]
+  (host! :land-in-fork!)
+  (when-not (engine/derived? target)
+    (throw (fail ::root "Canonical publication is a different operation" {})))
+  (when (some (comp nil? :before val) @reviewed)
+    (throw (fail ::unsupported "Landing new registrations is unsupported" {})))
+  (let [k (or (holder-of target) (throw (fail ::not-an-anchor "Target needs a holder" {})))
+        result (promise)
+        what [:land (vec (keys @reviewed))]]
+    (if-let [id (enter! k what)]
+      (operate! (.-holder reviewed) what (constantly false)
+                #(adopt! target k @reviewed)
+                (fn [{:keys [value error]}]
+                  (leave! k id)
+                  (deliver result (if error {:status :failed :error error} {:status value}))))
+      (deliver result {:status :failed :error (closed k :land)}))
+    result))
+
+;; Keep the world calls on the coordinator. Only the head reads are store
+;; operations. Publication already holds admission for its entire refresh.
+(defn- refresh-world! [world read-heads]
+  (loop [n 0]
+    (let [{entries :map holder :holder} (stores-of world)
+          heads (when holder
+                  (read-heads holder
+                              #(into {} (for [[sid {:keys [reg]}] entries]
+                                          [sid (head sid (store-of holder (:identity reg)))]))))
+          new (into {} (for [[sid version] heads :when (not= version (:version (entries sid)))]
+                         [sid (assoc (entries sid) :id (next-id) :version version)]))]
+      (cond (or (empty? new) (commit! world entries new)) (update-vals (:map (stores-of world)) :version)
+            (< n contentions) (recur (inc n))
+            :else (throw (fail ::contention "Others changed the world's stores each time" {:op :refresh!}))))))
+
 (defn refresh!
   "V14: sets the entries of the root world `world` to the present heads of their
    canonical branches, and returns its versions. The heads are read one after another."
   [world]
   (host! :refresh!)
   (when (engine/derived? world) (throw (fail ::not-a-root "Only a root world follows the canonical branches" {})))
-  (loop [n 0]
-    (let [{:keys [map holder]} (stores-of world)
-          heads (when holder
-                  (operate-and-wait! holder [:refresh]
-                                     #(into {} (for [[sid {:keys [reg]}] map] [sid (head sid (store-of holder (:identity reg)))]))))
-          new (into {} (for [[sid version] heads :when (not= version (:version (map sid)))]
-                         [sid (assoc (map sid) :id (next-id) :version version)]))]
-      (cond (or (empty? new) (commit! world map new)) (versions world)
-            (< n contentions) (recur (inc n))
-            :else (throw (fail ::contention "Others changed the world's stores each time" {:op :refresh!}))))))
+  (refresh-world! world #(operate-and-wait! %1 [:refresh] %2)))
+
+(defn publication-plan
+  "V13. Freeze the order and exact entries to authorize and record before
+   canonical publication. Only retained reviews of shared registrations."
+  [^ChangeSet reviewed order]
+  (host! :publication-plan)
+  (let [entries @reviewed
+        writes (into #{} (keep (fn [[sid {:keys [before after]}]]
+                                 (when-not (same? before after) sid))) entries)
+        k (.-holder reviewed)]
+    (when-not (and (nil? (:world @(:state k))) (:anchor-done? @(:state k)))
+      (throw (fail ::not-retained "Retain the change set before publication" {})))
+    (when-not (and (vector? order) (seq writes) (= writes (set order)) (= (count writes) (count order)))
+      (throw (fail ::invalid-order "Order each changed store exactly once" {})))
+    (doseq [[sid {:keys [before after]}] entries]
+      (when-not (and before (= (:reg before) (:reg after)))
+        (throw (fail ::unsupported "Publishing a new registration is unsupported" {:sid sid}))))
+    {:session session :entries entries :order order :roots (retained-roots k entries)}))
+
+(defn- verify-record! [source current {:keys [entries order session roots]}]
+  (when-not (and (string? session) (re-matches #"[0-9a-f]{32}" session)
+                 (map? entries) (map? roots) (= (set (keys entries)) (set (keys roots)))
+                 (vector? order) (seq order) (= (count order) (count (set order)))
+                 (every? #(contains? entries %) order))
+    (throw (fail ::invalid-plan "Incomplete publication record" {})))
+  (let [writes (set order)]
+    (doseq [[sid {:keys [before after]}] entries]
+      (let [identity (get-in before [:reg :identity])
+            s (store-of source identity)
+            names (get roots sid)]
+        (when-not (and identity s (= identity (get-in current [sid :reg :identity]))
+                       (= (:reg before) (:reg after))
+                       (every? #(and (integer? (:id %)) (some? (:version %))) [before after])
+                       (set? names) (seq names)
+                       (every? #(and (string? %)
+                                     (= session (second (re-matches #"spindel-([0-9a-f]{32})-\d+" %)))) names))
+          (throw (fail ::invalid-plan "Registration or protection does not match" {:sid sid})))
+        (if (contains? writes sid)
+          (when-not (and (not (same? before after)) (satisfies? store/ConditionalPublication s)
+                         (store/-can-publish? s)
+                         (store/-includes? s (:version after) (:version before)))
+            (throw (fail ::invalid-plan "Cannot verify the recorded publication lineage" {:sid sid})))
+          (when-not (= before after)
+            (throw (fail ::invalid-plan "A read dependency changed in the record" {:sid sid}))))))))
+
+(defn- observe [k sid {:keys [before after]}]
+  (let [s (store-of k (get-in before [:reg :identity]))]
+    (try
+      (let [actual (head sid s)]
+        (cond
+          (same? before after) (if (= actual (:version before)) :unchanged :diverged)
+          (store/-includes? s actual (:version after)) :included
+          (= actual (:version before)) :pending
+          :else :diverged))
+      (catch Exception _ :unknown))))
+
+(defn- fresh-entries [{:keys [before after]}]
+  ;; Never compare a dead process's numeric IDs with those of a live fork.
+  (let [base (assoc before :id (next-id))]
+    {:before base :after (if (same? before after) base (assoc after :id (next-id)))}))
+
+(defn recover!
+  "V18. Call only after physical quiescence, while the old protections
+   remain live. Rebind a trusted journal record to the same physical stores
+   and return a promise of independent holds and per-store observations.
+   Does not dispatch, release old roots or confer a new approval."
+  [root plan]
+  (host! :recover!)
+  (when (engine/derived? root)
+    (throw (fail ::not-a-root "Recovery requires a canonical root" {})))
+  (let [{source :holder current :map} (stores-of root)
+        what [:recover (:order plan)]]
+    (when-not source (throw (fail ::not-an-anchor "Register the recorded stores first" {})))
+    (submit-review!
+     source what
+     (fn []
+       (verify-record! source current plan)
+       (let [entries (update-vals (:entries plan) fresh-entries)]
+         (retain-entries! source entries what
+                          (fn [k changes]
+                            {:status :recovered :holder k :changes changes
+                             :roots (retained-roots k entries)
+                             :observations (into {} (for [[sid pair] entries]
+                                                      [sid (observe k sid pair)]))})))))))
+
+(defn- publish-ordered! [stores entries order]
+  (loop [published [] todo order]
+    (if (empty? todo)
+      {:status :landed :published published :remaining []}
+      (let [sid (first todo)
+            {:keys [before after]} (get entries sid)
+            prepared (:version after)
+            result (try (store/-publish! (get stores sid) (:version before) prepared)
+                        (catch Throwable t t))]
+        (cond
+          (= ::store/stale-head result)
+          {:status (if (seq published) :incomplete :conflict) :published published :remaining todo}
+
+          (= prepared result)
+          (recur (conj published sid) (subvec todo 1))
+
+          :else
+          {:status :unknown :published published :unknown sid :remaining (subvec todo 1)
+           :error (if (instance? Throwable result) result
+                      (fail ::invalid-outcome "Store did not acknowledge the prepared version" {:sid sid}))})))))
+
+(defn- publish-reviewed! [target k {:keys [entries order]}]
+  (let [current (:map (stores-of target))
+        stores (into {} (for [[sid {:keys [before]}] entries]
+                          [sid (store-of k (get-in before [:reg :identity]))]))]
+    (if-not (and (every? (fn [[sid {:keys [before]}]] (= before (get current sid))) entries)
+                 (every? (fn [[sid s]] (= (get-in entries [sid :before :version]) (head sid s))) stores))
+      {:status :conflict :published [] :remaining order}
+      (do
+        (doseq [sid order :let [s (get stores sid)]]
+          (when-not (and (satisfies? store/ConditionalPublication s) (store/-can-publish? s))
+            (throw (fail ::unsupported "Store cannot compare and publish a canonical version" {:sid sid}))))
+        (let [outcome (publish-ordered! stores entries order)]
+          ;; A refresh failure must preserve the known physical outcomes.
+          (if-not (seq (:published outcome))
+            outcome
+            (try
+              (refresh-world! target (fn [_ f] (f)))
+              outcome
+              (catch Throwable t
+                (assoc outcome :refresh-error t
+                       :status (if (= :unknown (:status outcome)) :unknown :incomplete))))))))))
+
+(defn publish!
+  "V13. The host records and authorizes the plan durably, excludes changes
+   to read dependencies and keeps the review open until reconciliation.
+   Returns a promise. An unknown outcome requires checking the backend
+   after physical completion. Never automatically retries a publication."
+  [target ^ChangeSet reviewed approved]
+  (host! :publish!)
+  (when (engine/derived? target)
+    (throw (fail ::not-a-root "Publish only to a canonical root" {})))
+  (let [plan (publication-plan reviewed (:order approved))
+        k (or (holder-of target) (throw (fail ::not-an-anchor "Target needs a holder" {})))
+        result (promise)
+        what [:publish (:order plan)]]
+    (when-not (= approved plan)
+      (throw (fail ::unapproved "Publication plan does not match the retained review" {})))
+    (if-let [id (enter! k what)]
+      (operate! (.-holder reviewed) what (constantly false)
+                #(publish-reviewed! target k plan)
+                (fn [{:keys [value error]}]
+                  (leave! k id)
+                  (deliver result (if error {:status :failed :error error :published [] :remaining (:order plan)}
+                                      value))))
+      (deliver result {:status :failed :error (closed k :publish) :published [] :remaining (:order plan)}))
+    result))
 
 (defn close!
   "V10: `x` is an anchor (`fork!`, or a world that registered the first store) or its
@@ -383,7 +684,7 @@
               :view #(store/-view store version f)
               :write (do (when-not (engine/derived? world)
                            (throw (fail ::root "A root world follows the canonical branches and does not write (V13)" {:sid sid})))
-                         #(store/-write! store (new-branch! holder identity store version) f)))]
+                         (fn [] (with-root! holder identity #(store/-attempt! store % version f)))))]
     [entry
      (fn [resolve _]
        (let [cancelled? (volatile! false)]

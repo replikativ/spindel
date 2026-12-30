@@ -3020,6 +3020,18 @@ that needs another mutable thing needs a change of this specification first.
   once more, and refuse. Each publication is atomic, several together are not: if one is refused after another landed, or the target does not take
   an entry, the outcome is *incomplete* and names what landed and what is owed. Nothing is undone.
   The rest is a change set, to be prepared again or dropped.
+  The JVM implementation accepts shared registrations only. Call
+  `publication-plan` on retained changes with an explicit vector ordering
+  every changed sid once. Persist and authorize that data, including the
+  session and read dependencies, before calling `publish!` with the root,
+  retained changes and approved plan. Only the host can serialize changes
+  to unchanged dependencies across a sequence of backend comparisons.
+  Each changed store must advertise an atomic expected-head operation.
+  A stale comparison leaves that store in `:remaining`. A lost reply lists
+  the uncertain sid separately in `:unknown`. The `:published` vector
+  contains only acknowledged successes. Recovery must reconcile unknowns
+  and refresh the root before resuming. Never retry a whole plan blindly
+  or close the retained holder while recovery might still need it.
 - **V14 – refresh.** `refresh!` sets entries of a root world to heads of the canonical branches. It
   reads the heads and commits if the entries are still those it saw, else it reads again, up to a number of
   contentions as in V4; after a publication, giving up leaves the landing incomplete. An
@@ -3068,6 +3080,13 @@ that needs another mutable thing needs a change of this specification first.
   recorded (V13). To go on with a recorded change set, it retains it first, in its new session:
   until the host removes them, the old session's branches protect it in place of a holder, V17 holds for them, and
   nothing removes them meanwhile. The layer removes none on its own.
+  The JVM publication plan records the exact root names per sid. After
+  establishing that the old operation cannot still run, the host calls
+  `recover!` with a freshly registered root and the recorded plan. Require
+  the same physical identities. Bind fresh entry IDs and acquire new holds
+  before reporting observations. Recovery neither publishes nor authorizes
+  reuse of the old approval. Inclusion concerns history only. A guard that
+  has advanced is divergent, even when it still contains the old version.
 - **Application state.** The host's `init-state` and its changes of the whole state keep the layer's
   fields.
 

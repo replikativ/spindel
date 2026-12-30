@@ -22,6 +22,15 @@
           value (f content)]
       (at :viewed)
       value))
+  (-attempt! [this root base f]
+    (store/-branch! this root base)
+    (store/-write! this root f))
+  (-remove! [_ branches]
+    (doseq [b branches] (at :remove) (swap! state update :branches dissoc b))
+    (at :removed))
+  (-branches [_] (keys (:branches @state)))
+
+  store/PrivateBranches
   (-branch! [_ branch version]
     (at :branch)
     (when-not (get-in @state [:content version]) (throw (store/gone version)))
@@ -36,11 +45,7 @@
       (when-not (get-in @state [:branches branch]) (throw (ex-info "The branch was removed under a write" {:type ::removed})))
       (let [version (get-in (swap! state new-version branch @handle) [:branches branch])]
         (at :written)
-        [version value])))
-  (-remove! [_ branches]
-    (doseq [b branches] (at :remove) (swap! state update :branches dissoc b))
-    (at :removed))
-  (-branches [_] (keys (:branches @state))))
+        [version value]))))
 
 (defn fake-store
   ([id] (fake-store id (fn [_])))

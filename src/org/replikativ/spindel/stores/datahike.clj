@@ -6,6 +6,7 @@
    `view` gets the immutable database, `write` a connection to the private branch."
   (:require [datahike.api :as d]
             [datahike.versioning :as versioning]
+            [datahike.store :as ds]
             [org.replikativ.spindel.stores.store :as store]))
 
 (set! *warn-on-reflection* true)
@@ -65,6 +66,18 @@
   (-view [_ version f]
     (let [db (database conn version)]
       (try (f db) (catch Throwable t (throw (if (node-missing? db t) (store/gone version t) t))))))
+  (-attempt! [this root base f]
+    (if (try (store/-branch! this root base) true
+             (catch Exception e
+               (if (cause? e #(= :branch-already-exists (:type %))) false (throw e))))
+      (store/-write! this root f)
+      ::store/root-exists))
+  (-remove! [_ branches]
+    (let [there (versioning/branches conn)]
+      (run! #(versioning/delete-branch! conn %) (filter there (map keyword branches)))))
+  (-branches [_] (map #(if (keyword? %) (subs (str %) 1) (str %)) (versioning/branches conn)))
+
+  store/PrivateBranches
   (-branch! [_ branch version]
     (database conn version)
     (versioning/branch! conn version (keyword branch)))
@@ -75,11 +88,7 @@
            (when-not (descends? own version before)
              (throw (store/incomplete :history "The branch lost the version it began with" {:before before :after version})))
            [version value])
-        #(release! own))))
-  (-remove! [_ branches]
-    (let [there (versioning/branches conn)]
-      (run! #(versioning/delete-branch! conn %) (filter there (map keyword branches)))))
-  (-branches [_] (map #(if (keyword? %) (name %) (str %)) (versioning/branches conn))))
+        #(release! own)))))
 
 (defn datahike-store
   "The database that `conn` is connected to, `conn`'s branch being the canonical one. The
@@ -90,4 +99,4 @@
         refuse! (fn [why message] (throw (ex-info message {:type :org.replikativ.spindel.stores/unsupported :why why})))]
     (when (false? commit-graph?) (refuse! :commit-graph "A database without a commit graph cannot open old versions"))
     (when-not (= :self (:backend writer :self)) (refuse! :writer "Only a writer in this process says when a branch is written"))
-    (->DatahikeStore [:datahike (:id store) (or branch :db)] conn)))
+    (->DatahikeStore [:datahike (ds/canonical-store-id (:store @conn) store) (or branch :db)] conn)))
