@@ -2305,14 +2305,17 @@ the lineage of every world object, live or released and uncollected; a
 publication's basis until `dispose`; instances through the shared basis
 lineage), **or** at its fork's finish if it is unshared: the fork is released,
 its metadata is closed, and it has no pending work (ingress, callbacks,
-ready/resume/start/cleanup queues), no queued cleanup and no armed resource.
+ready/resume/start/cleanup queues) and no unretired run. A cancelled
+resource can still owe an acknowledgement (T15). Retiring its run (T13)
+can consult inherited rows. A discarded unborn instance
+abandons its copied runs (E4).
 Deriving a world from a fork (a fork of it, an instance of its basis) marks the
 fork's token shared; shared is sticky (conservative), so a shared token ends
 only when unreachable. A finished world resolves no inherited row again:
-released worlds refuse host items (T21), and finish requires no slice or armed
-resource. When a token ends, its owner prunes the versions it listed (as a
-completion item under the owner's gate); a version stays while any live token
-covers its range.
+released worlds refuse host items (T21), and finish leaves no run to retire.
+When a token ends, its owner prunes the versions it listed (as a completion
+item under the owner's gate). A version stays while any live token covers
+its range.
 
 **Mode (Q3, decided):** a fork is **frozen**: untouched reads see the
 fork-time basis. Computations in `W′` are always local. Following forks are
