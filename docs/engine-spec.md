@@ -2962,6 +2962,9 @@ that needs another mutable thing needs a change of this specification first.
   `init-state` installs the holder and the store map with which it begins, its *base*. That
   is the map of the cut, in which the host can replace entries by others of the same
   registration, with a retained version (V15); the holder makes a branch at them before the fork.
+  Replacement of an inherited checkpoint at birth invalidates any inherited
+  V3 dependency on that entry in the child, before a body or host caller
+  can observe the child. The parent stays unchanged.
   Any other derived world has the holder and base it copied. A world without a holder
   becomes an anchor with its first entry, in the same commit, with an empty base and the session's
   holder as parent.

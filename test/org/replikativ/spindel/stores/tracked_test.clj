@@ -207,3 +207,21 @@
         (fake/app-write! s :canonical)
         (with-redefs [engine/invalidate-state! (constantly nil)] (stores/refresh! root))
         (is (not= (stores/view-in root :s identity) (value q)))))))
+
+(deftest a-replaced-entry-at-the-cut-invalidates-inherited-reads
+  (let [root (sp/world) s (fake/fake-store :s)
+        _ (stores/register! root :s s)
+        q (sp/with-world root (sp/spin (stores/query :s identity)))
+        _ (is (= #{} (value q)))
+        _ (fake/app-write! s :child)
+        v (store/-head s)
+        ;; The canonical branch protects both versions throughout this
+        ;; engine-level test. V9 supplies separate retention on restoration.
+        init (fn [state _]
+               (let [path [::stores/stores :map :s]
+                     entry (assoc (get-in state path) :id ::replacement :version v)
+                     dep (get-in state [::stores/stores :dependencies :s])]
+                 (engine/with-invalidations (assoc-in state path entry) [dep])))
+        child (sp/fork! root {:init-state init})]
+    (is (= #{:child} (value (sp/in-world child q))))
+    (is (= #{} (value q)))))

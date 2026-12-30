@@ -11807,6 +11807,17 @@
           (if (= :org.replikativ.spindel.core/threw tag) (throw x) x))))
     (host-call! w f)))
 
+#?(:clj
+   (do
+     (deftype ^:no-doc InitialState [state deps])
+
+     (defn ^:no-doc with-invalidations
+       "Pure result for a layer's host-fork init-state. V9 may replace
+        inherited entries. Invalidate exactly their existing dependencies
+        in the child before it can serve reads or resume inherited bodies."
+       [state deps]
+       (if-let [ds (not-empty (vec deps))] (InitialState. state ds) state))))
+
 (defn- fork-host-item!
   "D3, the host fork item of `w` with its default owner (`fork!`), under
    `w`'s gate. In order:
@@ -11838,6 +11849,14 @@
   (when (g w rw/W-UNBORN) (throw (unborn-ex)))
   (let [c (fork-world* w (when init-state
                            (fn [id] (init-state (g w rw/W-STATE) {:world-id id}))))]
+    ;; Queue this first item before publication, while the child is still
+    ;; private. The turn always services ingress before inherited slices,
+    ;; including when atom maintenance reaches the child before handoff.
+    #?(:clj (when (and init-state (instance? InitialState (g c rw/W-STATE)))
+              (let [^InitialState init (g c rw/W-STATE)
+                    deps (.-deps init)]
+                (s! c rw/W-STATE (.-state init))
+                (hs/mpsc-add! (ingress c) #(run! invalidate-state! deps)))))
     (when mergeable?
       (s! c rw/W-MPARENT (g w rw/ID))
       (s! c rw/W-MBASE {}))
