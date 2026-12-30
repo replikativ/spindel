@@ -2853,8 +2853,9 @@ with a persistent data structure. Four things change, and nothing else may:
 
 A garbage collector would make the last one unnecessary, but a store does not see which
 versions a world refers to. A landing reads its source and changes only its target.
-**Protection never changes hands:** whoever needs a version makes a branch of their own for
-it, while it is still protected by another, and removes only what they made. A layer
+**Protection is independent:** whoever needs a version makes a branch of their own for
+it, while it is still protected by another. A target may stage its new branches under
+a temporary holder and accept sole cleanup responsibility in the landing item (V12). A layer
 that needs another mutable thing needs a change of this specification first.
 
 **Vocabulary.**
@@ -2989,7 +2990,14 @@ that needs another mutable thing needs a change of this specification first.
   1. In one operation of `K` and of the change set's holder, make a private branch of `K`
      at each version after, unless `K` protects it already.
   2. In one commit of the target: if each `sid` still has the entry before, or none, set all
-     entries after. Else nothing.
+     entries after. Check V1 uniqueness against the resulting map in the same item.
+     Else nothing. The fork base stays as it was, so a new registration is still new upstream.
+
+  A change with no entry before requires a target binding from the host. The layer
+  checks physical identity before accessing versions. The host authorizes the binding
+  and keeps the provider available through deletion, independently of the source.
+  Stage these roots privately. Neither a failure nor a lost comparison installs a
+  provider. The target accepts them with the registration, before staging can end.
 
   So all of it lands or nothing does. The target's own writes meet V4.3. The
   operation ends when it is decided, and the decision is kept for a caller
@@ -3020,9 +3028,15 @@ that needs another mutable thing needs a change of this specification first.
   once more, and refuse. Each publication is atomic, several together are not: if one is refused after another landed, or the target does not take
   an entry, the outcome is *incomplete* and names what landed and what is owed. Nothing is undone.
   The rest is a change set, to be prepared again or dropped.
-  The JVM implementation accepts shared registrations only. Call
-  `publication-plan` on retained changes with an explicit vector ordering
-  every changed sid once. Persist and authorize that data, including the
+  Call `publication-plan` on retained changes with an explicit vector ordering
+  every backend write once. A new registration whose version equals its origin
+  has no backend write. An attachment alone can have empty order. Supply authorized
+  providers for exactly the absent-before names. Compare their origins before
+  dispatch. Publication leaves these names absent. Only after a durable host
+  membership decision may `activate!` install them at canonical heads containing
+  the proposed versions. Repeated activation accepts matching registrations.
+  A restart may privately retain and observe them with `recover!` before activation.
+  Neither publication nor recovery grants membership. Persist and authorize that data, including the
   session and read dependencies, before calling `publish!` with the root,
   retained changes and approved plan. Only the host can serialize changes
   to unchanged dependencies across a sequence of backend comparisons.
@@ -3049,10 +3063,20 @@ that needs another mutable thing needs a change of this specification first.
     new private branch at the target's version, and views of the entries before (if there is one) and after, and
     writes the new state there (V6, V7). The target's entry becomes the one before.
   - *carried over* otherwise, with a branch of its own.
-  - An *unchanged* entry is never merged. It becomes the target's present one, with a branch of its own.
+  - An *unchanged* entry is independently protected. Refuse a changed dependency.
+    The host must revalidate its decision before supplying a new review.
   - A store that neither the target nor the change set's base has: the present head of its canonical branch takes the place
     of the target's version. If that is no longer the origin, it is merged, and the head becomes the origin.
-  - *Refused*: a `sid` that has another registration in the target, or none although there is an entry before.
+  - *Refused* if the target has another registration including another origin, if a name
+    aliases an existing registration or if an entry before is now missing. A new registration
+    already present in the target requires an explicitly requested merge against the
+    same registration. This yields a new comparison against presence. With both sides
+    absent, preserve the absence comparison and use a target provider as in V12.
+
+  The resolver receives immutable before (if present), proposed and target views,
+  and the writer. It must throw to refuse. The result protects its target base
+  through V7. A resolver need not preserve the proposal's history. Keep the original
+  review separately if it is still needed.
 
   The operation enters the holders of the change set and the target, and the new one. After the refresh neither
   source nor target is changed, and no world is made. What was approved was another value.

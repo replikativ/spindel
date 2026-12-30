@@ -53,7 +53,8 @@
 (defn host-holder [s] (let [[h s] (fresh s)] [h (assoc-in s [:holders h] {:children #{} :ops #{}})]))
 (defn land [s w cs]
   (let [m (store-map s w)]
-    (if (and (every? (fn [[sid c]] (same? (:before c) (m sid))) cs) (or (= *bug* :no-unique) (unique? (merge m (news cs)))))
+    (if (and (every? (fn [[sid c]] (same? (:before c) (m sid))) cs)
+             (or (= *bug* :no-unique) (unique? (merge m (news cs)))))
       [true (tally (commit s w (update-vals cs :before) (news cs)) :landed)] [false (tally s :landing-refused)])))
 (defn step-op [s i]
   (let [{:keys [kind w h sid e b cs todo merges seen sids] :as op} (get-in s [:ops i])
@@ -85,19 +86,32 @@
 (defn break-op "a store error, or a fork that throws or is refused" [s i]
   (let [{:keys [kind h]} (get-in s [:ops i])] (cond-> (tally (finish s i) :broken) (and (#{:keep :fork} kind) (not= *bug* :construction-abandoned)) (seal h))))
 
+(defn prepare-plan
+  "V16. Each sid either carries an exact pair or needs a private attempt.
+   Missing target entries use the canonical head without adding a before entry."
+  [m cs canon requested]
+  (when (and (unique? (merge m (news cs))) (every? #(contains? cs %) requested))
+    (let [plan
+          (for [[sid {:keys [before after] :as c}] cs
+                :let [t (m sid) force? (contains? requested sid)]]
+            (cond
+              (and t (not= (select-keys t [:reg :origin]) (select-keys after [:reg :origin]))) :refused
+              (and before (nil? t)) :refused
+              (= before after) (if (or force? (not= before t)) :refused [sid :carry c])
+              (nil? t) (let [head (canon (:reg after))]
+                         (if (and (not force?) (= head (:origin after)))
+                           [sid :carry c]
+                           [sid :merge {:v head :origin head} c]))
+              (and (nil? before) (not force?)) :refused
+              (and (= before t) (not force?)) [sid :carry c]
+              :else [sid :merge t c]))]
+      (when-not (some #{:refused} plan) plan))))
+
 (defn prepare [s r cs w h both?]
-  (let [m (store-map s w)
-        plan (for [[sid {:keys [before after] :as c}] cs :let [t (m sid)]]
-               (cond (and t (not= (:reg t) (:reg after))) :refused
-                     (and before (nil? t)) :refused
-                     (and before (= before after)) [sid :carry {:before t :after t}]
-                     (nil? t) (let [head (get-in s [:canon (:reg after)])] (if (= head (:origin after)) [sid :carry c] [sid :merge {:v head :origin head} c]))
-                     (= (:id t) (:id before)) [sid :carry c]
-                     :else [sid :merge t c]))]
-    (when-not (some #{:refused} plan)
-      (let [carried (into {} (for [[sid k c] plan :when (= k :carry)] [sid c]))]
+  (when-let [plan (prepare-plan (store-map s w) cs (:canon s) #{})]
+    (let [carried (into {} (for [[sid k c] plan :when (= k :carry)] [sid c]))]
         (start s {:kind :keep :h h :in [r (hold s w) h] :cs carried :todo (if (= *bug* :prepare-unprotected) [] (afters carried))
-                  :merges (for [[sid k t c] plan :when (= k :merge)] [sid t c both?])})))))
+                  :merges (for [[sid k t c] plan :when (= k :merge)] [sid t c both?])}))))
 (defn has [s k] (pos? (get-in s [:budget k])))
 (defn spend [s k] (update-in s [:budget k] dec))
 (defn removable? [s h]

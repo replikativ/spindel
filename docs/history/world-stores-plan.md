@@ -145,3 +145,17 @@ hosts after Foerster, except V14.
   new Spindel has no settlement of stores, so they cannot take it.
 - Yggdrasil's named overlays with the Git refusals (`feat/named-overlays-git-refusal`)
   give the layer names and removal. The prototype shows whether it can be used as it is.
+
+## Adoption and preparation
+
+V12 stages only new registrations privately while ordinary writes can use the target
+holder. A failed comparison cannot shadow a later authorized provider. V16 requires
+an explicit merge to replace an absence check with a presence check. A read guard
+is stronger than an instruction to reopen the latest version. Refuse a moved guard
+so the host can repeat its decision. The executable model checks both target-only
+and two-parent histories. The implementation tests collect the helper's unrelated
+history after a target-only merge.
+
+Canonical activation is a host membership decision separate from backend dispatch.
+Retaining or recovering a plan, even a plan with no backend moves and every result
+included, leaves the root's registration map alone.
