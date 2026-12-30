@@ -28,7 +28,26 @@
         org.replikativ/hasch {:mvn/version "0.4.104"}}
 
  :aliases
- {:test {:extra-paths ["test" "dev"]
+ {:world-versions
+  {:extra-paths ["integration/yggdrasil"]
+   :extra-deps {org.replikativ/yggdrasil {:git/url "https://github.com/replikativ/yggdrasil.git"
+                                         :git/sha "f98604a6609ae4c77fcaba5f7c334e63a6e2b633"
+                                         :exclusions [is.simm/partial-cps]}}}
+
+  :guarded-writer
+  {:extra-paths ["integration/publication"]
+   :override-deps {org.replikativ/datahike {:git/url "https://github.com/replikativ/datahike.git"
+                                            :git/sha "2035d00e0e9b18c10077511394074ac09caf22df"
+                                            :exclusions [is.simm/partial-cps]}}}
+
+  :checkpoint-oracle
+  {:extra-paths ["integration/oracle" "formal/src"]
+   :extra-deps {org.replikativ/yggdrasil-formal {:git/url "https://github.com/replikativ/yggdrasil.git"
+                                                :git/sha "f98604a6609ae4c77fcaba5f7c334e63a6e2b633"
+                                                :deps/root "formal"}}
+   :jvm-opts ["-Xss16m"]}
+
+  :test {:extra-paths ["test" "dev"]
          ;; Every row write checks that the processed world owns the row
          ;; (fork isolation), compiled in only for tests.
          :jvm-opts ["-Dspindel.check-writes=true"]

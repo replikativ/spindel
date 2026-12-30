@@ -1,0 +1,135 @@
+(ns org.replikativ.spindel.stores.publication-test
+  "Exercise real revision-fenced writers, including a change after preflight."
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
+            [datahike.api :as d]
+            [org.replikativ.spindel.core :as sp :refer [task]]
+            [org.replikativ.spindel.stores :as stores]
+            [org.replikativ.spindel.stores.yggdrasil :as y]
+            [yggdrasil.adapters.datahike :as dh]
+            [yggdrasil.convergent.gset :as g]))
+
+(defn- close! [x]
+  (is (= :deleted (:status (stores/await-closed (stores/close! x) 10000)))))
+
+(defn- write! [world sid f]
+  (is (= :ok (sp/value (sp/with-world world (task (stores/write sid f))) 10000 ::timeout))))
+
+(deftest durable-cut
+  (let [base (g/gset "memory")
+        root (sp/world)
+        store (y/world-store base {:exclusive? true})]
+    (stores/register! root :memory store)
+    (try
+      (let [child (stores/fork! root)]
+        (write! child :memory (fn [w] (swap! w g/conj :private) :ok))
+        (let [review (stores/changes child)
+              _ (is (thrown? Exception (stores/publication-plan review [:memory])))
+              {:keys [holder changes]} @(stores/retain! review)]
+          (close! child)
+          (try
+            (is (= #{:private} (stores/view-change changes :memory :after g/elements)))
+            (is (= #{} (stores/view-in root :memory g/elements)))
+            (is (= :failed (:status @(stores/publish! root changes (stores/publication-plan changes [:memory])))))
+            (finally (close! holder)))))
+      (is (empty? (stores/leftovers store)))
+      (finally (close! root)))))
+
+(defn- db [f]
+  (let [cfg {:store {:backend :memory :id (random-uuid)} :schema-flexibility :read}]
+    (d/create-database cfg)
+    (let [conn (d/connect cfg)]
+      (try (f conn)
+           (finally (d/release conn true) (d/delete-database cfg))))))
+
+(defn- transact [x]
+  (fn [conn] (d/transact conn [{:n x}]) :ok))
+
+(defn- exercise [mode left right]
+  (let [root (sp/world)
+        writer d/compare-and-fast-forward!
+        calls (atom [])
+        a (stores/register! root :left (y/world-store (dh/create left)))
+        x (stores/register! root :right (y/world-store (dh/create right)))
+        child (stores/fork! root)]
+    (try
+      (write! child :left (transact 1))
+      (write! child :right (transact 2))
+      (let [b (:right (stores/versions child))]
+        (write! child :right (transact 3))
+        (let [{l :left c :right} (stores/versions child)
+              {:keys [holder changes]} @(stores/retain! (stores/changes child))
+              plan (stores/publication-plan changes [:left :right])]
+          (close! child)
+          (try
+            (is (thrown? Exception (stores/publication-plan changes [:left :left])))
+            (is (thrown? Exception (stores/publish! root changes (assoc plan :session "other"))))
+            (is (= [a x] (mapv #(d/commit-id (d/db %)) [left right])))
+            (let [invoke (fn [conn expected prepared]
+                           (swap! calls conj prepared)
+                           (when (and (= prepared c) (= mode :intervening))
+                             (writer conn x b))
+                           (let [report (writer conn expected prepared)]
+                             (when (and (= prepared c) (= mode :lost))
+                               (throw (ex-info "lost acknowledgment" {})))
+                             report))
+                  outcome (with-redefs [d/compare-and-fast-forward! invoke]
+                            (deref (stores/publish! root changes plan) 30000 ::timeout))]
+              (is (= [l c] @calls))
+              (is (= (case mode
+                       :success {:status :landed :published [:left :right] :remaining []}
+                       :intervening {:status :incomplete :published [:left] :remaining [:right]}
+                       :lost {:status :unknown :published [:left] :unknown :right :remaining []})
+                     (dissoc outcome :error)))
+              (is (= l (d/commit-id @left)))
+              (is (= (if (= mode :intervening) b c) (d/commit-id @right)))
+              (is (= {:left l :right (d/commit-id @right)} (stores/versions root)))
+              (is (= :conflict (:status @(stores/publish! root changes plan)))))
+            (finally (close! holder)))))
+      (finally (close! root)))))
+
+(deftest ordered-publication
+  (doseq [mode [:success :intervening :lost]]
+    (testing (name mode) (db (fn [left] (db #(exercise mode left %)))))))
+
+(deftest recover-recorded-review
+  (db
+   (fn [a]
+     (db
+      (fn [b]
+        (let [root (sp/world)
+              store-a (y/world-store (dh/create a))
+              store-b (y/world-store (dh/create b))
+              _ (stores/register! root :a store-a)
+              _ (stores/register! root :b store-b)
+              source (stores/fork! root)]
+          (try
+            (write! source :a (transact 5))
+            (let [{:keys [holder changes]} @(stores/retain! (stores/changes source [:b]))
+                  plan (edn/read-string (pr-str (stores/publication-plan changes [:a])))]
+              (close! source)
+              (try
+                (doseq [invalid [(assoc plan :roots {}) (assoc plan :order [:b])
+                                 (assoc-in plan [:entries :b :before :reg :identity] :wrong)]]
+                  (is (= :failed (:status @(stores/recover! root invalid)))))
+                (let [recovered @(stores/recover! root plan)]
+                  (try
+                    (is (= {:a :pending :b :unchanged} (:observations recovered)))
+                    (is (not= (:roots plan) (:roots recovered)))
+                    (is (not= @changes @(:changes recovered)))
+                    (is (= :conflict (:status @(stores/publish! root (:changes recovered)
+                                                               (stores/publication-plan (:changes recovered) [:a])))))
+                    (finally (close! (:holder recovered)))))
+                (is (= :landed (:status @(stores/publish! root changes plan))))
+                (d/transact a [{:n 7}])
+                (d/transact b [{:n 8}])
+                (let [recovered @(stores/recover! root plan)]
+                  (try
+                    (is (= {:a :included :b :diverged} (:observations recovered)))
+                    (close! holder)
+                    (is (= #{5} (stores/view-change (:changes recovered) :a :after
+                                                    #(set (d/q '[:find [?n ...] :where [_ :n ?n]] %)))))
+                    (finally (close! (:holder recovered)))))
+                (finally (close! holder))))
+            (is (every? empty? (map stores/leftovers [store-a store-b])))
+            (finally (close! root)))))))))
