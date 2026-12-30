@@ -287,7 +287,9 @@
 (def ^:no-doc ^:const W-RUNNING 85)  ; the IDs of the routers still :running (their obligation not run), ascending: T21's sweep, forked by value
 (def ^:no-doc ^:const W-MAIL-DELIVERIES 86) ; verify only, consumed by the committing item
 (def ^:no-doc ^:const W-STREAM-READS 87) ; successful deliveries pending credit before the next slice
-(def ^:no-doc ^:const W-SIZE 88)
+(def ^:no-doc ^:const W-NEXT-LANE 88) ; first internal queue to try at the next service opportunity
+(def ^:no-doc ^:const W-SERVICE 89)   ; one service marker in this world's ingress
+(def ^:no-doc ^:const W-SIZE 90)
 
 ;; Scope
 (def ^:no-doc ^:const S-PARENT 2)

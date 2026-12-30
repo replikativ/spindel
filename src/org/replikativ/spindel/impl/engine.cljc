@@ -6193,37 +6193,47 @@
 
 (declare drain-inherited-wait!)
 
-(defn- drain-step!
-  "One unit of internal work (a cleanup slice, a task start, a resumption or
-   a dispatch), then Rule R. False when there is none."
+(defn- next-lane
+  "H2: rotate nonempty internal queues. An inherited wait is part of a
+   finite prefix fixed at the cut. It precedes ordinary slices."
   [w]
-  (let [ready (g w rw/W-READY)
-        resume (g w rw/W-RESUME)
-        start (g w rw/W-START)
-        cleanup (g w rw/W-CLEANUP)]
-    (cond
-      (g w rw/W-INHERITED-WAITS) (do (drain-inherited-wait! w) (rule-r! w) true)
-      (pos? (acount cleanup))
-      (let [[r0 ek ex] (pop-first! w cleanup)
-            r (rv w r0)]                     ; an entry a fork inherited names a basis row
-        (if (nil? ek)
-          ;; T15 for a resource that joined at its cancel (Z#55): [z]
-          (resource-ack! w r)
-          (do (s! r rw/R-SLICE true)
-              (commit! w [:finalize (g r rw/ID)])
-              (slice! r #(ek ex))))
-        (rule-r! w)
-        true)
-      (pos? (acount start)) (do (start! w (pop-first! w start)) (rule-r! w) true)
-      (pos? (acount resume)) (do (resume-act! w (pop-first! w resume)) (rule-r! w) true)
-      (pos? (acount ready))
-      (let [c (pop-first! w ready)]
-        (s! c rw/C-QUEUED false)
-        (when (and (hot? c) (needs-run? w c) (eligible? w c))
-          (dispatch! w c))
-        (rule-r! w)
-        true)
-      :else false)))
+  (if (g w rw/W-INHERITED-WAITS)
+    :inherited
+    (loop [lane (or (g w rw/W-NEXT-LANE) :cleanup) left 4]
+      (when (pos? left)
+        (case lane
+          :cleanup (if (pos? (acount (g w rw/W-CLEANUP))) lane (recur :start (dec left)))
+          :start (if (pos? (acount (g w rw/W-START))) lane (recur :resume (dec left)))
+          :resume (if (pos? (acount (g w rw/W-RESUME))) lane (recur :ready (dec left)))
+          :ready (if (pos? (acount (g w rw/W-READY))) lane (recur :cleanup (dec left))))))))
+
+(defn- start-next! [w]
+  (s! w rw/W-NEXT-LANE :resume)
+  (start! w (pop-first! w (g w rw/W-START))))
+
+(defn- drain-step! [w lane]
+  (case lane
+    :inherited (drain-inherited-wait! w)
+    :cleanup
+    (let [[r0 ek ex] (pop-first! w (g w rw/W-CLEANUP))
+          r (rv w r0)]                     ; an entry a fork inherited names a basis row
+      (s! w rw/W-NEXT-LANE :start)
+      (if (nil? ek)
+        ;; T15 for a resource that joined at its cancel (Z#55): [z]
+        (resource-ack! w r)
+        (do (s! r rw/R-SLICE true)
+            (commit! w [:finalize (g r rw/ID)])
+            (slice! r #(ek ex)))))
+    :start (start-next! w)
+    :resume (do (s! w rw/W-NEXT-LANE :ready)
+                (resume-act! w (pop-first! w (g w rw/W-RESUME))))
+    :ready
+    (let [c (pop-first! w (g w rw/W-READY))]
+      (s! w rw/W-NEXT-LANE :cleanup)
+      (s! c rw/C-QUEUED false)
+      (when (and (hot? c) (needs-run? w c) (eligible? w c))
+        (dispatch! w c))))
+  (rule-r! w))
 
 (defn- isolated!
   "Runs `(f)` for another caller on the processing thread: a throw is that
@@ -6300,6 +6310,9 @@
   (when (or (g w rw/W-RETIRE) (some-> (g w rw/W-PURPLE) acount pos?))
     (inherited-rule-r! w)))
 
+;; One queue position per world, never a claim on a row or continuation.
+(defonce ^:private service-marker #?(:clj (Object.) :cljs (js-obj)))
+
 (defn- run-turn-from!
   "H2: processes ingress items and internal work up to the budget, or until
    the time slice has passed (checked between units, after the first).
@@ -6332,13 +6345,27 @@
             (do (s! w rw/W-CALLBACK-DUE false)
                 (run-callbacks! w 1 slice t0)
                 (recur (dec n) unborn? true))
-            (if-let [item (hs/mpsc-poll! (ingress w))]
-              (do (isolated! "host item" item)
+            (let [q (ingress w)
+                  item (hs/mpsc-poll! q)
+                  reserved? (identical? service-marker item)]
+              (if (and item (not reserved?))
+                (do
+                  ;; Reserve behind the finite prefix *before* the item can
+                  ;; post a successor. A racing arrival either joins that
+                  ;; prefix or queues behind the reservation.
+                  (when (and (not unborn?) (not (g w rw/W-SERVICE)) (next-lane w))
+                    (hs/mpsc-add! q service-marker)
+                    (s! w rw/W-SERVICE true))
+                  (isolated! "host item" item)
                   (recur (dec n) (and unborn? (g w rw/W-UNBORN)) delivered?))
-              (cond (and (not unborn?) (drain-step! w)) (recur (dec n) false delivered?)
-                    :else (if-let [k (run-callbacks! w n slice t0)]
-                            (recur (- n (long k)) unborn? true)
-                            false))))))
+                (let [lane (when-not unborn? (next-lane w))]
+                  (when reserved? (s! w rw/W-SERVICE false))
+                  (if (or lane reserved?)
+                    (do (when lane (drain-step! w lane))
+                        (recur (dec n) unborn? delivered?))
+                    (if-let [k (run-callbacks! w n slice t0)]
+                      (recur (- n (long k)) unborn? true)
+                      false))))))))
       (finally (finish-metadata! w) (maybe-finish-token! w) (s! w rw/W-DRAINING false)))))
 
 (defn- run-turn! [w] (run-turn-from! w nil false nil))
@@ -6365,14 +6392,11 @@
 
 (defn- start-next?
   "H2 at an item boundary: the next unit of a turn is the first slice of the
-   run at the head of W-START (drain-step!'s order: no inherited wait or
-   cleanup slice precedes it, no ingress is queued, no first-turn activation
-   or owed callback delivery comes first)."
+   run at the head of W-START. Use the same rotation as run-turn-from!."
   [w]
   (and (pos? (acount (g w rw/W-START)))
        (not (g w rw/W-CALLBACK-DUE))
-       (zero? (acount (g w rw/W-CLEANUP)))
-       (nil? (g w rw/W-INHERITED-WAITS))
+       (= :start (next-lane w))
        (not (g w rw/W-UNBORN))
        (nil? (g w rw/W-DORMANT))
        (nil? (g w rw/W-DISCHARGE))
@@ -6418,7 +6442,7 @@
        (and (pos? slice) (< n budget) (>= (- (hs/now) #?(:clj (long t0) :cljs t0)) slice)) (end-turn! w (not delivered?))
        (start-next? w)
        (do (s! w rw/W-DRAINING true)
-           (try (start! w (pop-first! w (g w rw/W-START)))
+           (try (start-next! w)
                 (rule-r! w)
                 (catch #?(:clj Throwable :cljs :default) t
                   ;; the turn ends here, as run-turn-from!'s finally ends it
@@ -11628,6 +11652,8 @@
      (s! c rw/W-ANCHOR (object-array [c (g c rw/W-FAMILY)]))   ; handles are per world
      (s! c rw/W-OBS-DELIVERIES nil)
      (s! c rw/W-CALLBACK-DUE false)
+     (s! c rw/W-NEXT-LANE nil)
+     (s! c rw/W-SERVICE false)
     ;; lifecycle state is the world's own, never inherited (spec §8.1 D3)
      (s! c rw/W-OWNED nil)
     ;; C1c stage B: the parent's counts are the child's to normalize, with
@@ -11738,6 +11764,8 @@
     (s! c rw/W-ANCHOR (object-array [c (g c rw/W-FAMILY)]))
     (s! c rw/W-OBS-DELIVERIES nil)
     (s! c rw/W-CALLBACK-DUE false)
+    (s! c rw/W-NEXT-LANE nil)
+    (s! c rw/W-SERVICE false)
     (s! c rw/W-OWNED nil)
     (s! c rw/W-OWNED-N nil)             ; a basis never runs: it has no counts, only W-NORMALIZE
     (s! c rw/W-HOLDER nil)
