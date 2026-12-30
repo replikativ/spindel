@@ -6,7 +6,7 @@
 
 (def ^:dynamic *bug* nil)
 (def bugs [:no-compare :compare-version :drop-unrelated :no-unique :refresh-no-compare :no-admission :no-ops :no-children
-           :no-world-no-children :branch-after-commit :no-source-admission :prepare-unprotected :unchanged-unprotected
+           :no-world-no-children :branch-after-commit :no-source-admission :restore-unprotected :prepare-unprotected :unchanged-unprotected
            :publish-any-head :history-dropped :construction-abandoned :child-after-fork :no-world])
 (def counts (java.util.concurrent.ConcurrentHashMap.))
 (defn tally [s k] (when-not *bug* (.merge counts k 1 (reify java.util.function.BiFunction (apply [_ a b] (+ a b))))) s)
@@ -53,7 +53,8 @@
 (defn host-holder [s] (let [[h s] (fresh s)] [h (assoc-in s [:holders h] {:children #{} :ops #{}})]))
 (defn land [s w cs]
   (let [m (store-map s w)]
-    (if (and (every? (fn [[sid c]] (same? (:before c) (m sid))) cs) (or (= *bug* :no-unique) (unique? (merge m (news cs)))))
+    (if (and (every? (fn [[sid c]] (same? (:before c) (m sid))) cs)
+             (or (= *bug* :no-unique) (unique? (merge m (news cs)))))
       [true (tally (commit s w (update-vals cs :before) (news cs)) :landed)] [false (tally s :landing-refused)])))
 (defn step-op [s i]
   (let [{:keys [kind w h sid e b cs todo merges seen sids] :as op} (get-in s [:ops i])
@@ -78,26 +79,53 @@
                          (if (or (= *bug* :refresh-no-compare) (every? (fn [[sid x]] (= (:id x) (:id (m sid)))) e))
                            (let [[id s] (fresh s) new (into {} (for [[sid v] seen :when (not= v (:v (m sid)))] [sid (assoc (m sid) :id [id sid] :v v)]))] (tally (commit s :root {} new) :refreshed))
                            s)))
-      :fork (let [c (:child op) x (get-in s [:worlds w]) m (merge (:map x) (:begin op)) s (finish s i)]
+      :fork (let [c (:child op) x (get-in s [:worlds w]) cut (apply dissoc (:map x) (:exclude op))
+                  m (reduce-kv (fn [m sid e] (if (= (:v (m sid)) (:v e)) m (assoc m sid e))) cut (:begin op)) s (finish s i)]
               (cond-> (-> s (assoc-in [:worlds c] {:map m :base m :holder h :owner w}) (assoc-in [:holders h :anchor] c)
-                          (update :results into (for [r (:results s) :when (and (= w (:w r)))] (assoc r :w c))))
+                          (update :results into (for [r (:results s) :when (and (= w (:w r)) (contains? m (:sid r)))] (assoc r :w c))))
                 (= *bug* :child-after-fork) (assoc-in [:holders h :late] (:holder x)))))))
 (defn break-op "a store error, or a fork that throws or is refused" [s i]
   (let [{:keys [kind h]} (get-in s [:ops i])] (cond-> (tally (finish s i) :broken) (and (#{:keep :fork} kind) (not= *bug* :construction-abandoned)) (seal h))))
 
+(defn resume-plan
+  "V9. Project authorized checkpoints onto V11 roles and exact V12 comparisons.
+   Inputs are maps of sid to [physical-key version]."
+  [cut basis step includes?]
+  (when (and (seq cut) (= (set (keys basis)) (set (keys step)) (set (keys cut)))
+             (every? (fn [[sid [reg v]]]
+                       (let [[before-key before] (basis sid) [after-key after] (step sid)]
+                         (and (= reg before-key after-key)
+                              (or (= before after) (includes? reg after before)))))
+                     cut))
+    {:guards (set (for [[sid cp] basis :when (= cp (step sid))] sid))
+     :lands? (= cut basis)}))
+
+(defn prepare-plan
+  "V16. Each sid either carries an exact pair or needs a private attempt.
+   Missing target entries use the canonical head without adding a before entry."
+  [m cs canon requested]
+  (when (and (unique? (merge m (news cs))) (every? #(contains? cs %) requested))
+    (let [plan
+          (for [[sid {:keys [before after] :as c}] cs
+                :let [t (m sid) force? (contains? requested sid)]]
+            (cond
+              (and t (not= (select-keys t [:reg :origin]) (select-keys after [:reg :origin]))) :refused
+              (and before (nil? t)) :refused
+              (= before after) (if (or force? (not= before t)) :refused [sid :carry c])
+              (nil? t) (let [head (canon (:reg after))]
+                         (if (and (not force?) (= head (:origin after)))
+                           [sid :carry c]
+                           [sid :merge {:v head :origin head} c]))
+              (and (nil? before) (not force?)) :refused
+              (and (= before t) (not force?)) [sid :carry c]
+              :else [sid :merge t c]))]
+      (when-not (some #{:refused} plan) plan))))
+
 (defn prepare [s r cs w h both?]
-  (let [m (store-map s w)
-        plan (for [[sid {:keys [before after] :as c}] cs :let [t (m sid)]]
-               (cond (and t (not= (:reg t) (:reg after))) :refused
-                     (and before (nil? t)) :refused
-                     (and before (= before after)) [sid :carry {:before t :after t}]
-                     (nil? t) (let [head (get-in s [:canon (:reg after)])] (if (= head (:origin after)) [sid :carry c] [sid :merge {:v head :origin head} c]))
-                     (= (:id t) (:id before)) [sid :carry c]
-                     :else [sid :merge t c]))]
-    (when-not (some #{:refused} plan)
-      (let [carried (into {} (for [[sid k c] plan :when (= k :carry)] [sid c]))]
+  (when-let [plan (prepare-plan (store-map s w) cs (:canon s) #{})]
+    (let [carried (into {} (for [[sid k c] plan :when (= k :carry)] [sid c]))]
         (start s {:kind :keep :h h :in [r (hold s w) h] :cs carried :todo (if (= *bug* :prepare-unprotected) [] (afters carried))
-                  :merges (for [[sid k t c] plan :when (= k :merge)] [sid t c both?])})))))
+                  :merges (for [[sid k t c] plan :when (= k :merge)] [sid t c both?])}))))
 (defn has [s k] (pos? (get-in s [:budget k])))
 (defn spend [s k] (update-in s [:budget k] dec))
 (defn removable? [s h]
@@ -105,12 +133,16 @@
     (and sealed (not deleted) (or (off :w) (nil? anchor) (get-in s [:worlds anchor :complete])) (or (off :o) (empty? ops)) (or (off :c) (empty? children)))))
 (defn moves [s]
   (vector
-   (for [w (live s) :when (and (has s :fork) (open? s (hold s w))) begin (cons nil (for [[r cs] (:sets s) :when (open? s r)] [r cs]))]
+   (for [w (live s) :when (and (has s :fork) (open? s (hold s w))) begin (cons nil (for [[r cs] (:sets s) :when (open? s r)] [r cs]))
+         exclude (cons #{} (for [sid (keys (store-map s w)) :when (not (contains? (second begin) sid))] #{sid}))]
      (fn [] (let [[c s] (fresh (spend s :fork)) [h s] (host-holder s) p (hold s w) m (store-map s w)
                   s (cond-> (assoc-in s [:holders h :parent] p) (not= *bug* :child-after-fork) (update-in [:holders p :children] conj h))
-                  [r cs] begin begin (into {} (for [[sid c] cs :when (= (:reg (m sid)) (:reg (:after c)))] [sid (:after c)]))
-                  s (reduce (fn [s e] (second (branch s h (:v e)))) s (vals begin))]
-              (start s {:kind :fork :w w :child c :h h :begin begin :in []}))))
+                  [_ cs] begin
+                  begin (into {} (for [[sid {:keys [after]}] cs
+                                       :when (= (:reg (m sid)) (:reg after))]
+                                   [sid (assoc (m sid) :v (:v after) :id [h sid])]))
+                  s (if (= *bug* :restore-unprotected) s (reduce (fn [s e] (second (branch s h (:v e)))) s (vals begin)))]
+              (start s {:kind :fork :w w :child c :h h :begin begin :exclude exclude :in []}))))
    (for [w (live s) :when (and (has s :fork) (hold s w)) owner (distinct [w :root])]
      (fn [] (let [[c s] (fresh (spend s :fork))] (-> s (assoc-in [:worlds c] (-> (get-in s [:worlds w]) (select-keys [:map :base :holder]) (assoc :owner owner)))
                                                      (update :results into (for [r (:results s) :when (= w (:w r))] (assoc r :w c)))))))

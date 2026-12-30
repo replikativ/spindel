@@ -21,6 +21,21 @@
 (defn- write-on [world f]
   (sp/value (sp/with-world world (task (stores/write "kb" f))) 10000 ::timeout))
 
+(deftest a-register-is-a-reactive-input-in-every-fork
+  (let [root (sp/world)
+        mem (y/register! root "kb" (reg/lwwr "reactive" {:init :base}) {:ephemeral true})
+        q (sp/with-world root (sp/spin (stores/query mem reg/value)))
+        read-value (fn [w] (sp/value (sp/in-world w q) 5000 ::timeout))
+        set-value (fn [x] (fn [a] (swap! a reg/set-register x) x))]
+    (try
+      (is (= :base (read-value root)))
+      (let [a (sp/fork! root) b (stores/fork! root)]
+        (is (= :a (sp/value (sp/with-world a (task (stores/write mem (set-value :a)))) 5000 ::timeout)))
+        (is (= :b (write-on b (set-value :b))))
+        (is (= [:base :a :b] (mapv read-value [root a b])))
+        (is (= :a (stores/view-in a mem reg/value))))
+      (finally (close! root)))))
+
 (deftest nested-cuts
   (let [system (reg/lwwr "register" {:init :base})
         store (y/world-store system {:ephemeral true})

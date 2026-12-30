@@ -1,13 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.3 (unreleased)
+
+- A JVM spin can track store queries, versions and membership. A registration
+  ref follows its inherited binding through a fork. A host can check live
+  grants when an effect starts and when its result arrives.
+- A fork can start at protected checkpoints and accept late registrations.
+  `prepare!` builds an independent review on a moved target. A changed read
+  dependency invalidates the decision.
+- Publication plan format 2 separates backend moves from host-authorized
+  registration activation. Recovery recognizes existing 0.2 plans.
+  Follow [Upgrading world stores from 0.2](docs/world-stores.md#upgrading-from-02)
+  before reopening a journal or rolling out a new writer.
+
+## Later 0.2 releases
 
 **World stores (JVM)** replace `org.replikativ.spindel.yggdrasil`, which is gone.
 `org.replikativ.spindel.stores` gives a world versions of external stores: a
 fork has those of its parent without touching a store, `write` works on a private
 branch, and `close!` removes the branches when nothing uses them any more. Stores
 for Datahike and Git come with it, and Spindel no longer depends on Yggdrasil.
-Bringing a fork's versions into its parent is not implemented yet. See
+Retained changes can land in forks and publish through supported conditional
+writers. See
 [World stores](docs/world-stores.md).
 
 `release-world!` on a fork of a fork that nothing had entered yet could throw a

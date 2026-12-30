@@ -27,6 +27,11 @@ engine's transitions match the model's in id count, roles and assignment order; 
 (docs/readings.md L2-1b). Five strict serial JVM histories agree on the allocation order and resulting worlds
 of nested T8 restoration, an invalid parent and repeated demotion.
 
+The V3 store query replay exercises T1, T20, T7 and T2 on registration and refresh. Store maps and
+physical operations are opaque to the engine model. The correspondence of a map commit with the
+invalidation of each changed entry, exclusion from L12 and backend lifetime are tested separately.
+Grant checks and retention outside the world remain host and provider obligations.
+
 | status | rows |
 |---|---:|
 | proved | 24 |

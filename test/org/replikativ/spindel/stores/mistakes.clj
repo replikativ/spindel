@@ -8,7 +8,7 @@
 (def mistakes
   {:v1-taken-sid-is-replaced [["stores" "(or (contains? map sid) (some" "(or (some"]]
    :v1-two-names-for-a-branch [["stores" "(contains? map sid) (some #(= (identity entry) (identity %)) (vals map))" "(contains? map sid)"]]
-   :v4-commit-without-comparing [["stores" "(if (as-expected? st) (update st :map merge new) st)" "(update st :map merge new)"]]
+   :v4-commit-without-comparing [["stores" "(every? (fn [[sid e]] (same? e (get old sid))) expected)" "true"]]
    :v4-commit-in-the-world-of-the-site [["stores" "    [entry\n     (fn [resolve _]" "    [(assoc entry :world world)\n     (fn [resolve _]"]
                                         ["stores" "(commit! (engine/current-world) {sid entry}" "(commit! (:world entry) {sid entry}"]]
    :v5-an-error-of-f-is-thrown-by-the-operation [["stores" "(fn [resolve _]" "(fn [resolve reject]"]

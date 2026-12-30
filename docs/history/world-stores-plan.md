@@ -4,6 +4,27 @@ Status: approved by the maintainer on 2026-12-29; the rules are fixed. Step 2 is
 It replaces the settlement layer of `org.replikativ.spindel.yggdrasil` and the
 unreleased redesign of it (branch `feat/ygg-adapter`).
 
+## Tracked reads (V1–V6)
+
+A registration survives many writes. A version can recur. A successful write
+creates a distinct entry even when the backend checkpoint stayed the same.
+Track the **entry change** of an inherited binding. Keep the version in the
+map alone. Reuse the engine's T7 read and T2 invalidation for that change and
+a separate dependency on membership. Allocate dependencies only on demand,
+so a particle that only takes snapshots pays for neither. Install a batch
+before invalidating any reader. Asking an observer to update signals later
+would permit a cut between the commit and invalidation.
+
+The executable [query model](../../test/org/replikativ/spindel/stores/query_model.clj)
+compares entry identities at completion. The implementation instead uses
+engine dependency edges and inherited operation retry. The model checks
+observable answers and cuts independently of those mechanics. The existing
+engine model covers the T1, T2, T7, T20 steps. It treats application state
+and query results as opaque. There is no kernel proof of the correspondence
+between a store commit and its dependency writes, or of provider liveness,
+authorization or physical protection. Controlled schedules exercise those
+boundaries on the JVM.
+
 ## 1. Why restart
 
 A world is an immutable value; forking one copies a pointer. The layer put live
@@ -145,3 +166,17 @@ hosts after Foerster, except V14.
   new Spindel has no settlement of stores, so they cannot take it.
 - Yggdrasil's named overlays with the Git refusals (`feat/named-overlays-git-refusal`)
   give the layer names and removal. The prototype shows whether it can be used as it is.
+
+## Adoption and preparation
+
+V12 stages only new registrations privately while ordinary writes can use the target
+holder. A failed comparison cannot shadow a later authorized provider. V16 requires
+an explicit merge to replace an absence check with a presence check. A read guard
+is stronger than an instruction to reopen the latest version. Refuse a moved guard
+so the host can repeat its decision. The executable model checks both target-only
+and two-parent histories. The implementation tests collect the helper's unrelated
+history after a target-only merge.
+
+Canonical activation is a host membership decision separate from backend dispatch.
+Retaining or recovering a plan, even a plan with no backend moves and every result
+included, leaves the root's registration map alone.

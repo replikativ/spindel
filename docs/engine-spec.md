@@ -2853,8 +2853,9 @@ with a persistent data structure. Four things change, and nothing else may:
 
 A garbage collector would make the last one unnecessary, but a store does not see which
 versions a world refers to. A landing reads its source and changes only its target.
-**Protection never changes hands:** whoever needs a version makes a branch of their own for
-it, while it is still protected by another, and removes only what they made. A layer
+**Protection is independent:** whoever needs a version makes a branch of their own for
+it, while it is still protected by another. A target may stage its new branches under
+a temporary holder and accept sole cleanup responsibility in the landing item (V12). A layer
 that needs another mutable thing needs a change of this specification first.
 
 **Vocabulary.**
@@ -2878,6 +2879,14 @@ that needs another mutable thing needs a change of this specification first.
   present head of the canonical branch, and is refused if there is none. (A fork that is to begin with a
   retained version gets it at its birth, V9.) In every store map a `sid` keeps its registration, and a canonical branch has one `sid`: a commit
   that would break this is refused, here and when a change set lands. There is no unregistering. The layer never deletes a store.
+
+  `store-ref(world, sid)` names this *binding*. A binding starts when a previously
+  absent sid is installed. It is inherited at a cut and survives changes of entry
+  and version. A separate installation gets a fresh binding, even for the same
+  store and origin. All V3 and V4 effects accept a sid or a ref. A missing sid
+  gives `::unknown-store`, a ref with a different or missing binding
+  `::wrong-binding`. Neither falls back to the backend head. Only the host
+  chooses providers. A ref carries no grant.
 - **V2 – the cut covers stores.** Application state is copied at the cut. So a fork, a
   copy and an instance have the store map of that moment, a commit in one world
   is seen by no other, and copying a world makes no access to a store. (Work that a
@@ -2888,6 +2897,28 @@ that needs another mutable thing needs a change of this specification first.
   and the store finds that a part of the version is gone, that is `::version-gone` too, with the error of
   `f` as its cause. (Nobody looks for missing parts otherwise.) The host can read a version in the same
   way, through a holder that protects it.
+  Host `view-many(world, sids, f)` resolves every binding from one map,
+  holds one operation through all nested views and delivers a single result.
+  A policy must allow read on every requested binding at use and delivery.
+  Unchanged review guards use read authority and carry `:operation-context`
+  identifying the enclosing prepare, adopt or publish operation.
+
+  **Tracked reads.** In a computation, `track-version(sid)` records a T7
+  dependency on the binding and returns its exact version. `query(sid, f)`
+  records that same dependency and starts a read as above, in one slice.
+  `track-ids()` depends on the set of registered sids, including the empty set.
+  Use it to depend on absence. In a task these are snapshot reads (Q1).
+  Queries can suspend. The view is valid only during the call to `f`.
+
+  One commit installs the whole new map and invalidates every changed
+  dependency under the same gate, before another slice or cut. Compare entry
+  **ids**, including when two versions are equal. Invalidate membership only
+  on insertion. A failed attempt and an unchanged refresh have no effect.
+  A changed dependency invalidates the entire dependent computation (T2, T7,
+  T9), including a run waiting on another store. An old completion cannot
+  become its current answer. A replacement reads the new entry even on
+  incremental re-entry at the tracked site. Cancellation and retirement obey
+  V5 and V9. The private dependencies never participate in signal merge (L12).
 - **V4 – write.** `write(sid, f)` is an effect of a task, in a fork. An attempt
   1. takes the entry `e` of the executing world;
   2. in an operation, makes a new private branch at `e`'s version, runs `f` on it,
@@ -2909,7 +2940,32 @@ that needs another mutable thing needs a change of this specification first.
 - **V6 – what `f` may do** (an obligation of who writes it). It uses only the store and the
   branch it is given, waits for all it begins, and returns plain data. It expects to run
   more than once. The layer refuses calls to itself inside `f`, and has no
-  `view` or `write` in a computation (`spin`): its re-execution would write again.
+  `view` or `write` in a computation (`spin`). A query is a repeatable, pure
+  read and returns realized data. The host must restrict access to a world,
+  its copies, and cached data derived from it. It must check current grants at
+  admission and delivery, including delivery of cached results. A reactive
+  dependency is neither a permission check nor a record of review inputs.
+
+  The trusted host can install one live `set-access-check!` callback before
+  registration and any cuts. A V3 or V4 attempt must then have a positive
+  decision at use and again for the executing world at delivery, before
+  returning a result, propagating a provider error or committing a write.
+  Anything except literal true refuses. A refused write never updates the
+  world map. Its holder still owns any private branches. The callback consults
+  current policy outside the snapshot. A fork inherits the callback itself.
+  A membership check receives the ids in the executing world as `:sids`,
+  so the host can check the actual cut without authorizing omitted bindings.
+  For restore (V9), preparation (V16) and adoption (V12 and root activation),
+  check the requested entries before use and the proposed result before accepting
+  it. Use the parent's policy for restore and the target's for the others.
+  An unchanged review guard always requires only read permission, including
+  when other entries in that decision change.
+  For publication (V13), check the plan at preflight and again before each
+  physical move. Refusal preserves any earlier acknowledged prefix. A check
+  cannot by itself exclude a concurrent policy change during dispatch.
+  The host still owns setup, including registration and inspection of the map,
+  and must mediate access to computed data after it leaves a store effect.
+  Reading a cached computation need not invoke an effect at all.
 
 #### Protection
 
@@ -2932,7 +2988,49 @@ that needs another mutable thing needs a change of this specification first.
   `fork(world, {holder})` makes an anchor: a host fork with the default owner, whose
   `init-state` installs the holder and the store map with which it begins, its *base*. That
   is the map of the cut, in which the host can replace entries by others of the same
-  registration, with a retained version (V15); the holder makes a branch at them before the fork.
+  registration, with a retained version (V15) or a host-protected checkpoint.
+  The JVM option `:begin {sid {:identity physical-key :version checkpoint}}`
+  names only existing registrations. The host authorizes and protects the versions
+  until the operation has physically finished. The layer verifies identity, retains
+  each checkpoint in the new holder and opens it before making the fork. Failure
+  leaves no usable child. A replaced version receives a fresh entry ID and the child's
+  inherited readers of that entry become stale before they can use a cached result.
+  Entries outside the selection come from the cut. A restore is a new fork base,
+  so writes there cannot land over an advanced target without preparation.
+  **Resuming unfinished work.** A host with a durable record of the original
+  cut A and last completed step B may supply `:review-basis` A alongside
+  `:begin` B. These are complete maps of protected checkpoints, never entry
+  IDs or proposed registration changes. A and B must have the same nonempty
+  domain as the authorized parent cut M after exclusions. Their physical keys
+  agree with M. For every sid the provider proves A is B or an ancestor of B.
+  The child retains B independently, including its protected history, and
+  opens both checkpoints before acceptance. The host authenticates the
+  original record and its scope. Ancestry alone cannot establish provenance.
+
+  The child starts at B, with A as its base. A checkpoint equal to M at the
+  fork item uses M's entry. Equal A and B share one entry. Other entries
+  receive fresh IDs, so a mismatch with M conflicts even when M equals the
+  last step. Every unchanged member is a required V11 guard on this anchor.
+  Consequently a resumed write lands on the unchanged parent. A moved write
+  needs V16 and a moved guard prevents acceptance. This option never changes
+  an existing world's base or the meaning of an ordinary `:begin`.
+
+  **Restricted fork.** A trusted host may start new work with fewer bindings.
+  For cut map M, exclusion set X contained in dom(M) and replacement map B
+  disjoint from X, the current map equals (M minus X) updated by B. It is
+  also the base except on the explicit resume path above. The JVM option
+  `:exclude` names X. Every excluded sid loses its local
+  ref in the child. Membership and affected entry dependencies invalidate
+  before child work runs, and inherited operations cannot deliver across a
+  missing or replaced binding. Reattaching a sid creates a fresh binding.
+  Exclusion generates no deletion and alters no existing guard, retained
+  review or parent entry. A guard that requires an excluded sid still fails
+  against the child. Approval of a child delta must independently establish
+  that the same projection is still authorized.
+  This rule cannot erase previously learned data. A host may project only
+  for new work authorized to inherit the remaining computation and its
+  history. If authority for that history is lost, start a fresh world.
+
   Any other derived world has the holder and base it copied. A world without a holder
   becomes an anchor with its first entry, in the same commit, with an empty base and the session's
   holder as parent.
@@ -2946,8 +3044,10 @@ that needs another mutable thing needs a change of this specification first.
     cancellation, an interruption or the return of a call are not that. A child
     leaves when its deletion is finished (V10). A construction that certainly failed,
     of an anchor or of a retained change set (V15), seals its holder, and the layer deletes it.
-  - **Construction.** The parent is taken, and the child enters it, in the item that makes the fork, so a
-    first registration comes before both or after both. The layer learns what became of a fork also when its caller was interrupted. An
+  - **Construction.** An ordinary fork takes its parent and enters it in the fork
+    item, so a first registration comes before both or after both. A checkpoint
+    restore requires existing immutable registrations (V1) and enters that stable
+    parent before acquiring the holds, outside the fork item. The layer learns what became of a fork also when its caller was interrupted. An
     accepted anchor, also one that an exception reports (F7), is kept reachable by its holder
     until it has completed.
   - **Names.** The name of a branch is unique and never used again. It is recorded before
@@ -2983,13 +3083,22 @@ that needs another mutable thing needs a change of this specification first.
   Whatever is reviewed, approved or tested is this value. What the world does later is not in it. A
   part of it, by `sid`, is again a change set; each part is decided alone. The host can add
   entries that must be *unchanged* in the target; every part keeps them. Such an entry is one with
-  the same entry before and after, and is treated like the others. A change set is used through
+  the same entry before and after, and is treated like the others. A resumed
+  anchor (V9) includes every unchanged basis member automatically.
+  A change set is used through
   a holder that protects it: its world's, or its own (V15).
 - **V12 – landing in a fork.** `land!(target, changes)`, where the target has holder `K`:
   1. In one operation of `K` and of the change set's holder, make a private branch of `K`
      at each version after, unless `K` protects it already.
   2. In one commit of the target: if each `sid` still has the entry before, or none, set all
-     entries after. Else nothing.
+     entries after. Check V1 uniqueness against the resulting map in the same item.
+     Else nothing. The fork base stays as it was, so a new registration is still new upstream.
+
+  A change with no entry before requires a target binding from the host. The layer
+  checks physical identity before accessing versions. The host authorizes the binding
+  and keeps the provider available through deletion, independently of the source.
+  Stage these roots privately. Neither a failure nor a lost comparison installs a
+  provider. The target accepts them with the registration, before staging can end.
 
   So all of it lands or nothing does. The target's own writes meet V4.3. The
   operation ends when it is decided, and the decision is kept for a caller
@@ -3020,9 +3129,15 @@ that needs another mutable thing needs a change of this specification first.
   once more, and refuse. Each publication is atomic, several together are not: if one is refused after another landed, or the target does not take
   an entry, the outcome is *incomplete* and names what landed and what is owed. Nothing is undone.
   The rest is a change set, to be prepared again or dropped.
-  The JVM implementation accepts shared registrations only. Call
-  `publication-plan` on retained changes with an explicit vector ordering
-  every changed sid once. Persist and authorize that data, including the
+  Call `publication-plan` on retained changes with an explicit vector ordering
+  every backend write once. A new registration whose version equals its origin
+  has no backend write. An attachment alone can have empty order. Supply authorized
+  providers for exactly the absent-before names. Compare their origins before
+  dispatch. Publication leaves these names absent. Only after a durable host
+  membership decision may `activate!` install them at canonical heads containing
+  the proposed versions. Repeated activation accepts matching registrations.
+  A restart may privately retain and observe them with `recover!` before activation.
+  Neither publication nor recovery grants membership. Persist and authorize that data, including the
   session and read dependencies, before calling `publish!` with the root,
   retained changes and approved plan. Only the host can serialize changes
   to unchanged dependencies across a sequence of backend comparisons.
@@ -3049,10 +3164,21 @@ that needs another mutable thing needs a change of this specification first.
     new private branch at the target's version, and views of the entries before (if there is one) and after, and
     writes the new state there (V6, V7). The target's entry becomes the one before.
   - *carried over* otherwise, with a branch of its own.
-  - An *unchanged* entry is never merged. It becomes the target's present one, with a branch of its own.
+  - An *unchanged* entry is independently protected. Refuse a changed dependency.
+    The host must revalidate its decision before supplying a new review.
   - A store that neither the target nor the change set's base has: the present head of its canonical branch takes the place
     of the target's version. If that is no longer the origin, it is merged, and the head becomes the origin.
-  - *Refused*: a `sid` that has another registration in the target, or none although there is an entry before.
+  - *Refused* if the target has another registration including another origin, if a name
+    aliases an existing registration or if an entry before is now missing. A new registration
+    already present in the target requires an explicitly requested merge against the
+    same registration. This yields a new comparison against presence. With both sides
+    absent, preserve the absence comparison and use a target provider as in V12.
+
+  The resolver receives immutable before (if present), proposed and target views,
+  and the writer. For a new registration there is no entry before. Its proposed
+  origin view supplies a common base for detecting overlapping edits. It must throw to refuse. The result protects its target base
+  through V7. A resolver need not preserve the proposal's history. Keep the original
+  review separately if it is still needed.
 
   The operation enters the holders of the change set and the target, and the new one. After the refresh neither
   source nor target is changed, and no world is made. What was approved was another value.
@@ -3080,7 +3206,10 @@ that needs another mutable thing needs a change of this specification first.
   recorded (V13). To go on with a recorded change set, it retains it first, in its new session:
   until the host removes them, the old session's branches protect it in place of a holder, V17 holds for them, and
   nothing removes them meanwhile. The layer removes none on its own.
-  The JVM publication plan records the exact root names per sid. After
+  The JVM publication plan records the exact root names per sid. Format 2
+  represents an adoption by an explicit nil `:before`. Accept unversioned
+  0.2 records for recovery only when every entry already had a registration.
+  Reject unknown formats and mixed records before provider access. After
   establishing that the old operation cannot still run, the host calls
   `recover!` with a freshly registered root and the recorded plan. Require
   the same physical identities. Bind fresh entry IDs and acquire new holds

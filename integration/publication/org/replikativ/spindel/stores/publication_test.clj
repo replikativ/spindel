@@ -3,10 +3,12 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
+            [geschichte.repo :as repo]
             [org.replikativ.spindel.core :as sp :refer [task]]
             [org.replikativ.spindel.stores :as stores]
             [org.replikativ.spindel.stores.yggdrasil :as y]
             [yggdrasil.adapters.datahike :as dh]
+            [yggdrasil.adapters.geschichte :as gs]
             [yggdrasil.convergent.gset :as g]))
 
 (defn- close! [x]
@@ -109,7 +111,15 @@
                   plan (edn/read-string (pr-str (stores/publication-plan changes [:a])))]
               (close! source)
               (try
-                (doseq [invalid [(assoc plan :roots {}) (assoc plan :order [:b])
+                (is (= 2 (:format plan)))
+                (let [legacy (dissoc plan :format)
+                      recovered @(stores/recover! root legacy)]
+                  (try
+                    (is (= {:a :pending :b :unchanged} (:observations recovered)))
+                    (is (thrown? Exception (stores/publish! root changes legacy)))
+                    (finally (close! (:holder recovered)))))
+                (doseq [invalid [(assoc plan :format 3) (assoc plan :format nil)
+                                 (assoc plan :roots {}) (assoc plan :order [:b])
                                  (assoc-in plan [:entries :b :before :reg :identity] :wrong)]]
                   (is (= :failed (:status @(stores/recover! root invalid)))))
                 (let [recovered @(stores/recover! root plan)]
@@ -133,3 +143,88 @@
                 (finally (close! holder))))
             (is (every? empty? (map stores/leftovers [store-a store-b])))
             (finally (close! root)))))))))
+
+(defn- put-file! [c file text]
+  (repo/write! c file (.getBytes ^String text "UTF-8"))
+  :ok)
+
+(defn- read-file [v file]
+  (String. ^bytes (repo/read (atom v) file) "UTF-8"))
+
+(defn- merge-files!
+  "This fixture allows independent edits to a known set of existing files."
+  [{:keys [before origin after target writer]}]
+  (doseq [file ["bus" "walk" "human"]
+          :let [old (read-file (or before origin) file)
+                proposal (read-file after file)
+                current (read-file target file)]
+          :when (not= old proposal)]
+    (when-not (or (= old current) (= proposal current))
+      (throw (ex-info "Conflicting file edits" {:file file})))
+    (put-file! writer file proposal)))
+
+(deftest late-files-and-moving-head
+  (db
+   (fn [c]
+     (repo/init! c)
+     (doseq [file ["bus" "walk" "human"]] (put-file! c file "base"))
+     (let [root (sp/world)
+           store (y/world-store (gs/create c))
+           workspace (stores/fork! root)
+           _ (stores/register! workspace :files store)
+           a (stores/fork! workspace)
+           b (stores/fork! workspace)
+           opts {:bindings {:files store}}]
+       (try
+         (write! a :files #(put-file! % "bus" "A"))
+         (write! b :files #(put-file! % "walk" "B"))
+         (is (= :landed (:status @(stores/land-in-fork! workspace (stores/changes a)))))
+         (is (= :conflict (:status @(stores/land-in-fork! workspace (stores/changes b)))))
+         (let [{:keys [changes holder]} @(stores/prepare! (stores/changes b) workspace merge-files!)]
+           (try
+             (close! a)
+             (close! b)
+             (is (= :landed (:status @(stores/land-in-fork! workspace changes))))
+             (finally (close! holder))))
+         (put-file! c "human" "H")
+         (let [{:keys [changes holder]} @(stores/prepare! (stores/changes workspace) root merge-files! opts)
+               plan (edn/read-string (pr-str (stores/publication-plan changes [:files])))]
+           (try
+             (close! workspace)
+             (is (= :landed (:status @(stores/publish! root changes plan opts))))
+             (is (empty? (stores/versions root)))
+             (let [recovered @(stores/recover! root plan opts)]
+               (try
+                 (is (= {:files :included} (:observations recovered)))
+                 (close! holder)
+                 (is (empty? (stores/versions root)))
+                 (is (= :landed (:status @(stores/activate! root (:changes recovered) opts))))
+                 (is (= ["A" "B" "H"]
+                        (stores/view-in root :files (fn [v] (mapv #(read-file v %) ["bus" "walk" "human"])))))
+                 (finally (close! (:holder recovered)))))
+             (finally (close! holder))))
+         (finally
+           (doseq [w [a b workspace]] (close! w))
+           (if (stores/holder root) (close! root) (sp/release-world! root))))
+       (is (empty? (stores/leftovers store)))))))
+
+(deftest conflicting-edits-on-a-late-registration
+  (db
+   (fn [c]
+     (repo/init! c)
+     (doseq [file ["bus" "walk" "human"]] (put-file! c file "base"))
+     (let [root (sp/world)
+           store (y/world-store (gs/create c))
+           workspace (stores/fork! root)]
+       (try
+         (stores/register! workspace :files store)
+         (write! workspace :files #(put-file! % "bus" "helper"))
+         (put-file! c "bus" "human")
+         (let [original (stores/changes workspace)
+               result @(stores/prepare! original root merge-files! {:bindings {:files store}})]
+           (is (= :failed (:status result)))
+           (is (= "bus" (:file (ex-data (:error result)))))
+           (is (= "helper" (stores/view-change original :files :after #(read-file % "bus"))))
+           (is (= "human" (read-file @c "bus")))
+           (is (empty? (stores/versions root))))
+         (finally (close! workspace) (sp/release-world! root)))))))
