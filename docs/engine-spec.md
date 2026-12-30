@@ -1204,6 +1204,12 @@ the gate, with the run's bindings (B10) and the originating world.
   settled), the acknowledgement is claimed and a later cancellation commits no
   hook. A cancellation that commits its hooks first holds the claim back until
   they return. An adapter's hook therefore never starts after the claim.
+- With `{:join-before-resume? true}`, settlement records the first result.
+  Once the operation physically joins, a single engine item fires T18 and
+  acknowledges T15 before the continuation runs. Cancellation still wins
+  against an armed wait. Store views and writes use this mode so an
+  immediate savepoint can be consumed under S6, even when an operation
+  resolved synchronously during start.
 - `{:detach? true}`: cancel acknowledges at once and later results are dropped.
 
 **`idle?` (C1).** A host snapshot: nothing runnable, no cleanup queued, no

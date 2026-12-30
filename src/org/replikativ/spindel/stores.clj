@@ -413,7 +413,7 @@
   [sid f]
   `(let [sid# ~sid f# ~f]
      (loop []
-       (let [r# (try (let [[_# op#] (begin! :view sid# f#)] (engine/await-op op#))
+       (let [r# (try (let [[_# op#] (begin! :view sid# f#)] (engine/await-op op# {:join-before-resume? true}))
                      (catch Throwable t# (interrupted t#)))]
          (if (= ::again r#) (recur) (result! r#))))))
 
@@ -428,7 +428,7 @@
   ([sid f opts]
    `(let [sid# ~sid f# ~f limit# (:contentions ~opts contentions)]
       (loop [n# 0]
-        (let [r# (try (let [[entry# op#] (begin! :write sid# f#)] [entry# (engine/await-op op#)])
+        (let [r# (try (let [[entry# op#] (begin! :write sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true})])
                       (catch Throwable t# (interrupted t#)))]
           (if (= ::again r#)
             (recur n#)

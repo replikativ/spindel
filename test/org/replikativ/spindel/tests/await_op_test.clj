@@ -294,3 +294,24 @@
         (is (not (or (core/released? w) (core/released? f))))
         (core/release-world! f)
         (core/release-world! w)))))
+
+(deftest joined-wait-retains-the-first-result-until-start-returns
+  (in-world [w]
+            (doseq [failure? [false true]]
+              (let [settled (promise) finish (promise) resumed (promise)
+                    op (fn [resolve reject]
+                         (if failure? (reject (ex-info "first" {:result :first})) (resolve :first))
+                         (resolve :second)
+                         (deliver settled true)
+                         (deref finish 5000 nil))
+                    t (task (let [v (try (await-op op {:join-before-resume? true})
+                                         (catch Throwable e (:result (ex-data e))))]
+                              (deliver resumed true)
+                              v))]
+                (try
+                  (is (true? (deref settled 2000 nil)))
+                  (is (nil? (deref resumed 50 nil)))
+                  (finally (deliver finish true)))
+                (is (= :first (core/value t 2000 ::timeout)))))
+            (core/release-world! w)
+            (is (true? (core/await-complete w 2000 ::timeout)))))
