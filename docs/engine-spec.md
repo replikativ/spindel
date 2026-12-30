@@ -2878,6 +2878,14 @@ that needs another mutable thing needs a change of this specification first.
   present head of the canonical branch, and is refused if there is none. (A fork that is to begin with a
   retained version gets it at its birth, V9.) In every store map a `sid` keeps its registration, and a canonical branch has one `sid`: a commit
   that would break this is refused, here and when a change set lands. There is no unregistering. The layer never deletes a store.
+
+  `store-ref(world, sid)` names this *binding*. A binding starts when a previously
+  absent sid is installed. It is inherited at a cut and survives changes of entry
+  and version. A separate installation gets a fresh binding, even for the same
+  store and origin. All V3 and V4 effects accept a sid or a ref. A missing sid
+  gives `::unknown-store`, a ref with a different or missing binding
+  `::wrong-binding`. Neither falls back to the backend head. Only the host
+  chooses providers. A ref carries no grant.
 - **V2 – the cut covers stores.** Application state is copied at the cut. So a fork, a
   copy and an instance have the store map of that moment, a commit in one world
   is seen by no other, and copying a world makes no access to a store. (Work that a
@@ -2888,6 +2896,23 @@ that needs another mutable thing needs a change of this specification first.
   and the store finds that a part of the version is gone, that is `::version-gone` too, with the error of
   `f` as its cause. (Nobody looks for missing parts otherwise.) The host can read a version in the same
   way, through a holder that protects it.
+
+  **Tracked reads.** In a computation, `track-version(sid)` records a T7
+  dependency on the binding and returns its exact version. `query(sid, f)`
+  records that same dependency and starts a read as above, in one slice.
+  `track-ids()` depends on the set of registered sids, including the empty set.
+  Use it to depend on absence. In a task these are snapshot reads (Q1).
+  Queries can suspend. The view is valid only during the call to `f`.
+
+  One commit installs the whole new map and invalidates every changed
+  dependency under the same gate, before another slice or cut. Compare entry
+  **ids**, including when two versions are equal. Invalidate membership only
+  on insertion. A failed attempt and an unchanged refresh have no effect.
+  A changed dependency invalidates the entire dependent computation (T2, T7,
+  T9), including a run waiting on another store. An old completion cannot
+  become its current answer. A replacement reads the new entry even on
+  incremental re-entry at the tracked site. Cancellation and retirement obey
+  V5 and V9. The private dependencies never participate in signal merge (L12).
 - **V4 – write.** `write(sid, f)` is an effect of a task, in a fork. An attempt
   1. takes the entry `e` of the executing world;
   2. in an operation, makes a new private branch at `e`'s version, runs `f` on it,
@@ -2909,7 +2934,11 @@ that needs another mutable thing needs a change of this specification first.
 - **V6 – what `f` may do** (an obligation of who writes it). It uses only the store and the
   branch it is given, waits for all it begins, and returns plain data. It expects to run
   more than once. The layer refuses calls to itself inside `f`, and has no
-  `view` or `write` in a computation (`spin`): its re-execution would write again.
+  `view` or `write` in a computation (`spin`). A query is a repeatable, pure
+  read and returns realized data. The host must restrict access to a world,
+  its copies, and cached data derived from it. It must check current grants at
+  admission and delivery, including delivery of cached results. A reactive
+  dependency is neither a permission check nor a record of review inputs.
 
 #### Protection
 
