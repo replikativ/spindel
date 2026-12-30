@@ -1,7 +1,8 @@
 (ns org.replikativ.spindel.stores.yggdrasil
   "JVM integration with native Yggdrasil checkpoints. Configure once on the
    host. Spindel performs operations on its workers outside the world gate."
-  (:require [org.replikativ.spindel.stores.store :as store]
+  (:require [org.replikativ.spindel.stores :as stores]
+            [org.replikativ.spindel.stores.store :as store]
             [yggdrasil.protocols :as p]))
 
 (defn- translate [f]
@@ -42,3 +43,12 @@
                 (if (= ::p/stale-head (:type (ex-data e))) ::store/stale-head (throw e)))))
        store/Retainable
        (-retain! [_ root version] (reserve #(p/retain! s root version)))))))
+
+(defn register!
+  "Register a Yggdrasil system and return the inherited store ref. Options
+   are the checkpoint options of world-store. Keep the system alive until
+   the last holder has closed."
+  ([world sid system] (register! world sid system {}))
+  ([world sid system opts]
+   (stores/register! world sid (world-store system opts))
+   (stores/store-ref world sid)))

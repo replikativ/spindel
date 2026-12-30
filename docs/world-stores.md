@@ -35,8 +35,7 @@ access to a store. A `write` runs its function on a new private branch. When the
 task goes on, the world has the new version; if the function throws or the task is
 cancelled before that, the write has not happened.
 
-Both store effects wait for the operation to finish before the task
-continues. This includes the return of the operation's start function,
+A store operation finishes before the body continues. This includes the return of the operation's start function,
 even for an immediate result. Spindel delivers and acknowledges the result
 in one engine item so the next savepoint can be copied without retaining
 the store wait. Ordinary `await-op` keeps early delivery unless the caller
@@ -54,6 +53,50 @@ change, and would write again. A root world doesn't write: change the canonical
 branch as you always do, then call `stores/refresh!` for the root to follow.
 Outside a task, read with `(stores/view-in world sid f)`.
 
+## Reactive reads
+
+After registering a store, look up its ref once. The same code works in a
+root, a plain `sp/fork!` that shares its holder, and a `stores/fork!` with
+its own cleanup. The executing world determines the version.
+
+```clojure
+(def kb (stores/store-ref root "kb"))
+(defn read-names [db]
+  (set (d/q '[:find [?n ...] :where [_ :name ?n]] db)))
+
+(def report (sp/with-world root (sp/spin (stores/query kb read-names))))
+(def child (sp/fork! root))
+(def child-report (sp/in-world child report))
+
+(sp/value (sp/with-world child
+            (sp/task (stores/write kb (fn [conn]
+                                        (d/transact conn [{:name "Ada"}])
+                                        nil)))))
+(sp/value child-report)  ; includes "Ada"
+(sp/value report)        ; root still reads its own version
+```
+
+`query` runs a pure function on an exact view. Return realized data. A
+successful write, an accepted local landing or a changed root refresh
+invalidates readers of each changed entry in that world, including a spin
+waiting on a different store. Reading from a task takes a snapshot. Use
+`(stores/track-version kb)` to track a descriptor without opening the
+backend. If a registration can arrive later, first depend on membership.
+
+```clojure
+(sp/with-world root
+  (sp/spin
+    (when (contains? (stores/track-ids) "optional")
+      (stores/query "optional" read-names))))
+```
+
+The original sid works too. A ref from a separately registered world
+raises `::stores/wrong-binding`, even with the same sid and backend. The
+host controls access to worlds and must check current grants when issuing
+work and delivering results, including previously cached values. A ref
+identifies a registration only. Never give an untrusted caller direct
+access to a world, a computation handle or its cached results.
+
 ## Trying the Yggdrasil integration
 
 The optional provider `org.replikativ.spindel.stores.yggdrasil` ships in
@@ -70,11 +113,14 @@ of Yggdrasil. Choose one provider per physical registration.
          '[yggdrasil.adapters.datahike :as dh])
 
 (def root (world))
-(stores/register! root "kb" (y/world-store (dh/create conn)))
+(def kb (y/register! root "kb" (dh/create conn)))
 (def source (stores/fork! root))
 (def target (stores/fork! root))
 ```
 
+`y/register!` combines `stores/register!` and `stores/store-ref`. Its
+optional fourth argument goes to `y/world-store`. The low-level
+`stores/register!` still returns the version.
 Use the ordinary Yggdrasil constructor for Git or Geschichte.
 `world-store` checks `p/supports-isolated-writes?` and then calls
 `p/with-checkpoints`. Git reads receive a directory and commit. Always
