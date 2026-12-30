@@ -27,7 +27,7 @@ Upgrading an application? Start with [Porting from 0.1](porting-from-0.1.md).
 | Run the engine on Chez Scheme | [Try the fork on Jolt](getting-started.md#try-the-fork-on-jolt) (experimental) |
 | Embed Spindel in a forkable interpreter | [SCI integration](sci-integration.md) |
 | Limit the lifetime of child tasks and worlds | [World scopes](world-scopes.md) |
-| Branch a registered store at a snapshot or checkpoint | [Historical workspaces](historical-workspaces.md) |
+| Give a fork its own version of a database or repository | [World stores](world-stores.md) |
 | Mount a computation in a browser | [Browser examples](../examples/README.md) |
 
 ## Design and verification

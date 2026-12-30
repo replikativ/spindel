@@ -321,7 +321,7 @@ engine law has the same name and subject.
   statements differ, so compare them before relying on one.
 - **Settlement, custody, cuts and durable records (Part 4's L16–L19, L22, Custody and
   TL8–TL14).** Non-goals of the engine (spec [§0](engine-spec.md#0-workloads-goals-non-goals-gates)):
-  they belong to yggdrasil and dvergr.
+  they belong to the layers above, such as dvergr.
 
 ## What is not proved
 

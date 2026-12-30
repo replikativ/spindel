@@ -2,9 +2,17 @@
 
 ## Unreleased
 
-`org.replikativ.spindel.yggdrasil/inherit!` gives an open fork a system that
-its parent registered after the fork was made, so that a long-lived fork
-doesn't have to be made again to reach it.
+**World stores (JVM)** replace `org.replikativ.spindel.yggdrasil`, which is gone.
+`org.replikativ.spindel.stores` gives a world versions of external stores: a
+fork has those of its parent without touching a store, `write` works on a private
+branch, and `close!` removes the branches when nothing uses them any more. Stores
+for Datahike and Git come with it, and Spindel no longer depends on Yggdrasil.
+Bringing a fork's versions into its parent is not implemented yet. See
+[World stores](docs/world-stores.md).
+
+`release-world!` on a fork of a fork that nothing had entered yet could throw a
+NullPointerException when a task waited for an `await-op`, and the world never
+completed.
 
 `org.replikativ.spindel.sci/install!` takes `:around`, a host function called
 around every activation of interpreted code, so that a host can account for the

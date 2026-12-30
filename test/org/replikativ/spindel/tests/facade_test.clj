@@ -79,8 +79,10 @@
 
 (def ^:private unpinned-namespaces
   "Not pinned here: the facade (tests.facade-surface-test), the provisional
-   adapters and the ClojureScript-only browser discharge."
-  '#{org.replikativ.spindel.core org.replikativ.spindel.yggdrasil org.replikativ.spindel.sci
+   layers and the ClojureScript-only browser discharge."
+  '#{org.replikativ.spindel.core org.replikativ.spindel.sci
+     org.replikativ.spindel.stores org.replikativ.spindel.stores.store org.replikativ.spindel.stores.holder
+     org.replikativ.spindel.stores.datahike org.replikativ.spindel.stores.git
      org.replikativ.spindel.dom.browser})
 
 (deftest the-name-table-covers-every-export

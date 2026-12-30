@@ -25,15 +25,6 @@
         ;; occurrence caching compatible with the restricted SCI interpreter.
         ;; 0.1.82 drains dropped CPS bounces, including caught rejections.
         org.replikativ/partial-cps {:mvn/version "0.1.82"}
-        ;; is.simm/partial-cps is the same library under its old coordinates: two
-        ;; jars with one set of namespaces, whichever comes first on the classpath
-        ;; winning. Excluded until the libraries that pull it move over.
-        ;; 0.3.51: the historical-overlay contract (#29) and overlay cleanup
-        ;; independent of temporary parents (#30). A Maven version, so the
-        ;; published pom carries it.
-        ;; 0.3.52 includes adapter-defined exact checkpoint origins and preflight (#33).
-        org.replikativ/yggdrasil {:mvn/version "0.3.52"
-                                  :exclusions [is.simm/partial-cps]}
         org.replikativ/hasch {:mvn/version "0.4.104"}}
 
  :aliases
@@ -42,13 +33,9 @@
          ;; (fork isolation), compiled in only for tests.
          :jvm-opts ["-Dspindel.check-writes=true"]
          :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}
-                      org.replikativ/datahike {:mvn/version "0.8.1910" :exclusions [is.simm/partial-cps]}
-                      ;; Isolated logical commit catalogs exercise cross-system
-                      ;; merge-base inspection; not a runtime dependency.
-                      org.replikativ/geschichte {:mvn/version "0.1.25" :exclusions [is.simm/partial-cps]}
-                      ;; PSS pinned to match what yggdrasil 0.3.49 and datahike pin (canonical
-                      ;; handlers + MST + the cljs MST oversized-node iterator fix).
-                      org.replikativ/persistent-sorted-set {:mvn/version "0.5.145" :exclusions [is.simm/partial-cps]}
+                      org.replikativ/datahike {:mvn/version "0.8.2080" :exclusions [is.simm/partial-cps]}
+                      ;; Stores for tests of world stores; not runtime dependencies.
+                      org.replikativ/geschichte {:mvn/version "0.1.107" :exclusions [is.simm/partial-cps]}
                       ;; SCI on the :test classpath so the interpreter
                       ;; integration is exercised, including the denied
                       ;; interop of the sci surface test (no `:allow :all`).
@@ -120,12 +107,6 @@
                   io.github.jolt-lang/crypto
                   {:git/url "https://github.com/jolt-lang/crypto"
                    :git/sha "c9d7b79ed2eb406260fb8b7eb4a4f6fd0b97e4c7"}}}
-
-  ;; Add to :jolt-test to run the Yggdrasil-backed diagnostics.
-  :jolt-diagnostics
-  {:extra-deps {org.replikativ/yggdrasil
-                {:mvn/version "0.3.52"
-                 :exclusions [is.simm/partial-cps crisptrutski/boot-cljs-test]}}}
 
   :cljs {:extra-paths ["test"]
          :extra-deps {thheller/shadow-cljs {:mvn/version "3.5.5"}

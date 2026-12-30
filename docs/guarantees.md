@@ -734,11 +734,23 @@ Settlement is how a fork's results come back or end
   Every observer of one target sees the same terminal outcome. A new
   observer never restarts the physical close.
 
-A store-backed fork, for example one managed by Yggdrasil, may delete its
-stores only after three acknowledgements: the world has completed, its host
-users have exited, and each child has finished the cleanup that uses those
-stores ([Managed store settlement](engine-spec.md#managed-store-settlement)).
-[Historical workspaces](historical-workspaces.md) walks through it.
+### External stores
+
+A world can hold versions of external stores such as a Datahike database or a
+Git repository ([World stores](engine-spec.md#world-stores)). A fork sees the
+versions its parent had at the cut, and copying a world makes no access to a store. A
+write happens in a world when its task goes on after it; one that throws or is
+cancelled before that has not happened. Two tasks of a world that write the same
+store do not lose a write: the later one starts again, so the function you give
+may run more than once.
+
+Landing is specified but not implemented yet. What a fork changed is then an
+immutable value that can be reviewed, kept, and landed in part. It lands in another fork in one commit, all or nothing. In the stores' own
+branches each store lands atomically, not several together. Signals land
+separately, with `merge!`.
+
+The branches made for a fork's writes are removed when its world has completed,
+all physical work on the stores has ended, and the forks below it have cleaned up.
 
 Durable records, recovery, coordinated cuts and the choice of merge policy
 are not Spindel's. They belong to the layers built on settlement

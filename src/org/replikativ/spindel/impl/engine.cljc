@@ -3010,6 +3010,13 @@
     (when-not r (throw (invalid-ex :outside-body "effect outside a body")))
     (when (and (g r rw/R-SLICE) (not (== rw/ACT-DONE (gl r rw/R-ACT)))) r)))
 
+(defn ^:no-doc in-task?
+  "Engine layers: whether this thread runs a slice of a task body now, not of
+   a computation's."
+  []
+  (let [r (processing-run*)]
+    (boolean (and r (not (comp? (rv (processing-world*) (g r rw/R-OF))))))))
+
 (defn ^:no-doc isolated-task-turn?
   "A running task with no other live runs or pending lexical finalizers in
   its world. For a compiler which can replace an unobservable child call."
@@ -11631,9 +11638,14 @@
      (let [o (g w rw/W-OUTSTANDING)
            o (when (and o (pos? (hs/oset-count o))) o)]
        (s! c rw/W-OUTSTANDING (when o (hs/oset-copy o)))
-       ;; W-OUTSTANDING already includes the parent's pending discharges.
-       (s! c rw/W-DISCHARGE (when o (seq (remove #(and armed (some? (hs/oset-get armed (id-of %))))
-                                                 (hs/oset-vals o))))))
+       ;; W-OUTSTANDING already includes the parent's pending discharges. What is
+       ;; dormant here is armed, also if the parent only held it dormant itself: a
+       ;; release before the first turn cancels it, and it acknowledges once.
+       (s! c rw/W-DISCHARGE
+           (when o
+             (let [dormant (into #{} (map id-of) (g w rw/W-DORMANT))]
+               (seq (remove #(or (and armed (some? (hs/oset-get armed (id-of %)))) (contains? dormant (id-of %)))
+                            (hs/oset-vals o)))))))
      (s! c rw/W-CLOSING-KIDS nil)
      (s! c rw/W-CLOSE nil)
      (s! c rw/W-KIDS nil)
@@ -12557,6 +12569,17 @@
        (same-family? w ancestor)
        (let [a (long (g ancestor rw/ID))]
          (boolean (some #(== a (long (first %))) (g w rw/W-LINEAGE))))))
+
+(defn ^:no-doc peek-state
+  "Engine layers: the application state of `w` as this thread sees it now, without an item of
+   `w`, also when it is released. For what is written once: anything else can be old."
+  [w]
+  (g w rw/W-STATE))
+
+(defn ^:no-doc derived?
+  "Engine layers: whether `w` descends from another world of its family."
+  [w]
+  (boolean (seq (g w rw/W-LINEAGE))))
 
 (defn ^:no-doc fork-effect!
   "D3/Q4 `(fork)` in a task body: the fork boundary is this effect's commit.

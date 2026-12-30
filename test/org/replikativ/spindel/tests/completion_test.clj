@@ -140,6 +140,17 @@
     (core/release-world! w)
     (is (true? (core/await-complete w 2000 ::timeout)))))
 
+(deftest a-fork-of-an-unentered-fork-is-released-first
+  (testing "an operation that its source only holds dormant acknowledges once"
+    (let [w (core/world)
+          _ (core/with-world w (core/task (core/await-op (fn [_ _]))))
+          child (core/fork! w)
+          grandchild (core/fork! child)]
+      (core/release-world! grandchild)
+      (is (true? (core/await-complete grandchild 2000 ::timeout)))
+      (core/release-world! child)
+      (is (true? (core/await-complete child 2000 ::timeout))))))
+
 (deftest a-fork-discharges-an-inherited-cancelling-resource
   ;; R1: the parent's cancelled offload acknowledges only in the parent; the
   ;; child has no counterpart and must not wait for it
