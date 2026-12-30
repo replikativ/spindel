@@ -2948,6 +2948,12 @@ that needs another mutable thing needs a change of this specification first.
   Anything except literal true refuses. A refused write never updates the
   world map. Its holder still owns any private branches. The callback consults
   current policy outside the snapshot. A fork inherits the callback itself.
+  For restore (V9), preparation (V16) and adoption (V12 and root activation),
+  check the requested entries before use and the proposed result before accepting
+  it. Use the parent's policy for restore and the target's for the others.
+  For publication (V13), check the plan at preflight and again before each
+  physical move. Refusal preserves any earlier acknowledged prefix. A check
+  cannot by itself exclude a concurrent policy change during dispatch.
   The host still owns setup, including registration and inspection of the map,
   and must mediate access to computed data after it leaves a store effect.
   Reading a cached computation need not invoke an effect at all.

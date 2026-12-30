@@ -336,3 +336,66 @@
       (is (= :closing (:status (stores/status (stores/holder root)))))
       (finally (deliver resume true) (close! root)))
     (is (empty? (fake/private-branches a)))))
+
+(deftest restore-invalidates-inherited-query
+  (let [a (fake/fake-store :a)
+        root (sp/world)
+        base (stores/register! root :a a)
+        ref (stores/store-ref root :a)
+        query (sp/with-world root (sp/spin (stores/query ref identity)))]
+    (try
+      (fake/app-write! a :later)
+      (stores/refresh! root)
+      (is (= #{:later} (sp/value query 10000 ::timeout)))
+      (let [child (stores/fork! root {:begin {:a {:identity (store/-identity a) :version base}}})]
+        (try
+          (is (identical? ref (stores/store-ref child :a)))
+          (is (= #{} (sp/value (sp/in-world child query) 10000 ::timeout)))
+          (is (= #{:later} (sp/value query 10000 ::timeout)))
+          (finally (close! child))))
+      (finally (close! root)))))
+
+(deftest policy-denial-before-acceptance
+  (let [root (sp/world)
+        forbidden (atom nil)
+        _ (stores/set-access-check! root #(not= @forbidden [(:operation %) (:phase %)]))
+        a (fake/fake-store :a)
+        v (stores/register! root :a a)
+        source (stores/fork! root)
+        target (stores/fork! root)]
+    (try
+      (add! source :a :helper)
+      (let [cs (stores/changes source)]
+        (doseq [phase [:use :deliver]]
+          (reset! forbidden [:restore phase])
+          (is (= ::stores/denied
+                 (try (stores/fork! root {:begin {:a {:version v :identity (store/-identity a)}}})
+                      (catch Exception e (:type (ex-data e))))))
+          (reset! forbidden [:prepare phase])
+          (is (= ::stores/denied (:type (ex-data (:error (result (stores/prepare! cs target combine!)))))))
+          (reset! forbidden [:adopt phase])
+          (is (= ::stores/denied (:type (ex-data (:error (result (stores/land-in-fork! target cs)))))))
+          (is (= #{} (stores/view-in target :a identity)))))
+      (finally (doseq [w [source target root]] (close! w))))))
+
+(deftest dispatch-check-preserves-an-acknowledged-prefix
+  (let [root (sp/world)
+        allowed? (atom true)
+        _ (stores/set-access-check! root #(or (not= :publish (:operation %)) @allowed?))
+        a (fake/fake-store :a #(when (= :published %) (reset! allowed? false)))
+        b (fake/fake-store :b)
+        _ (stores/register! root :a a)
+        _ (stores/register! root :b b)
+        child (stores/fork! root)]
+    (try
+      (doseq [sid [:a :b]] (add! child sid :new))
+      (let [{:keys [changes holder]} (result (stores/retain! (stores/changes child)))]
+        (try
+          (let [plan (stores/publication-plan changes [:a :b])
+                outcome (result (stores/publish! root changes plan))]
+            (is (= {:status :incomplete :published [:a] :remaining [:b]} (dissoc outcome :error)))
+            (is (= ::stores/denied (:type (ex-data (:error outcome)))))
+            (is (= #{:new} (stores/view-in root :a identity)))
+            (is (= #{} (stores/view-in root :b identity))))
+          (finally (close! holder))))
+      (finally (close! child) (close! root)))))

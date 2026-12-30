@@ -125,7 +125,11 @@ It may run under the world gate or on a worker. Do not call Spindel from it.
 The callback gets `:world-id`, `:sid`, `:registration`, `:version`,
 `:operation` and `:phase`. A read (including `view-in`), write or membership
 read uses `:read`, `:write` or `:membership` at `:use` and `:deliver`.
-Membership has no sid. A write denied on delivery leaves its attempt for
+Membership has no sid. Restore, preparation, landing and activation check
+each proposed entry at use and before acceptance, with `:restore`, `:prepare`
+or `:adopt`. For `:publish`, delivery checks precede backend dispatch, including
+each move in a sequence. The host still serializes grants through publication.
+A write denied on delivery leaves its attempt for
 normal cleanup. A check that returns false or nil yields `::stores/denied`.
 Keep initial registration, host inspection and all delivery of computed
 data behind your own authorization boundary. An ordinary `sp/value` may

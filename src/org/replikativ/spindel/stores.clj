@@ -120,6 +120,12 @@
                           (check (assoc event :registration (:reg entry) :version (:version entry)))))
          (throw (fail ::denied "Store access denied" event)))))))
 
+(defn- check-entries! [world operation phase entries entry-of]
+  (let [st (get-in (engine/peek-state world) [::stores])]
+    (when (:access st)
+      (doseq [[sid x] entries]
+        (check-access! world st sid operation phase (entry-of x))))))
+
 (defn- commit!
   "One gated comparison and installation. An absent input is expected as nil.
    A first registration installs the holder too. Membership and entry sources
@@ -354,10 +360,12 @@
      k [:begin (vec (keys overrides))]
      (fn []
        (try
+         (check-entries! world :restore :use overrides identity)
          (protect! k k overrides nil)
          (doseq [[_ {:keys [reg version]}] overrides]
            (store/-view (store-of k (:identity reg)) version (constantly true)))
-         (engine/host-call! world #(accept! k overrides))
+         (engine/host-call! world #(do (check-entries! world :restore :deliver overrides identity)
+                                       (accept! k overrides)))
          ;; A caller interrupted before the fork can give it up while
          ;; retention is running. Only this worker may abandon the holder.
          (finally (refused! k)))))))
@@ -568,6 +576,7 @@
       (update :branches #(merge-with into % branches))))
 
 (defn- adopt! [target k entries bindings]
+  (check-entries! target :adopt :use entries :after)
   (check-bindings! entries bindings)
   (if-not (matches-base? entries (target-map target k))
     :conflict
@@ -584,6 +593,7 @@
          (fn []
            (if (matches-base? entries (target-map target k))
              (do
+               (check-entries! target :adopt :deliver entries :after)
                (when stage
                  (let [{:keys [stores branches]} @(:state stage)]
                    (swap! (:state k) accept-bindings stores branches)
@@ -684,6 +694,7 @@
      (submit-target!
       target reviewed what {}
       (fn [target-k]
+        (check-entries! target :prepare :use entries :after)
         (check-bindings! entries bindings)
         (when (and (not (engine/derived? target)) (identical? target-k (holder-of target)))
           (refresh-world! target (fn [_ f] (f))))
@@ -703,7 +714,9 @@
                                  (assoc cs sid (resolve-change! k (.-holder reviewed) s sid
                                                                 (entries sid) base resolve!))))
                              carried merges)))
-              retained))))))))
+              (fn [k changes]
+                (check-entries! target :prepare :deliver @changes :after)
+                (retained k changes))))))))))
 
 (defn- require-retained! [^ChangeSet reviewed]
   (let [k (.-holder reviewed)]
@@ -814,16 +827,23 @@
                               :observations (into {} (for [[sid pair] entries]
                                                        [sid (observe k sid pair)]))}))))))))
 
-(defn- publish-ordered! [stores entries order]
+(defn- publish-ordered! [target stores entries order]
+  (when (empty? order) (check-entries! target :publish :deliver entries :after))
   (loop [published [] todo order]
     (if (empty? todo)
       {:status :landed :published published :remaining []}
       (let [sid (first todo)
             pair (get entries sid)
             prepared (get-in pair [:after :version])
-            result (try (store/-publish! (get stores sid) (base-version pair) prepared)
-                        (catch Throwable t t))]
+            denied (try (check-entries! target :publish :deliver entries :after)
+                        (catch Throwable t t))
+            result (when-not denied
+                     (try (store/-publish! (get stores sid) (base-version pair) prepared)
+                          (catch Throwable t t)))]
         (cond
+          denied
+          {:status (if (seq published) :incomplete :failed) :published published :remaining todo :error denied}
+
           (= ::store/stale-head result)
           {:status (if (seq published) :incomplete :conflict) :published published :remaining todo}
 
@@ -836,6 +856,7 @@
                       (fail ::invalid-outcome "Store did not acknowledge the prepared version" {:sid sid}))})))))
 
 (defn- publish-reviewed! [target k {:keys [entries order]} bindings]
+  (check-entries! target :publish :use entries :after)
   (check-bindings! entries bindings)
   (let [current (target-map target k)
         stores (into {} (for [[sid {:keys [after]}] entries]
@@ -847,7 +868,7 @@
         (doseq [sid order]
           (when-not (publishable? (get stores sid))
             (throw (fail ::unsupported "Store cannot compare and publish a canonical version" {:sid sid}))))
-        (let [outcome (publish-ordered! stores entries order)]
+        (let [outcome (publish-ordered! target stores entries order)]
           ;; A refresh failure must preserve the known physical outcomes.
           (if (and (seq (:published outcome)) (identical? k (holder-of target)))
             (try
@@ -875,6 +896,7 @@
                      #(publish-reviewed! target % plan bindings)))))
 
 (defn- activate-reviewed! [root k entries bindings]
+  (check-entries! root :adopt :use entries :after)
   (check-bindings! entries bindings)
   (let [current (target-map root k)]
     (if-not (and (distinct-stores? current entries)
@@ -898,6 +920,7 @@
              root
              (fn []
                (let [m (target-map root k)]
+                 (check-entries! root :adopt :deliver (merge (update-vals entries :after) writes) identity)
                  (cond
                    (or (not (distinct-stores? m entries))
                        (not-every? (fn [[sid e]] (same? e (get m sid))) expected)) :conflict
