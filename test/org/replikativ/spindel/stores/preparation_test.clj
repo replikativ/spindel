@@ -260,3 +260,79 @@
           (finally (close! holder))))
       (finally (close! source) (close! root)))
     (is (every? empty? (map fake/private-branches [a b c])))))
+
+(deftest restore-a-protected-version
+  (let [a (fake/fake-store :a)
+        b (fake/fake-store :b)
+        root (sp/world)
+        _ (stores/register! root :a a)
+        _ (stores/register! root :b b)
+        helper (stores/fork! root)]
+    (try
+      (add! helper :a :prior)
+      (fake/app-write! a :canonical)
+      (fake/app-write! b :other)
+      (stores/refresh! root)
+      (let [checkpoint {:identity (store/-identity a) :version (:a (stores/versions helper))}
+            child (stores/fork! root {:begin {:a checkpoint}})]
+        (try
+          (is (= 2 (count (fake/private-branches a))))
+          (close! helper)
+          (fake/collect! a)
+          (is (= #{:prior} (stores/view-in child :a identity)))
+          (is (= #{:other} (stores/view-in child :b identity)))
+          (is (= #{:canonical} (stores/view-in root :a identity)))
+          (is (empty? @(stores/changes child)))
+          (add! child :a :new)
+          (let [target (stores/fork! root)]
+            (try
+              (is (= :conflict (:status (result (stores/land-in-fork! target (stores/changes child))))))
+              (finally (close! target))))
+          (finally (close! child))))
+      (finally (close! helper) (close! root)))
+    (is (every? empty? (map fake/private-branches [a b])))))
+
+(deftest restore-requires-all-holds
+  (let [a (fake/fake-store :a)
+        b (fake/fake-store :b)
+        root (sp/world)
+        va (stores/register! root :a a)
+        vb (stores/register! root :b b)
+        ca {:identity (store/-identity a) :version va}
+        cb {:identity (store/-identity b) :version vb}
+        offered (atom 0)]
+    (try
+      (doseq [begin [{:unregistered ca} {:a cb} {:a ca :b (dissoc cb :version)}
+                     {:a ca :b (assoc cb :version :missing)}]]
+        (is (thrown? Exception
+                     (stores/fork! root {:begin begin :init-state (fn [state _] (swap! offered inc) state)}))))
+      (is (zero? @offered))
+      (is (= {:a va :b vb} (stores/versions root)))
+      (finally (close! root)))
+    (is (every? empty? (map fake/private-branches [a b])))))
+
+(deftest abandoned-restore-awaits-the-operation
+  (let [entered (promise)
+        resume (promise)
+        completed (promise)
+        a (fake/fake-store :a (fn [step]
+                                (when (= :branched step)
+                                  (deliver entered true)
+                                  (when-not (deref resume 10000 false) (throw (ex-info "Blocked" {}))))))
+        root (sp/world)
+        version (stores/register! root :a a)
+        begin {:a {:identity (store/-identity a) :version version}}
+        caller (Thread. ^Runnable
+                        (fn []
+                          (try (deliver completed (stores/fork! root {:begin begin}))
+                               (catch InterruptedException _ (deliver completed :interrupted)))))]
+    (try
+      (.start caller)
+      (is (true? (deref entered 10000 false)))
+      (.interrupt caller)
+      (is (= :interrupted (deref completed 10000 nil)))
+      (stores/close! root)
+      (is (seq (fake/private-branches a)))
+      (is (= :closing (:status (stores/status (stores/holder root)))))
+      (finally (deliver resume true) (close! root)))
+    (is (empty? (fake/private-branches a)))))

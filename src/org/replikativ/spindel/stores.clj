@@ -82,8 +82,9 @@
    (engine/host-call!
     world
     (fn []
-      (let [st (stores-of world)]
-        (if (every? (fn [[sid e]] (same? e (get-in st [:map sid]))) expected)
+      (let [st (stores-of world)
+            old (:map st)]
+        (if (every? (fn [[sid e]] (same? e (get old sid))) expected)
           (do
             (engine/swap-world! world assoc ::stores
                                 (cond-> (update st :map merge new)
@@ -249,29 +250,61 @@
       ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world" {:sid sid :store (:identity reg)}))
       version)))
 
-(defn- begin [state holder]
-  (let [entries (get-in state [::stores :map] {})]
-    (assoc state ::stores {:map entries :base entries :holder holder})))
+(defn- begin [state holder overrides]
+  (let [cut (get-in state [::stores :map] {})
+        entries (reduce-kv (fn [m sid e]
+                             (if (= (:version e) (get-in cut [sid :version]))
+                               m
+                               (assoc m sid e)))
+                           cut overrides)]
+    (update state ::stores assoc :map entries :base entries :holder holder)))
 
 (defn- construct!
-  "In an item of `world`: the fork and its holder, which first enters its parent."
-  [world {:keys [init-state] :as opts}]
-  (let [k (child-of! (or (:holder (stores-of world)) session-holder) opts)
-        child (try (engine/fork! world (assoc (select-keys opts [:mergeable?])
+  "In one item of world. The child's holder has already entered its parent."
+  [world {:keys [init-state] :as opts} k overrides]
+  (let [child (try (engine/fork! world (assoc (select-keys opts [:mergeable?])
                                               :init-state (fn [state info]
                                                             ;; the layer's fields are its own, whatever the host makes of the state
-                                                            (begin (assoc (if init-state (init-state state info) state) ::stores (::stores state)) k))))
+                                                            (begin (assoc (if init-state (init-state state info) state) ::stores (::stores state))
+                                                                   k overrides))))
                    (catch Throwable t
                      ;; F7: the engine reports an accepted child in its exception
                      (if-let [child (when (hs/condition? t :released) (:child (ex-data t)))] (anchor! k child) (refused! k))
                      (throw t)))]
     (try (anchor! k child) (catch Throwable t (close-holder! k) (throw t)))
-    [k child]))
+    child))
+
+(declare protect!)
+
+(defn- restore-fork! [world {:keys [begin] :as opts} accept!]
+  ;; V1 makes the parent holder and registrations stable. Only versions
+  ;; can move while the worker protects the host's pinned checkpoints.
+  (let [{:keys [holder map]} (stores-of world)
+        overrides (into {} (for [[sid {:keys [identity version]}] begin
+                                 :let [reg (get-in map [sid :reg])]]
+                             (do (when-not (and reg (= identity (:identity reg)) (some? version))
+                                   (throw (fail ::invalid-checkpoint "Checkpoint does not match the registration" {:sid sid})))
+                                 [sid {:reg reg :version version :id (next-id)}])))
+        k (child-of! holder opts)]
+    (operate-and-wait!
+     k [:begin (vec (keys overrides))]
+     (fn []
+       (try
+         (protect! k k overrides nil)
+         (doseq [[_ {:keys [reg version]}] overrides]
+           (store/-view (store-of k (:identity reg)) version (constantly true)))
+         (engine/host-call! world #(accept! k overrides))
+         ;; A caller interrupted before the fork can give it up while
+         ;; retention is running. Only this worker may abandon the holder.
+         (finally (refused! k)))))))
 
 (defn fork!
   "V9: a host fork of `world` that is an anchor. It has a holder of its own, so
    `close!` removes the branches made in it and in the forks below it. Options:
      :init-state, :mergeable?   as for `spindel.core/fork!`
+     :begin    {sid {:identity physical-key :version checkpoint}}. Restore
+               existing names from authorized, independently pinned versions.
+               Each must be retainable and readable before the fork.
      :before   a function without arguments, run when the fork has completed and
                nothing uses its stores any more, before its branches are removed
      :after    one that is run after that
@@ -279,19 +312,28 @@
   ([world] (fork! world nil))
   ([world opts]
    (host! :fork!)
-   (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after} (keys opts)))]
+   (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after :begin} (keys opts)))]
      (throw (fail ::unknown-options "Unknown options" {:options (vec unknown)})))
+   (when (and (contains? opts :begin) (not (map? (:begin opts))))
+     (throw (fail ::invalid-checkpoint "Expected a checkpoint map" {})))
    ;; The item goes on when its caller stops waiting. Who is first decides: the item, with the
    ;; holder, or the caller, and then nobody gets the fork and the layer closes it.
-   (let [decided (atom nil)]
-     (try (engine/host-call! world
-                             #(when-not @decided
-                                (let [[k child] (construct! world opts)]
-                                  (when-not (compare-and-set! decided nil k) (close-holder! k))
-                                  child)))
-          (catch Throwable t
-            (when-not (compare-and-set! decided nil ::given-up) (close-holder! @decided))
-            (throw t))))))
+   (let [decided (atom nil)
+         accept! (fn [k overrides]
+                   (when-not @decided
+                     (let [child (construct! world opts k overrides)]
+                       (when-not (compare-and-set! decided nil k) (close-holder! k))
+                       child)))]
+     (try
+       (if (seq (:begin opts))
+         (restore-fork! world opts accept!)
+         (engine/host-call! world
+                            #(when-not @decided
+                               (let [k (child-of! (or (:holder (stores-of world)) session-holder) opts)]
+                                 (or (accept! k nil) (refused! k))))))
+       (catch Throwable t
+         (when-not (compare-and-set! decided nil ::given-up) (close-holder! @decided))
+         (throw t))))))
 
 (defn view-in
   "V3 for the host: `(f view)` on the version that `world` has of `sid`. See `view`."

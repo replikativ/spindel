@@ -28,6 +28,23 @@ cut, can write its own, and leaves the store's canonical branch alone. JVM only.
 
 Spindel doesn't bring Datahike along; add it to your own dependencies (0.8.2080 or later).
 
+## Restore a fork at a checkpoint
+
+Pass `:begin` to `stores/fork!` for existing registrations whose versions you
+already protect. Each entry needs the provider's physical identity and the
+exact version. Authorize both before the call and keep the original holds
+through physical completion, including when interrupted.
+
+```clojure
+(def restored
+  (stores/fork! root {:begin {"kb" {:identity physical-key :version pinned-version}}}))
+```
+
+The child acquires its own holds and reads those versions before the fork.
+A missing name, mismatched provider, unavailable version or failed hold
+refuses the fork. Its initial versions form its review base. The other
+entries come from the parent at the cut.
+
 ## How it works
 
 A world holds the name of a version, never a connection, so a fork costs no

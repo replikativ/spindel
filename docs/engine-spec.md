@@ -2933,7 +2933,15 @@ that needs another mutable thing needs a change of this specification first.
   `fork(world, {holder})` makes an anchor: a host fork with the default owner, whose
   `init-state` installs the holder and the store map with which it begins, its *base*. That
   is the map of the cut, in which the host can replace entries by others of the same
-  registration, with a retained version (V15); the holder makes a branch at them before the fork.
+  registration, with a retained version (V15) or a host-protected checkpoint.
+  The JVM option `:begin {sid {:identity physical-key :version checkpoint}}`
+  names only existing registrations. The host authorizes and protects the versions
+  until the operation has physically finished. The layer verifies identity, retains
+  each checkpoint in the new holder and opens it before making the fork. Failure
+  leaves no usable child. A replaced version receives a fresh entry ID and the child's
+  inherited readers of that entry become stale before they can use a cached result.
+  Entries outside the selection come from the cut. A restore is a new fork base,
+  so writes there cannot land over an advanced target without preparation.
   Any other derived world has the holder and base it copied. A world without a holder
   becomes an anchor with its first entry, in the same commit, with an empty base and the session's
   holder as parent.
@@ -2947,8 +2955,10 @@ that needs another mutable thing needs a change of this specification first.
     cancellation, an interruption or the return of a call are not that. A child
     leaves when its deletion is finished (V10). A construction that certainly failed,
     of an anchor or of a retained change set (V15), seals its holder, and the layer deletes it.
-  - **Construction.** The parent is taken, and the child enters it, in the item that makes the fork, so a
-    first registration comes before both or after both. The layer learns what became of a fork also when its caller was interrupted. An
+  - **Construction.** An ordinary fork takes its parent and enters it in the fork
+    item, so a first registration comes before both or after both. A checkpoint
+    restore requires existing immutable registrations (V1) and enters that stable
+    parent before acquiring the holds, outside the fork item. The layer learns what became of a fork also when its caller was interrupted. An
     accepted anchor, also one that an exception reports (F7), is kept reachable by its holder
     until it has completed.
   - **Names.** The name of a branch is unique and never used again. It is recorded before

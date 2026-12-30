@@ -6,7 +6,7 @@
 
 (def ^:dynamic *bug* nil)
 (def bugs [:no-compare :compare-version :drop-unrelated :no-unique :refresh-no-compare :no-admission :no-ops :no-children
-           :no-world-no-children :branch-after-commit :no-source-admission :prepare-unprotected :unchanged-unprotected
+           :no-world-no-children :branch-after-commit :no-source-admission :restore-unprotected :prepare-unprotected :unchanged-unprotected
            :publish-any-head :history-dropped :construction-abandoned :child-after-fork :no-world])
 (def counts (java.util.concurrent.ConcurrentHashMap.))
 (defn tally [s k] (when-not *bug* (.merge counts k 1 (reify java.util.function.BiFunction (apply [_ a b] (+ a b))))) s)
@@ -79,7 +79,7 @@
                          (if (or (= *bug* :refresh-no-compare) (every? (fn [[sid x]] (= (:id x) (:id (m sid)))) e))
                            (let [[id s] (fresh s) new (into {} (for [[sid v] seen :when (not= v (:v (m sid)))] [sid (assoc (m sid) :id [id sid] :v v)]))] (tally (commit s :root {} new) :refreshed))
                            s)))
-      :fork (let [c (:child op) x (get-in s [:worlds w]) m (merge (:map x) (:begin op)) s (finish s i)]
+      :fork (let [c (:child op) x (get-in s [:worlds w]) m (reduce-kv (fn [m sid e] (if (= (:v (m sid)) (:v e)) m (assoc m sid e))) (:map x) (:begin op)) s (finish s i)]
               (cond-> (-> s (assoc-in [:worlds c] {:map m :base m :holder h :owner w}) (assoc-in [:holders h :anchor] c)
                           (update :results into (for [r (:results s) :when (and (= w (:w r)))] (assoc r :w c))))
                 (= *bug* :child-after-fork) (assoc-in [:holders h :late] (:holder x)))))))
@@ -122,8 +122,11 @@
    (for [w (live s) :when (and (has s :fork) (open? s (hold s w))) begin (cons nil (for [[r cs] (:sets s) :when (open? s r)] [r cs]))]
      (fn [] (let [[c s] (fresh (spend s :fork)) [h s] (host-holder s) p (hold s w) m (store-map s w)
                   s (cond-> (assoc-in s [:holders h :parent] p) (not= *bug* :child-after-fork) (update-in [:holders p :children] conj h))
-                  [r cs] begin begin (into {} (for [[sid c] cs :when (= (:reg (m sid)) (:reg (:after c)))] [sid (:after c)]))
-                  s (reduce (fn [s e] (second (branch s h (:v e)))) s (vals begin))]
+                  [_ cs] begin
+                  begin (into {} (for [[sid {:keys [after]}] cs
+                                       :when (= (:reg (m sid)) (:reg after))]
+                                   [sid (assoc (m sid) :v (:v after) :id [h sid])]))
+                  s (if (= *bug* :restore-unprotected) s (reduce (fn [s e] (second (branch s h (:v e)))) s (vals begin)))]
               (start s {:kind :fork :w w :child c :h h :begin begin :in []}))))
    (for [w (live s) :when (and (has s :fork) (hold s w)) owner (distinct [w :root])]
      (fn [] (let [[c s] (fresh (spend s :fork))] (-> s (assoc-in [:worlds c] (-> (get-in s [:worlds w]) (select-keys [:map :base :holder]) (assoc :owner owner)))
