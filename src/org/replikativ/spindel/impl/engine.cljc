@@ -6193,6 +6193,15 @@
 
 (declare drain-inherited-wait!)
 
+(defn- queued-slice? [w]
+  (or (pos? (acount (g w rw/W-START)))
+      (pos? (acount (g w rw/W-RESUME)))
+      (pos? (acount (g w rw/W-READY)))
+      (pos? (acount (g w rw/W-CLEANUP)))))
+
+(defn- internal-pending? [w]
+  (or (g w rw/W-INHERITED-WAITS) (queued-slice? w)))
+
 (defn- next-lane
   "H2: rotate nonempty internal queues. An inherited wait is part of a
    finite prefix fixed at the cut. It precedes ordinary slices."
@@ -6353,7 +6362,7 @@
                   ;; Reserve behind the finite prefix *before* the item can
                   ;; post a successor. A racing arrival either joins that
                   ;; prefix or queues behind the reservation.
-                  (when (and (not unborn?) (not (g w rw/W-SERVICE)) (next-lane w))
+                  (when (and (not unborn?) (not (g w rw/W-SERVICE)) (internal-pending? w))
                     (hs/mpsc-add! q service-marker)
                     (s! w rw/W-SERVICE true))
                   (isolated! "host item" item)
@@ -6379,10 +6388,7 @@
   [w]
   (and (not (g w rw/W-CALLBACK-DUE))
        (not (g w rw/W-UNBORN))
-       (zero? (acount (g w rw/W-START)))
-       (zero? (acount (g w rw/W-RESUME)))
-       (zero? (acount (g w rw/W-READY)))
-       (zero? (acount (g w rw/W-CLEANUP)))
+       (not (queued-slice? w))
        (nil? (g w rw/W-INHERITED-WAITS))
        (nil? (g w rw/W-DORMANT))
        (nil? (g w rw/W-DISCHARGE))
@@ -6588,8 +6594,7 @@
   (or (not (hs/mpsc-empty? (ingress w)))
       (pos? (acount (g w rw/W-CALLBACKS)))
       (and (not (g w rw/W-UNBORN))          ; E4: an unborn instance's work waits
-           (or (g w rw/W-INHERITED-WAITS) (pos? (acount (g w rw/W-READY))) (pos? (acount (g w rw/W-RESUME)))
-               (pos? (acount (g w rw/W-START))) (pos? (acount (g w rw/W-CLEANUP)))))))
+           (internal-pending? w))))
 
 (defn- inline-in-turn? [w]
   ;; Give queued host commands and pending close requests a publication boundary.
