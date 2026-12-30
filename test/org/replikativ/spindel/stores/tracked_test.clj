@@ -285,3 +285,53 @@
         (is (= ::stores/denied (error-type #(value (sp/in-world child report))))))
       (finally (deliver resume true)))
     (is (= #{} (wait-for pending)))))
+
+(deftest a-projected-fork-invalidates-membership-and-reads-without-deleting-the-parent
+  (let [root (sp/world)
+        events (atom [])
+        _ (stores/set-access-check! root
+                                    (fn [{:keys [sids operation]}]
+                                      (when (= operation :membership) (swap! events conj sids))
+                                      true))
+        s (fake/fake-store :s)
+        v (stores/register! root :s s)
+        _ (stores/register! root :kept (fake/fake-store :kept))
+        parent (stores/fork! root)
+        ref (stores/store-ref root :s)
+        names (sp/with-world parent (sp/spin (stores/track-ids)))
+        cached (sp/with-world parent (sp/spin (stores/query :s identity)))
+        review (stores/changes parent [:s])
+        _ (is (= #{:s :kept} (value names)))
+        _ (is (= #{} (value cached)))
+        child (stores/fork! parent {:exclude #{:s}})
+        model (-> m/empty-world (m/commit {:s [v #{}] :kept [:v #{}]}) (m/fork #{:s}))]
+    (is (= (set (keys (:entries model))) (value (sp/in-world child names)) (last @events)))
+    (is (= ::stores/unknown-store (error-type #(value (sp/in-world child cached)))))
+    (is (= ::stores/wrong-binding (error-type #(stores/view-in child ref identity))))
+    (is (= {} @(stores/changes child)))
+    (is (= #{:s} (set (keys @review))))
+    (is (= :conflict (:status (wait-for (stores/land-in-fork! child review)))))
+    (is (= #{:edited} (add! child :kept :edited)))
+    (is (= :landed (:status (wait-for (stores/land-in-fork! parent (stores/changes child))))))
+    (is (= #{:edited} (stores/view-in parent :kept identity)))
+    (is (= #{} (stores/view-in parent ref identity)))
+    (stores/register! child :s s)
+    (is (= #{:s :kept} (value (sp/in-world child names))))
+    (is (= ::stores/wrong-binding (error-type #(stores/view-in child ref identity))))
+    (doseq [opts [{:exclude [:s]} {:exclude #{:missing}}
+                  {:exclude #{:s} :begin {:s {:identity (store/-identity s) :version v}}}]]
+      (is (= ::stores/invalid-exclusion (error-type #(stores/fork! root opts)))))))
+
+(deftest a-projected-fork-cannot-deliver-an-in-flight-read
+  (let [root (sp/world)
+        _ (stores/register! root :s (fake/fake-store :s))
+        entered (promise) resume (promise)
+        f (held-read entered resume)
+        report (sp/with-world root (sp/spin (stores/query :s f)))
+        pending (future (value report))]
+    (try
+      (is (true? (wait-for entered)))
+      (let [child (stores/fork! root {:exclude #{:s}})]
+        (is (= ::stores/unknown-store (error-type #(value (sp/in-world child report))))))
+      (finally (deliver resume true)))
+    (is (= #{} (wait-for pending)))))

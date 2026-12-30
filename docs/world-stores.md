@@ -99,6 +99,13 @@ several stores, use `(stores/view-many world sids f)`. It captures one world
 map and calls `f` with a map of ids to immutable views. Realize the result
 inside the callback. All views stay open until the callback returns.
 
+To start authorized new work without inheriting some registrations, use
+`(stores/fork! world {:exclude #{sid}})`. This drops the registration from
+both maps of the new fork. It cannot delete a parent entry, invalidate a
+prior decision, or strip guards from a pending review. Earlier data in
+signals, task results and application state can still be present. Start
+a fresh world when the new actor cannot inherit that knowledge.
+
 ## Reactive reads
 
 After registering a store, look up its ref once. The same code works in a
@@ -155,7 +162,7 @@ The callback gets `:world-id`, `:sid`, `:registration`, `:version`,
 `:operation` and `:phase`. A read (including `view-in` and each binding in
 `view-many`), write or membership
 read uses `:read`, `:write` or `:membership` at `:use` and `:deliver`.
-Membership has no sid. Restore, preparation, landing and activation check
+Membership supplies `:sids`, the exact ids in this cut. Restore, preparation, landing and activation check
 each proposed entry at use and before acceptance, with `:restore`, `:prepare`
 or `:adopt`. For `:publish`, delivery checks precede backend dispatch, including
 each move in a sequence. An unchanged guard needs only `:read` and carries

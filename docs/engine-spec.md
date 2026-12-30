@@ -2953,6 +2953,8 @@ that needs another mutable thing needs a change of this specification first.
   Anything except literal true refuses. A refused write never updates the
   world map. Its holder still owns any private branches. The callback consults
   current policy outside the snapshot. A fork inherits the callback itself.
+  A membership check receives the ids in the executing world as `:sids`,
+  so the host can check the actual cut without authorizing omitted bindings.
   For restore (V9), preparation (V16) and adoption (V12 and root activation),
   check the requested entries before use and the proposed result before accepting
   it. Use the parent's policy for restore and the target's for the others.
@@ -2995,6 +2997,21 @@ that needs another mutable thing needs a change of this specification first.
   inherited readers of that entry become stale before they can use a cached result.
   Entries outside the selection come from the cut. A restore is a new fork base,
   so writes there cannot land over an advanced target without preparation.
+  **Restricted fork.** A trusted host may start new work with fewer bindings.
+  For cut map M, exclusion set X contained in dom(M) and replacement map B
+  disjoint from X, the new base and current map both equal (M minus X) updated
+  by B. The JVM option `:exclude` names X. Every excluded sid loses its local
+  ref in the child. Membership and affected entry dependencies invalidate
+  before child work runs, and inherited operations cannot deliver across a
+  missing or replaced binding. Reattaching a sid creates a fresh binding.
+  Exclusion generates no deletion and alters no existing guard, retained
+  review or parent entry. A guard that requires an excluded sid still fails
+  against the child. Approval of a child delta must independently establish
+  that the same projection is still authorized.
+  This rule cannot erase previously learned data. A host may project only
+  for new work authorized to inherit the remaining computation and its
+  history. If authority for that history is lost, start a fresh world.
+
   Any other derived world has the holder and base it copied. A world without a holder
   becomes an anchor with its first entry, in the same commit, with an empty base and the session's
   holder as parent.

@@ -122,7 +122,8 @@
      (let [event (cond-> {:world-id (engine/world-id world) :sid sid :operation operation :phase phase}
                    context (assoc :operation-context context))]
        (when-not (true? (binding [*inside* true]
-                          (check (assoc event :registration (:reg entry) :version (:version entry)))))
+                          (check (cond-> (assoc event :registration (:reg entry) :version (:version entry))
+                                   (= operation :membership) (assoc :sids (set (keys (:map st))))))))
          (throw (fail ::denied "Store access denied" event)))))))
 
 (defn- check-entries! [world operation phase entries entry-of]
@@ -323,18 +324,23 @@
       ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world" {:sid sid :store (:identity reg)}))
       version)))
 
-(defn- begin [state holder overrides]
+(defn- begin [state holder overrides exclude]
   (let [cut (get-in state [::stores :map] {})
+        selected (if (seq exclude) (apply dissoc cut exclude) cut)
         entries (reduce-kv (fn [m sid e]
                              (if (= (:version e) (get-in cut [sid :version]))
                                m
                                (assoc m sid e)))
-                           cut overrides)
-        initialized (update state ::stores assoc :map entries :base entries :holder holder)]
+                           selected overrides)
+        initialized (cond-> (update state ::stores assoc :map entries :base entries :holder holder)
+                      (seq exclude) (update-in [::stores :refs] #(apply dissoc % exclude)))]
     (if (identical? cut entries)
       initialized
-      (let [changed (remove #(same? (cut %) (entries %)) (keys overrides))]
-        (engine/with-invalidations initialized (keep (get-in state [::stores :dependencies] {}) changed))))))
+      (let [changed (remove #(same? (cut %) (entries %)) (keys overrides))
+            deps (keep (get-in state [::stores :dependencies] {}) (concat changed exclude))
+            membership (get-in state [::stores :membership])]
+        (engine/with-invalidations initialized
+                                   (cond-> deps (and (seq exclude) membership) (conj membership)))))))
 
 (defn- construct!
   "In one item of world. The child's holder has already entered its parent."
@@ -343,7 +349,7 @@
                                               :init-state (fn [state info]
                                                             ;; the layer's fields are its own, whatever the host makes of the state
                                                             (begin (assoc (if init-state (init-state state info) state) ::stores (::stores state))
-                                                                   k overrides))))
+                                                                   k overrides (:exclude opts)))))
                    (catch Throwable t
                      ;; F7: the engine reports an accepted child in its exception
                      (if-let [child (when (hs/condition? t :released) (:child (ex-data t)))] (anchor! k child) (refused! k))
@@ -381,6 +387,8 @@
   "V9: a host fork of `world` that is an anchor. It has a holder of its own, so
    `close!` removes the branches made in it and in the forks below it. Options:
      :init-state, :mergeable?   as for `spindel.core/fork!`
+     :exclude  a set of existing sids absent in this new cut and its base.
+               Prior knowledge and already prepared guards are unaffected.
      :begin    {sid {:identity physical-key :version checkpoint}}. Restore
                existing names from authorized, independently pinned versions.
                Each must be retainable and readable before the fork.
@@ -391,10 +399,18 @@
   ([world] (fork! world nil))
   ([world opts]
    (host! :fork!)
-   (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after :begin} (keys opts)))]
+   (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after :begin :exclude} (keys opts)))]
      (throw (fail ::unknown-options "Unknown options" {:options (vec unknown)})))
    (when (and (contains? opts :begin) (not (map? (:begin opts))))
      (throw (fail ::invalid-checkpoint "Expected a checkpoint map" {})))
+   (when (contains? opts :exclude)
+     (let [exclude (:exclude opts)
+           cut (:map (stores-of world))]
+       ;; V1 registrations are monotone within the parent. Validate before
+       ;; any retention, including a possible overlapping checkpoint.
+       (when-not (and (set? exclude)
+                      (every? #(and (contains? cut %) (not (contains? (:begin opts) %))) exclude))
+         (throw (fail ::invalid-exclusion "Exclude present sids disjoint from :begin" {})))))
    ;; The item goes on when its caller stops waiting. Who is first decides: the item, with the
    ;; holder, or the caller, and then nobody gets the fork and the layer closes it.
    (let [decided (atom nil)
@@ -1123,7 +1139,8 @@
      (fn [resolve _]
        (let [cancelled? (volatile! false)]
          (engine/on-cancel! #(vreset! cancelled? true))
-         (operate! holder [kind sid] #(deref cancelled?) run resolve)))]))
+         (operate! holder [kind sid] #(deref cancelled?) run resolve)))
+     (get-in st [:refs sid])]))
 
 (defn ^:no-doc interrupted
   "What `await-op` threw: the engine's `forked` begins a new attempt (V5). Anything else
@@ -1134,11 +1151,14 @@
 (defn ^:no-doc result!
   "Check delivery in the world actually resuming the effect. The attempt
    can also be inherited after it fired and before its continuation ran."
-  [x op [entry {:keys [value error]}]]
+  [x op [entry {:keys [value error]} binding]]
   (let [world (engine/current-world)
-        st (stores-of world)]
+        st (stores-of world)
+        sid (sid-of st x)]
+    (when-not (identical? binding (get-in st [:refs sid]))
+      (throw (fail ::wrong-binding "The resuming world lost this registration" {:sid sid})))
     (when (:access st)
-      (check-access! world st (sid-of st x) op :deliver entry))
+      (check-access! world st sid op :deliver entry))
     (if error (throw error) value)))
 
 (defn ^:no-doc written!
@@ -1158,7 +1178,7 @@
   `(let [sid# ~sid f# ~f]
      (when-not (engine/in-task?) (engine/track (dependency! false sid#)))
      (loop []
-       (let [r# (try (let [[entry# op#] (begin! :query sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true})])
+       (let [r# (try (let [[entry# op# binding#] (begin! :query sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true}) binding#])
                      (catch Throwable t# (interrupted t#)))]
          (if (= ::again r#) (recur) (result! sid# :read r#))))))
 
@@ -1169,7 +1189,7 @@
   [sid f]
   `(let [sid# ~sid f# ~f]
      (loop []
-       (let [r# (try (let [[entry# op#] (begin! :view sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true})])
+       (let [r# (try (let [[entry# op# binding#] (begin! :view sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true}) binding#])
                      (catch Throwable t# (interrupted t#)))]
          (if (= ::again r#) (recur) (result! sid# :read r#))))))
 
@@ -1184,7 +1204,7 @@
   ([sid f opts]
    `(let [sid# ~sid f# ~f limit# (:contentions ~opts contentions)]
       (loop [n# 0]
-        (let [r# (try (let [[entry# op#] (begin! :write sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true})])
+        (let [r# (try (let [[entry# op# binding#] (begin! :write sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true}) binding#])
                       (catch Throwable t# (interrupted t#)))]
           (if (= ::again r#)
             (recur n#)

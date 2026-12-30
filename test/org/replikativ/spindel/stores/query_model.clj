@@ -17,8 +17,10 @@
 
 (defn fork
   "The cut copies the entries. Inherited pending reads need fresh tickets."
-  [w]
-  (assoc w :pending {} :answers []))
+  ([w] (fork w #{}))
+  ([w exclude]
+   (assert (every? #(contains? (:entries w) %) exclude))
+   (-> w (update :entries #(apply dissoc % exclude)) (assoc :pending {} :answers []))))
 
 (defn read-entry [w ticket sid]
   (let [entry (get-in w [:entries sid])]
