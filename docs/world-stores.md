@@ -249,8 +249,9 @@ acquired the same registration, explicitly request a merge to compare against
 presence. A changed read dependency returns `:conflict` and needs a new decision.
 
 On `:retained`, inspect and approve `(:changes prepared)` before landing.
-Close `(:holder prepared)` independently of the original review. The prepared
-history includes the target base. Keep the original if its tip still matters.
+Close `(:holder prepared)` independently of the original review. To inspect the registration's original version outside a resolver, use
+`(stores/view-change chosen "kb" :origin inspect-db)` while the review is open.
+The prepared history includes the target base. Keep the original if its tip still matters.
 
 Durable GSet, TwoPSet, ORSet and ORMap systems accept
 `(y/world-store committed-system {:exclusive? true})` for a single local

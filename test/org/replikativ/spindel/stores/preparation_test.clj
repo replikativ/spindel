@@ -67,6 +67,8 @@
                                (= mode :origin-moved) (conj :human)
                                (= mode :moved) (conj :local))
                        (stores/view-change changes :a :after identity)))
+                (is (= (if (= mode :origin-moved) #{:human} #{})
+                       (stores/view-change changes :a :origin identity)))
                 (when (= mode :moved)
                   (is (= #{:local} (stores/view-change changes :a :before identity)))
                   (is (nil? (fake/content a (get-in cs [:a :after :v])))))

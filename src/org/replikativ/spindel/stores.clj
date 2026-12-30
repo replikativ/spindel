@@ -530,13 +530,16 @@
                     #(retain-entries! source @reviewed nil what retained))))
 
 (defn view-change
-  "Read one side (:before or :after) of a review through its holder."
+  "Read :before, :after or the registration's :origin through the holder.
+   A late registration has an origin even when it has no entry before."
   [^ChangeSet reviewed sid side f]
   (host! :view-change)
-  (when-not (#{:before :after} side)
-    (throw (fail ::invalid-side "Expected :before or :after" {:side side})))
+  (when-not (#{:before :after :origin} side)
+    (throw (fail ::invalid-side "Expected :before, :after or :origin" {:side side})))
   (let [k (.-holder reviewed)
-        {:keys [reg version]} (or (get-in @reviewed [sid side]) (throw (unknown sid)))]
+        entry (get-in @reviewed [sid (if (= :origin side) :after side)])
+        reg (:reg (or entry (throw (unknown sid))))
+        version (if (= :origin side) (:origin reg) (:version entry))]
     (operate-and-wait! k [:view-change sid side]
                        #(store/-view (store-of k (:identity reg)) version f))))
 
