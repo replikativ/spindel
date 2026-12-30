@@ -235,8 +235,8 @@ entire captured canonical history and retained private histories.
 
 ### Conditional canonical publication
 
-The optional `:guarded-writer` alias selects the public
-`datahike.api/compare-and-fast-forward!` operation. Publication is available for
+The optional `:guarded-writer` alias selects Datahike 0.8.2083 and its
+public `datahike.api/compare-and-fast-forward!` operation. Publication is available for
 revision-fenced Datahike and physical Geschichte stores on this writer.
 Datahike 0.8.2080 supports private attempts and retention.
 

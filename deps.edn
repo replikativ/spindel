@@ -35,8 +35,7 @@
 
   :guarded-writer
   {:extra-paths ["integration/publication"]
-   :override-deps {org.replikativ/datahike {:git/url "https://github.com/replikativ/datahike.git"
-                                            :git/sha "580f1c557018200366880d69b7a639c6323ee968"
+   :override-deps {org.replikativ/datahike {:mvn/version "0.8.2083"
                                             :exclusions [is.simm/partial-cps]}}}
 
   :checkpoint-oracle
