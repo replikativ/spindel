@@ -1,6 +1,6 @@
 (ns org.replikativ.spindel.stores.yggdrasil-test
   (:require [clojure.java.io :as io]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
             [geschichte.repo :as repo]
             [org.replikativ.spindel.core :as sp :refer [task]]
@@ -13,13 +13,74 @@
             [yggdrasil.convergent.gset :as g]
             [yggdrasil.convergent.lwwr :as reg]
             [yggdrasil.kbridge :as kb]
-            [yggdrasil.protocols :as p]))
+            [yggdrasil.protocols :as p]
+            [yggdrasil.test-support.checkpoints :as fixtures]))
 
 (defn- close! [world]
   (is (= :deleted (:status (stores/await-closed (stores/close! world) 10000)))))
 
 (defn- write-on [world f]
   (sp/value (sp/with-world world (task (stores/write "kb" f))) 10000 ::timeout))
+
+(defn- completed [op]
+  (deref op 30000 ::timeout))
+
+(defn- exercise-fixture [{:keys [system opts read-value put expected]}]
+  ;; One provider per schedule. Reconfiguring an ephemeral system would
+  ;; observe an unrelated history, even with the same native value.
+  (let [s (y/world-store system opts)
+        root (sp/world)
+        publish? (= expected :publish)
+        head #(store/-view s (store/-head s) read-value)]
+    (try
+      (let [base (stores/register! root :records s)
+            ref (stores/store-ref root :records)
+            report (sp/with-world root (sp/spin (stores/query ref read-value)))
+            query #(sp/value (sp/in-world % report) 10000 ::timeout)
+            author (stores/fork! root)
+            sibling (stores/fork! root)]
+        (is (= publish? (boolean (store/-can-publish? s))))
+        (is (= "base" (query author) (query sibling)))
+        (is (empty? (store/-branches s)))
+        (is (= :done (sp/value (sp/with-world author
+                                 (task (stores/write ref (fn [w] (put w "edit") :done))))
+                               30000 ::timeout)))
+        (is (= "edit" (query author)))
+        (is (= "base" (query sibling) (query root) (head)))
+        (let [child (stores/fork! author)]
+          (try (is (= "edit" (query child)))
+               (finally (close! child))))
+        (let [{:keys [status holder changes]} (completed (stores/retain! (stores/changes author)))]
+          (is (= :retained status))
+          (try
+            (close! author)
+            (is (= "edit" (stores/view-change changes :records :after read-value)))
+            (is (= :landed (:status (completed (stores/land-in-fork! sibling changes)))))
+            (is (= "edit" (query sibling)))
+            (is (= "base" (query root) (head)))
+            (is (= base (store/-head s)))
+            (let [prepared (:records (stores/versions sibling))
+                  plan (stores/publication-plan changes [:records])
+                  outcome (completed (stores/publish! root changes plan))]
+              (if publish?
+                (do (is (= :landed (:status outcome)))
+                    (is (= [:records] (:published outcome)))
+                    (is (= prepared (store/-head s)))
+                    (is (= "edit" (head) (stores/view-in root ref read-value))))
+                (do (is (= :failed (:status outcome)))
+                    (is (= ::stores/unsupported (:type (ex-data (:error outcome)))))
+                    (is (= base (store/-head s)))
+                    (is (= "base" (head) (stores/view-in root ref read-value))))))
+            (finally
+              (when holder (close! holder))
+              (close! sibling)))))
+      (finally (close! root)))
+    (is (empty? (store/-branches s)))))
+
+(deftest shared-checkpoint-contract
+  (let [profile (if (Boolean/getBoolean "spindel.test.guarded-writer") :guarded :private)]
+    (fixtures/exercise profile (fn [{:keys [id] :as fixture}]
+                                 (testing (name id) (exercise-fixture fixture))))))
 
 (deftest a-register-is-a-reactive-input-in-every-fork
   (let [root (sp/world)
@@ -230,7 +291,7 @@
 
 (deftest git-and-geschichte-land-together
   (let [dir (.toFile (java.nio.file.Files/createTempDirectory
-                       "spindel-landing" (make-array java.nio.file.attribute.FileAttribute 0)))
+                      "spindel-landing" (make-array java.nio.file.attribute.FileAttribute 0)))
         cfg {:store {:backend :file :path (str dir "/db") :id (random-uuid)}
              :schema-flexibility :read :commit-graph? true}
         _ (d/create-database cfg)

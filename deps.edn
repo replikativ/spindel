@@ -30,18 +30,23 @@
  :aliases
  {:world-versions
   {:extra-paths ["integration/yggdrasil"]
-   :extra-deps {org.replikativ/yggdrasil {:mvn/version "0.5.68"
+   :extra-deps {org.replikativ/yggdrasil-test-support {:git/url "https://github.com/replikativ/yggdrasil.git"
+                                                      :git/sha "ac0f4616df887b37c8b87aeaedfe4f5710de4988"
+                                                      :deps/root "test-support"}
+                org.replikativ/yggdrasil {:mvn/version "0.5.70"
                                          :exclusions [is.simm/partial-cps]}}}
 
   :guarded-writer
   {:extra-paths ["integration/publication"]
-   :override-deps {org.replikativ/datahike {:mvn/version "0.8.2083"
+   :jvm-opts ["-Dspindel.test.guarded-writer=true"]
+   :override-deps {org.replikativ/geschichte {:mvn/version "0.1.108"}
+                   org.replikativ/datahike {:mvn/version "0.8.2083"
                                             :exclusions [is.simm/partial-cps]}}}
 
   :checkpoint-oracle
   {:extra-paths ["integration/oracle" "formal/src"]
    :extra-deps {org.replikativ/yggdrasil-formal {:git/url "https://github.com/replikativ/yggdrasil.git"
-                                                :git/sha "6498f3be9fb3b630aa87b0fc5e0c9cffa96e1473"
+                                                :git/sha "ac0f4616df887b37c8b87aeaedfe4f5710de4988"
                                                 :deps/root "formal"}}
    :jvm-opts ["-Xss16m"]}
 

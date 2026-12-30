@@ -36,6 +36,7 @@ jobs:
           command: |
             clojure -P -M
             clojure -P -M:test
+            clojure -P -M:test:world-versions
             clojure -X:deps prep :aliases '[:test :world-versions :guarded-writer :checkpoint-oracle]'
             clojure -P -M:test:world-versions:guarded-writer:checkpoint-oracle
             clojure -P -M:format
@@ -169,6 +170,9 @@ jobs:
       - run:
           name: JVM tests with Rule R checked against the reference live set at every commit
           command: clojure -J-Dspindel.verify.rule-r=true -M:test
+      - run:
+          name: Exercise private Yggdrasil stores with the older writer
+          command: clojure -M:test:world-versions -d integration/yggdrasil
       - run:
           name: Check joined waits, checkpoint retention and publication against real stores
           command: >-
