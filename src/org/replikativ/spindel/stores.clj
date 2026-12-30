@@ -93,6 +93,33 @@
   (host! :store-ref)
   (or (get-in (stores-of world) [:refs sid]) (throw (unknown sid))))
 
+(defn set-access-check!
+  "Install a live host policy before registration and any cuts. Inherited
+   bodies consult the same check with the executing world's id. It must be
+   nonblocking and grant by literal true. Setup, inspection and delivery of
+   derived or cached values remain trusted host operations."
+  [world check]
+  (host! :set-access-check!)
+  (when-not (ifn? check) (throw (fail ::invalid-access-check "Expected an access function" {})))
+  (engine/host-call!
+   world
+   (fn []
+     (let [{:keys [access membership map]} (stores-of world)]
+       (when (or access membership (seq map))
+         (throw (fail ::access-established "Install the access check before using stores" {})))
+       (engine/swap-world! world assoc-in [::stores :access] check)
+       nil))))
+
+(defn- check-access!
+  ([world st sid operation phase]
+   (check-access! world st sid operation phase (get-in st [:map sid])))
+  ([world st sid operation phase entry]
+   (when-let [check (:access st)]
+     (let [event {:world-id (engine/world-id world) :sid sid :operation operation :phase phase}]
+       (when-not (true? (binding [*inside* true]
+                          (check (assoc event :registration (:reg entry) :version (:version entry)))))
+         (throw (fail ::denied "Store access denied" event)))))))
+
 (defn- commit!
   "One gated comparison and installation. An absent input is expected as nil.
    A first registration installs the holder too. Membership and entry sources
@@ -379,7 +406,11 @@
   (let [{:keys [map holder] :as st} (stores-of world)
         sid (sid-of st sid)
         {:keys [reg version]} (or (get map sid) (throw (unknown sid)))]
-    (operate-and-wait! holder [:view sid] #(store/-view (store-of holder (:identity reg)) version f))))
+    (try
+      (operate-and-wait! holder [:view sid]
+                         #(do (check-access! world st sid :read :use)
+                              (store/-view (store-of holder (:identity reg)) version f)))
+      (finally (check-access! world st sid :read :deliver)))))
 
 ;; A change set borrows the source holder. Dereferencing it gives just the
 ;; reviewed data. Later writes in the source do not change this value.
@@ -977,11 +1008,15 @@
 
 (defn ^:no-doc snapshot [membership? x]
   (outside! :snapshot)
-  (let [st (stores-of (engine/current-world))]
-    (if membership?
-      (set (keys (:map st)))
-      (let [sid (sid-of st x)]
-        (:version (or (get-in st [:map sid]) (throw (unknown sid))))))))
+  (let [world (engine/current-world)
+        st (stores-of world)
+        sid (when-not membership? (sid-of st x))
+        op (if membership? :membership :read)
+        entry (when-not membership? (or (get-in st [:map sid]) (throw (unknown sid))))]
+    (check-access! world st sid op :use entry)
+    (let [v (if membership? (set (keys (:map st))) (:version entry))]
+      (check-access! world st sid op :deliver entry)
+      v)))
 
 (defmacro track-ids
   "The set of registered sids. A spin depends on membership, even when empty."
@@ -1013,7 +1048,12 @@
               (:view :query) #(store/-view store version f)
               :write (do (when-not (engine/derived? world)
                            (throw (fail ::root "A root world follows the canonical branches and does not write (V13)" {:sid sid})))
-                         (fn [] (with-root! holder identity #(store/-attempt! store % version f)))))]
+                         (fn [] (with-root! holder identity #(store/-attempt! store % version f)))))
+        run (if (:access st)
+              (fn []
+                (check-access! world st sid (if (= kind :write) :write :read) :use entry)
+                (run))
+              run)]
     [entry
      (fn [resolve _]
        (let [cancelled? (volatile! false)]
@@ -1026,7 +1066,15 @@
   [t]
   (if (hs/condition? t :forked) ::again (throw t)))
 
-(defn ^:no-doc result! [{:keys [value error]}] (if error (throw error) value))
+(defn ^:no-doc result!
+  "Check delivery in the world actually resuming the effect. The attempt
+   can also be inherited after it fired and before its continuation ran."
+  [x op [entry {:keys [value error]}]]
+  (let [world (engine/current-world)
+        st (stores-of world)]
+    (when (:access st)
+      (check-access! world st (sid-of st x) op :deliver entry))
+    (if error (throw error) value)))
 
 (defn ^:no-doc written!
   "V4.3, in the slice that goes on and in the world that executes it."
@@ -1045,9 +1093,9 @@
   `(let [sid# ~sid f# ~f]
      (when-not (engine/in-task?) (engine/track (dependency! false sid#)))
      (loop []
-       (let [r# (try (let [[_# op#] (begin! :query sid# f#)] (engine/await-op op# {:join-before-resume? true}))
+       (let [r# (try (let [[entry# op#] (begin! :query sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true})])
                      (catch Throwable t# (interrupted t#)))]
-         (if (= ::again r#) (recur) (result! r#))))))
+         (if (= ::again r#) (recur) (result! sid# :read r#))))))
 
 (defmacro view
   "An effect of a task: `(f view)` on an immutable view of the version that this
@@ -1056,9 +1104,9 @@
   [sid f]
   `(let [sid# ~sid f# ~f]
      (loop []
-       (let [r# (try (let [[_# op#] (begin! :view sid# f#)] (engine/await-op op# {:join-before-resume? true}))
+       (let [r# (try (let [[entry# op#] (begin! :view sid# f#)] [entry# (engine/await-op op# {:join-before-resume? true})])
                      (catch Throwable t# (interrupted t#)))]
-         (if (= ::again r#) (recur) (result! r#))))))
+         (if (= ::again r#) (recur) (result! sid# :read r#))))))
 
 (defmacro write
   "An effect of a task in a fork: `(f handle)` on a new private branch at the version
@@ -1075,7 +1123,7 @@
                       (catch Throwable t# (interrupted t#)))]
           (if (= ::again r#)
             (recur n#)
-            (let [[version# value#] (result! (nth r# 1))]
+            (let [[version# value#] (result! sid# :write r#)]
               (cond (written! sid# (nth r# 0) version#) value#
                     (< n# limit#) (recur (inc n#))
                     :else (contended! sid# (inc n#))))))))))
