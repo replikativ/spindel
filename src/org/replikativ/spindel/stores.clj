@@ -328,14 +328,32 @@
                 (into {} (filter (fn [[sid {:keys [before after]}]]
                                    (or (contains? selected sid) (same? before after)))) @reviewed))))
 
-(defn- matches-base? [entries current]
-  (every? (fn [[sid {:keys [before]}]] (same? before (get current sid))) entries))
+(defn- additions [entries]
+  (into #{} (keep (fn [[sid pair]] (when (nil? (:before pair)) sid))) entries))
 
-(defn- protect! [source k entries]
+(defn- distinct-stores? [current entries]
+  (let [m (merge current (update-vals entries :after))]
+    (= (count m) (count (into #{} (map #(get-in % [:reg :identity])) (vals m))))))
+
+(defn- matches-base? [entries current]
+  (and (every? (fn [[sid {:keys [before]}]] (same? before (get current sid))) entries)
+       (distinct-stores? current entries)))
+
+(defn- check-bindings! [entries bindings]
+  (when-not (= (additions entries) (set (keys bindings)))
+    (throw (fail ::unsupported "Supply a target binding for each new registration" {})))
+  (doseq [[sid s] bindings]
+    (when-not (= (store/-identity s) (get-in entries [sid :after :reg :identity]))
+      (throw (fail ::wrong-store "Binding names another store" {:sid sid})))))
+
+(defn- provider [k bindings sid entry]
+  (or (get bindings sid) (store-of k (get-in entry [:reg :identity]))))
+
+(defn- protect! [source k entries bindings]
   ;; Check support for the whole set before the first allocation. An
   ;; independent holder must be able to remove its roots without its source.
-  (let [stores (into {} (for [[sid {:keys [reg]}] entries
-                              :let [s (store-of source (:identity reg))]]
+  (let [stores (into {} (for [[sid e] entries
+                              :let [s (provider source bindings sid e)]]
                           (do (when-not (satisfies? store/Retainable s)
                                 (throw (fail ::unsupported "Store cannot retain a version" {:sid sid})))
                               [sid s])))]
@@ -346,16 +364,21 @@
           (swap! (:state k) holder/add-store identity s))
         (with-root! k identity #(store/-retain! s % version))))))
 
-(defn- retain-entries! [source entries what finish]
+(defn- with-review! [what make-entries finish]
   (let [k (child-of! session-holder {:unanchored? true})
         id (enter! k what)]
     (try
-      (protect! source k (update-vals entries :after))
-      (finish k (ChangeSet. k entries))
+      (let [entries (make-entries k)]
+        (finish k (ChangeSet. k entries)))
       (catch Throwable t
         (refused! k)
         (throw t))
       (finally (leave! k id)))))
+
+(defn- retain-entries! [source entries bindings what finish]
+  (with-review! what (fn [k] (protect! source k (update-vals entries :after) bindings) entries) finish))
+
+(defn- retained [k changes] {:status :retained :holder k :changes changes})
 
 (defn- retained-roots [k entries]
   (let [branches (:branches @(:state k))]
@@ -377,8 +400,7 @@
   (let [source (.-holder reviewed)
         what [:retain (vec (keys @reviewed))]]
     (submit-review! source what
-                    #(retain-entries! source @reviewed what
-                                      (fn [k changes] {:status :retained :holder k :changes changes})))))
+                    #(retain-entries! source @reviewed nil what retained))))
 
 (defn view-change
   "Read one side (:before or :after) of a review through its holder."
@@ -391,45 +413,81 @@
     (operate-and-wait! k [:view-change sid side]
                        #(store/-view (store-of k (:identity reg)) version f))))
 
-(defn- adopt! [target k entries]
-  ;; Preflight avoids unnecessary roots. Only the second comparison decides
-  ;; success. The host item keeps the comparison and update together, even
-  ;; when the same change set has already landed elsewhere.
-  (if-not (matches-base? entries (:map (stores-of target)))
+(defn- submit-target!
+  "Admit both inputs through physical completion. A root with no registrations
+   yet gets a provisional holder. Only activation can anchor it."
+  [target ^ChangeSet reviewed what failure run]
+  (let [found (holder-of target)
+        k (or found (child-of! session-holder nil))
+        result (promise)
+        failed #(assoc failure :status :failed :error %)]
+    (if-let [id (enter! k what)]
+      (operate! (.-holder reviewed) what (constantly false)
+                #(run k)
+                (fn [{:keys [value error]}]
+                  (when-not found (refused! k))
+                  (leave! k id)
+                  (deliver result (if error (failed error) value))))
+      (deliver result (failed (closed k (first what)))))
+    result))
+
+(defn- target-map [target k]
+  (let [{:keys [holder map]} (stores-of target)]
+    (when (and holder (not (identical? holder k)))
+      (throw (fail ::contention "Another first registration won" {})))
+    map))
+
+(defn- accept-bindings [state stores branches]
+  ;; Another world can share this holder. Check all local bindings in the
+  ;; same swap that takes responsibility for the staged roots.
+  (doseq [[identity s] stores
+          :let [existing (get-in state [:stores identity])]]
+    (when (and existing (not (identical? existing s)))
+      (throw (fail ::taken "A different provider owns this binding" {:identity identity}))))
+  (-> state
+      (update :stores merge stores)
+      (update :branches #(merge-with into % branches))))
+
+(defn- adopt! [target k entries bindings]
+  (check-bindings! entries bindings)
+  (if-not (matches-base? entries (target-map target k))
     :conflict
     (let [writes (into {} (for [[sid {:keys [before after]}] entries
                                 :when (not (same? before after))]
-                            [sid after]))]
-      (protect! k k writes)
-      (engine/host-call!
-       target
-       (fn []
-         (if (matches-base? entries (:map (stores-of target)))
-           (do (engine/swap-world! target update-in [::stores :map] merge writes)
+                            [sid after]))
+          stage (when (seq bindings) (child-of! k {:unanchored? true}))]
+      (try
+        (protect! k k (apply dissoc writes (keys bindings)) nil)
+        (when stage
+          (protect! k stage (select-keys writes (keys bindings)) bindings))
+        (engine/host-call!
+         target
+         (fn []
+           (if (matches-base? entries (target-map target k))
+             (do
+               (when stage
+                 (let [{:keys [stores branches]} @(:state stage)]
+                   (swap! (:state k) accept-bindings stores branches)
+                   (swap! (:state stage) assoc :branches {})))
+               (commit! target (update-vals entries :before) writes)
                :landed)
-           :conflict))))))
+             :conflict)))
+        (finally (when stage (refused! stage)))))))
 
 (defn land-in-fork!
-  "V12 for shared registrations. Returns a promise of {:status :landed},
-   {:status :conflict} or {:status :failed :error t}. Neither a timeout nor
-   closing the source cancels an admitted operation. Never publishes a head."
-  [target ^ChangeSet reviewed]
-  (host! :land-in-fork!)
-  (when-not (engine/derived? target)
-    (throw (fail ::root "Canonical publication is a different operation" {})))
-  (when (some (comp nil? :before val) @reviewed)
-    (throw (fail ::unsupported "Landing new registrations is unsupported" {})))
-  (let [k (or (holder-of target) (throw (fail ::not-an-anchor "Target needs a holder" {})))
-        result (promise)
-        what [:land (vec (keys @reviewed))]]
-    (if-let [id (enter! k what)]
-      (operate! (.-holder reviewed) what (constantly false)
-                #(adopt! target k @reviewed)
-                (fn [{:keys [value error]}]
-                  (leave! k id)
-                  (deliver result (if error {:status :failed :error error} {:status value}))))
-      (deliver result {:status :failed :error (closed k :land)}))
-    result))
+  "V12. Returns a promise of {:status :landed}, {:status :conflict} or
+   {:status :failed :error t}. For new registrations supply :bindings
+   {sid target-provider}. Keep them open through target deletion.
+   Neither a timeout nor closing the source cancels an admitted operation."
+  ([target reviewed] (land-in-fork! target reviewed {}))
+  ([target reviewed {:keys [bindings]}]
+   (host! :land-in-fork!)
+   (when-not (engine/derived? target)
+     (throw (fail ::root "Canonical publication is a different operation" {})))
+   (when-not (holder-of target)
+     (throw (fail ::not-an-anchor "Target needs a holder" {})))
+   (submit-target! target reviewed [:land (vec (keys @reviewed))] {}
+                   (fn [k] {:status (adopt! target k @reviewed bindings)}))))
 
 ;; Keep the world calls on the coordinator. Only the head reads are store
 ;; operations. Publication already holds admission for its entire refresh.
@@ -453,6 +511,80 @@
   (host! :refresh!)
   (when (engine/derived? world) (throw (fail ::not-a-root "Only a root world follows the canonical branches" {})))
   (refresh-world! world #(operate-and-wait! %1 [:refresh] %2)))
+
+(defn- preparation [entries current bindings requested]
+  (when (and (distinct-stores? current entries)
+             (every? #(contains? entries %) requested))
+    (reduce-kv
+     (fn [plan sid {:keys [before after]}]
+       (let [t (get current sid)
+             force? (contains? requested sid)]
+         (cond
+           (and t (not= (:reg t) (:reg after))) (reduced nil)
+           (and before (nil? t)) (reduced nil)
+           (same? before after) (if (and (not force?) (same? before t)) plan (reduced nil))
+           (nil? t) (let [v (head sid (get bindings sid))]
+                      (if (or force? (not= v (get-in after [:reg :origin])))
+                        (assoc plan sid {:version v :reg (assoc (:reg after) :origin v)})
+                        plan))
+           (and (nil? before) (not force?)) (reduced nil)
+           (or force? (not (same? t before))) (assoc plan sid t)
+           :else plan)))
+     {} entries)))
+
+(defn- resolve-change! [k source s sid {:keys [before after]} base resolve!]
+  (let [{:keys [reg version]} base
+        identity (:identity reg)
+        original (store-of source identity)
+        attempt (fn [old proposed target]
+                  (with-root! k identity
+                    #(store/-attempt! s % version
+                                      (fn [writer]
+                                        (resolve! {:sid sid :writer writer :before old
+                                                   :after proposed :target target})))))
+        views (fn [old]
+                (store/-view original (:version after)
+                             (fn [proposed] (store/-view s version #(attempt old proposed %)))))]
+    (swap! (:state k) holder/add-store identity s)
+    (let [[v _] (if before (store/-view original (:version before) views) (views nil))]
+      {:before (when (:id base) base)
+       :after {:id (next-id) :reg reg :version v}})))
+
+(defn prepare!
+  "V16. Prepare a new independently retained review against one target snapshot.
+   For a moved entry (or a sid named in :merge), resolve! takes a map of :sid,
+   immutable views :before (nil for a new registration), :after, :target and a
+   private :writer at the target. Throw to refuse. A changed read guard conflicts.
+   Supply :bindings as for land-in-fork!. Returns a promise as for retain! or
+   {:status :conflict}. Keep all providers open through holder deletion."
+  ([reviewed target resolve!] (prepare! reviewed target resolve! {}))
+  ([^ChangeSet reviewed target resolve! {:keys [bindings merge]}]
+   (host! :prepare!)
+   (let [entries @reviewed
+         what [:prepare (vec (keys entries))]]
+     (submit-target!
+      target reviewed what {}
+      (fn [target-k]
+        (check-bindings! entries bindings)
+        (when (and (not (engine/derived? target)) (identical? target-k (holder-of target)))
+          (refresh-world! target (fn [_ f] (f))))
+        (let [current (target-map target target-k)
+              merges (preparation entries current bindings (set merge))]
+          (if (or (nil? merges) (and (seq merges) (nil? resolve!)))
+            {:status :conflict}
+            (with-review!
+              what
+              (fn [k]
+                (let [carried (apply dissoc entries (keys merges))]
+                  (protect! target-k k (update-vals carried :after) bindings)
+                  (reduce-kv (fn [cs sid base]
+                               (let [s (if (:id base)
+                                         (store-of target-k (get-in base [:reg :identity]))
+                                         (get bindings sid))]
+                                 (assoc cs sid (resolve-change! k (.-holder reviewed) s sid
+                                                                (entries sid) base resolve!))))
+                             carried merges)))
+              retained))))))))
 
 (defn publication-plan
   "V13. Freeze the order and exact entries to authorize and record before
@@ -531,7 +663,7 @@
      (fn []
        (verify-record! source current plan)
        (let [entries (update-vals (:entries plan) fresh-entries)]
-         (retain-entries! source entries what
+         (retain-entries! source entries nil what
                           (fn [k changes]
                             {:status :recovered :holder k :changes changes
                              :roots (retained-roots k entries)

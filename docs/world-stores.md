@@ -105,12 +105,14 @@ after entries. Later writes in the source leave it unchanged.
 Here `approve?` and `inspect-db` belong to the application. Without `retain!`
 a review borrows its source's lifetime. Close the independent holder after
 using all parts of a retained review. Keep connections open until deletion
-finishes. Retention here is local to the running process. Restart recovery
-of the approval and its obligations is still pending.
+finishes. The host records durable approvals and recovery obligations.
 
 Pass inherited, unchanged dependencies as the second argument to
-`stores/changes`. Each selection keeps all of them. Landing needs shared
-registrations. It refuses a new registration or a root target. While both
+`stores/changes`. Each selection keeps all of them. A fork can receive a
+new registration with `(stores/land-in-fork! target chosen {:bindings {"kb" store}})`.
+Provide authorized target providers for exactly the names absent before, and keep
+them open through target deletion. The same name and physical identity must
+still be free at the commit. A root uses publication and activation below. While both
 holders protect the operation, the target acquires a separate root for
 each changed entry. In one world commit it compares every required entry
 by ID and installs exactly the reviewed entries. The promise reports
@@ -118,6 +120,26 @@ by ID and installs exactly the reviewed entries. The promise reports
 wait times out. A stale target receives no changes. Its holder cleans up
 any roots acquired during the attempt. A diverged target requires preparing
 and approving a new review.
+
+```clojure
+(def prepared
+  @(stores/prepare! chosen target
+                    (fn [{:keys [sid before after target writer]}]
+                      (resolve! sid before after target writer))))
+```
+
+Here the application's `resolve!` reads the original base (nil for a new
+registration), proposal and current target. It writes to a private branch of
+the target and throws on unresolved conflicts. Each moved entry needs a
+resolver. For an exact match Spindel carries the proposed version unless
+requested in `:merge`, a set of names in the optional fourth argument.
+Pass `:bindings` there too for new registrations. If the target has since
+acquired the same registration, explicitly request a merge to compare against
+presence. A changed read dependency returns `:conflict` and needs a new decision.
+
+On `:retained`, inspect and approve `(:changes prepared)` before landing.
+Close `(:holder prepared)` independently of the original review. The prepared
+history includes the target base. Keep the original if its tip still matters.
 
 Durable GSet, TwoPSet, ORSet and ORMap systems accept
 `(y/world-store committed-system {:exclusive? true})` for a single local
@@ -266,6 +288,6 @@ show a file otherwise than `write` left it.
 Implement `org.replikativ.spindel.stores.store/Store` for isolated attempts.
 Implement `Retainable` for independent review and fork adoption. The
 branch-based providers delegate attempts to `PrivateBranches`. The
-[engine specification](engine-spec.md#world-stores) also describes pending
-work on adopting new registrations and conflict preparation. Implement
+[engine specification](engine-spec.md#world-stores) describes adoption
+and conflict preparation. Implement
 `ConditionalPublication` only for atomic comparison and installation.

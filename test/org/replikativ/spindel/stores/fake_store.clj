@@ -30,6 +30,24 @@
     (at :removed))
   (-branches [_] (keys (:branches @state)))
 
+  store/Retainable
+  (-retain! [this branch version]
+    (store/-branch! this branch version)
+    nil)
+
+  store/ConditionalPublication
+  (-can-publish? [_] true)
+  (-includes? [_ head version] (contains? (history @state head) version))
+  (-publish! [_ expected prepared]
+    (at :publish)
+    (let [[old _] (swap-vals! state
+                              (fn [s]
+                                (if (= expected (get-in s [:branches "main"]))
+                                  (assoc-in s [:branches "main"] prepared)
+                                  s)))]
+      (at :published)
+      (if (= expected (get-in old [:branches "main"])) prepared ::store/stale-head)))
+
   store/PrivateBranches
   (-branch! [_ branch version]
     (at :branch)
