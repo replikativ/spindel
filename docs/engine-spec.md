@@ -1659,13 +1659,11 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     acquires the gate eventually only under a fairness assumption on the
     lock. It does not promise latency: an inline caller spends at most
     the budget of finite slices.
-  - **Progress within the gate.** The budget limits work per turn. It gives
-    no bound on how many turns a runnable waits. Subject to callback service
-    (H3) and first-entry obligations (T28), the current implementation
-    polls ingress before ordinary internal work.
-    Even a single item that posts its successor can keep a task from
-    starting or a demanded computation from rerunning. Eventual execution
-    of every submitted drainer alone cannot establish L2 or L5.
+  - **Limits of executor fairness.** The budget limits work per turn.
+    Even eventual execution of every submitted drainer cannot establish
+    L2 or L5 by itself. For example, a policy giving ingress absolute
+    priority could let a single item posting its successor indefinitely
+    delay task starts or demanded computations.
     A queued fork copies pending work at its cut (F7). Where that cut
     replaces a store entry (V9), the child must invalidate its inherited
     reads before an inherited start can use them. Cancellation (T14) and
