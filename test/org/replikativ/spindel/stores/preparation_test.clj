@@ -405,7 +405,11 @@
 
 (deftest a-read-guard-needs-only-read-authority
   (let [root (sp/world)
-        _ (stores/set-access-check! root #(or (not= :guard (:sid %)) (= :read (:operation %))))
+        contexts (atom #{})
+        _ (stores/set-access-check! root
+                                   (fn [{:keys [sid operation operation-context]}]
+                                     (when (= sid :guard) (swap! contexts conj operation-context))
+                                     (or (not= :guard sid) (= :read operation))))
         _ (stores/register! root :guard (fake/fake-store :guard))
         store (fake/fake-store :late)
         source (stores/fork! root)
@@ -420,6 +424,27 @@
           (is (= :landed (:status (result (stores/land-in-fork! target changes opts)))))
           (is (= :landed (:status (result (stores/publish! root changes (stores/publication-plan changes [:late]) opts)))))
           (is (= :landed (:status (result (stores/activate! root changes opts)))))
+          (is (= #{:prepare :adopt :publish} @contexts))
           (is (= #{:peer} (stores/view-in root :late identity)))
           (finally (close! holder))))
       (finally (doseq [w [source target root]] (close! w))))))
+
+(deftest many-reads-have-one-cut-and-one-delivery-boundary
+  (let [root (sp/world)
+        allowed? (atom true)
+        events (atom [])
+        _ (stores/set-access-check! root
+                                    (fn [{:keys [sid operation phase]}]
+                                      (swap! events conj [sid operation phase])
+                                      (and (= operation :read) (or @allowed? (= sid :b)))))
+        _ (stores/register! root :a (fake/fake-store :a))
+        _ (stores/register! root :b (fake/fake-store :b))
+        a (stores/store-ref root :a)]
+    (try
+      (is (= {:a #{} :b #{}} (stores/view-many root [a :b :a] identity)))
+      (is (= [[:a :read :use] [:b :read :use] [:a :read :deliver] [:b :read :deliver]] @events))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"denied"
+                            (stores/view-many root [:a :b] (fn [views] (reset! allowed? false) views))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"denied"
+                            (stores/view-many root [:a :b] (fn [_] (is false)))))
+      (finally (close! root)))))

@@ -2897,6 +2897,11 @@ that needs another mutable thing needs a change of this specification first.
   and the store finds that a part of the version is gone, that is `::version-gone` too, with the error of
   `f` as its cause. (Nobody looks for missing parts otherwise.) The host can read a version in the same
   way, through a holder that protects it.
+  Host `view-many(world, sids, f)` resolves every binding from one map,
+  holds one operation through all nested views and delivers a single result.
+  A policy must allow read on every requested binding at use and delivery.
+  Unchanged review guards use read authority and carry `:operation-context`
+  identifying the enclosing prepare, adopt or publish operation.
 
   **Tracked reads.** In a computation, `track-version(sid)` records a T7
   dependency on the binding and returns its exact version. `query(sid, f)`

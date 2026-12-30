@@ -96,7 +96,9 @@
 (defn set-access-check!
   "Install a live host policy before registration and any cuts. Inherited
    bodies consult the same check with the executing world's id. It must be
-   nonblocking and grant by literal true. Setup, inspection and delivery of
+   nonblocking and grant by literal true. Checks of unchanged guards carry
+   :operation :read and :operation-context naming the enclosing operation.
+   Setup, inspection and delivery of
    derived or cached values remain trusted host operations."
   [world check]
   (host! :set-access-check!)
@@ -114,8 +116,11 @@
   ([world st sid operation phase]
    (check-access! world st sid operation phase (get-in st [:map sid])))
   ([world st sid operation phase entry]
+   (check-access! world st sid operation phase entry nil))
+  ([world st sid operation phase entry context]
    (when-let [check (:access st)]
-     (let [event {:world-id (engine/world-id world) :sid sid :operation operation :phase phase}]
+     (let [event (cond-> {:world-id (engine/world-id world) :sid sid :operation operation :phase phase}
+                   context (assoc :operation-context context))]
        (when-not (true? (binding [*inside* true]
                           (check (assoc event :registration (:reg entry) :version (:version entry)))))
          (throw (fail ::denied "Store access denied" event)))))))
@@ -125,7 +130,8 @@
     (when (:access st)
       (doseq [[sid x] entries]
         (let [guard? (and (:before x) (= (:before x) (:after x)))]
-          (check-access! world st sid (if guard? :read operation) phase (entry-of x)))))))
+          (check-access! world st sid (if guard? :read operation) phase (entry-of x)
+                         (when guard? operation)))))))
 
 (defn- commit!
   "One gated comparison and installation. An absent input is expected as nil.
@@ -420,6 +426,29 @@
                          #(do (check-access! world st sid :read :use)
                               (store/-view (store-of holder (:identity reg)) version f)))
       (finally (check-access! world st sid :read :deliver)))))
+
+(defn view-many
+  "V3 for the host. Invoke f with {sid view} from one immutable world map.
+   All views remain scoped to this callback, including the first while
+   opening the last. As with view-in, realize the result before returning
+   and do not re-enter Spindel. Accepts ids or inherited store refs."
+  [world sids f]
+  (host! :view-many)
+  (let [{:keys [holder] :as st} (stores-of world)
+        ids (distinct (mapv #(sid-of st %) sids))
+        entries (mapv (fn [sid] [sid (or (get (:map st) sid) (throw (unknown sid)))]) ids)]
+    (letfn [(open [remaining views]
+              (if-let [[sid {:keys [reg version]}] (first remaining)]
+                (store/-view (store-of holder (:identity reg)) version
+                             #(open (next remaining) (assoc views sid %)))
+                (f views)))]
+      (if (seq entries)
+        (try
+          (operate-and-wait! holder [:view-many (mapv first entries)]
+                             #(do (doseq [[sid entry] entries] (check-access! world st sid :read :use entry))
+                                  (open entries {})))
+          (finally (doseq [[sid entry] entries] (check-access! world st sid :read :deliver entry))))
+        (binding [*inside* true] (f {}))))))
 
 ;; A change set borrows the source holder. Dereferencing it gives just the
 ;; reviewed data. Later writes in the source do not change this value.
