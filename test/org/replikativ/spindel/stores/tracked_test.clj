@@ -209,7 +209,7 @@
         (is (not= (stores/view-in root :s identity) (value q)))))))
 
 (deftest a-replaced-entry-at-the-cut-invalidates-inherited-reads
-  (let [root (sp/world) s (fake/fake-store :s)
+  (let [root (sp/world {:budget 1}) s (fake/fake-store :s)
         _ (stores/register! root :s s)
         q (sp/with-world root (sp/spin (stores/query :s identity)))
         _ (is (= #{} (value q)))
@@ -222,7 +222,14 @@
                      entry (assoc (get-in state path) :id ::replacement :version v)
                      dep (get-in state [::stores/stores :dependencies :s])]
                  (engine/with-invalidations (assoc-in state path entry) [dep])))
-        child (sp/fork! root {:init-state init})]
+        ;; Create and fork in one gate item. Both worlds inherit a pending
+        ;; start. Even the first task in the child must see the replacement.
+        [child t] (sp/host-call! root
+                                 (fn []
+                                   (let [t (sp/with-world root (sp/task (sp/await q)))]
+                                     [(sp/fork! root {:init-state init}) t])))]
+    (is (= #{:child} (value (sp/in-world child t))))
+    (is (= #{} (value t)))
     (is (= #{:child} (value (sp/in-world child q))))
     (is (= #{} (value q)))))
 

@@ -72,6 +72,7 @@
             [spindel.proof.pres.part]
             [spindel.proof.pres.tree]
             [spindel.proof.progress.casc]
+            [spindel.proof.progress.dispatch]
             [spindel.proof.progress.l5]
             [spindel.proof.progress.measures]
             [spindel.proof.progress.react]

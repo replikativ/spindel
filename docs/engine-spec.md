@@ -1659,6 +1659,18 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
     acquires the gate eventually only under a fairness assumption on the
     lock. It does not promise latency: an inline caller spends at most
     the budget of finite slices.
+  - **Progress within the gate.** The budget limits work per turn. It gives
+    no bound on how many turns a runnable waits. Subject to callback service
+    (H3) and first-entry obligations (T28), the current implementation
+    polls ingress before ordinary internal work.
+    Even a single item that posts its successor can keep a task from
+    starting or a demanded computation from rerunning. Eventual execution
+    of every submitted drainer alone cannot establish L2 or L5.
+    A queued fork copies pending work at its cut (F7). Where that cut
+    replaces a store entry (V9), the child must invalidate its inherited
+    reads before an inherited start can use them. Cancellation (T14) and
+    release (T21) take effect at their transitions. Submitting a request
+    alone does not revoke a slice.
   - **It loses:** it returns at once.
   - **Handoff:** after releasing the gate, a thread re-checks the queue. If
     the queue is non-empty and no drainer is scheduled, it schedules one.
@@ -1786,6 +1798,25 @@ Each `track` *site* in a run (identified by `at`) has its own edge, with
       reads the gate's state first, so the gate-owned work lists are those
       of its last release (a holder releasing later reads the slot after its
       release and hands off itself).
+    - **Optional JVM dispatch policy.** A host can open one
+      `org.replikativ.spindel.dispatch/dispatcher` and supply an
+      `(account dispatcher)` as the `:executor` of one or more worlds.
+      Each call creates a separate account. Forks inherit the executor.
+      The dispatcher rotates nonempty accounts and selects the oldest
+      submission in each. It waits for entry into the worker wrapper
+      before the next selection, never for the submitted function to
+      return. The same policy covers drainers, default offloads and op
+      starts. Inline turns bypass it. The host closes the dispatcher
+      after its worlds complete. Close rejects new submissions and lets
+      accepted work drain asynchronously.
+
+      For a queued submission the pair (older submissions in its
+      account, accounts ahead of it) is unchanged by arrivals. Every
+      selection before its own strictly decreases this pair in
+      lexicographic order. Given continued selections this entails
+      eventual selection (Ansatz `dispatch-eventually-selected`).
+      A selected drainer may have been retracted or may lose the gate.
+      This argument gives no CPU or latency bound.
     - **Capacity contract (work that waits for a world).** After-gate
       actions run on the thread that released the gate, which may be a
       worker of the world's executor, after the next drain is scheduled
