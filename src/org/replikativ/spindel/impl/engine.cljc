@@ -1038,7 +1038,7 @@
   (when-let [t (own-token w)] (rw/token-share! t)))
 
 (defn- finish-token!
-  "`w` has finished: released, with no work, cleanup or armed resource left.
+  "`w` has finished: released, with no work, cleanup or retirement left.
    Its token ends now unless shared, and the owner prunes its versions."
   [w]
   (when-let [t (own-token w)]
@@ -11389,7 +11389,7 @@
 
 (defn- maybe-finish-token!
   "MVCC: a released world whose cleanup has completed (metadata closed) and
-   that has no work, queued cleanup or armed resource left ends its token
+   that has no work, queued cleanup or retirement left ends its token
    (unless shared): nothing in it can read an inherited row any more. It
    relinquishes its lineage (SF2)."
   [w]
@@ -11399,7 +11399,10 @@
              (g w rw/W-RELEASED) (g w rw/W-META-CLOSED)
              (nil? (g w rw/W-WAITING-FINALIZERS))
              (not (work-pending? w))
-             (let [a (g w rw/W-ARMED)] (or (nil? a) (zero? (hs/oset-count a)))))
+             ;; T14 disarms before T15. A late acknowledgement can still
+             ;; retire a run and read inherited rows (T13). As at completion,
+             ;; only a discarded instance abandons its copied runs (E4).
+             (or (g w rw/W-UNBORN) (zero? (gl w rw/W-RUNS))))
     ;; T21: not while a host submission is between its release check and
     ;; its enqueue (`reserve!`); the last one to leave leaves the retry due
     ;; and hands the world off; the turn's end comes back here. Queued work is checked again once

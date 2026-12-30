@@ -315,3 +315,22 @@
                 (is (= :first (core/value t 2000 ::timeout)))))
             (core/release-world! w)
             (is (true? (core/await-complete w 2000 ::timeout)))))
+
+(deftest a-late-acknowledgement-can-retire-a-computation-in-a-released-fork
+  ;; No verify registry. The host still holds the child's own computation.
+  ;; Retirement checks that handle against the inherited root scope.
+  (let [parent (core/world)
+        child (core/fork! parent)
+        started (promise)
+        q (core/with-world child
+            (core/spin (await-op (fn [resolve _] (deliver started resolve)))))]
+    (try
+      (core/value-async q (fn [_ _]))
+      (let [resolve (deref started 5000 nil)]
+        (is (some? resolve))
+        (core/release-world! child)
+        (is (not (core/complete? child)))
+        (when resolve (resolve :late))
+        (is (true? (core/await-complete child 5000 false)))
+        (java.lang.ref.Reference/reachabilityFence q))
+      (finally (core/release-world! parent)))))

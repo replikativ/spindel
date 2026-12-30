@@ -257,7 +257,9 @@ A token ends in one of two ways:
   when the token is collected it marks the cell `:dead`.
 - **Finish.** `maybe-finish-token!` ends the token when the forked world is
   released, its metadata is closed (§7), no finalizer waits, no work is
-  pending and no resource is armed, unless the token was shared.
+  pending and all runs have retired (or E4 discarded them), unless the token
+  was shared. Cancellation disarms a resource before its last acknowledgement
+  can run retirement against the fork's copy map.
   `share-token!` (deriving a fork or an instance from the world) is sticky.
 
 **Finish relinquishes (fork = snapshot, SF2).** When the token finishes,
