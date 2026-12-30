@@ -225,3 +225,63 @@
         child (sp/fork! root {:init-state init})]
     (is (= #{:child} (value (sp/in-world child q))))
     (is (= #{} (value q)))))
+
+(deftest a-cut-inherits-the-live-check-and-delivery-can-be-refused
+  (let [root (sp/world)
+        grants (atom #{(engine/world-id root)})
+        events (atom [])
+        allow? (fn [event] (swap! events conj event) (contains? @grants (:world-id event)))
+        _ (stores/set-access-check! root allow?)
+        s (fake/fake-store :s)
+        v (stores/register! root :s s)
+        mem (stores/store-ref root :s)
+        child (sp/fork! root)]
+    (is (= ::stores/access-established
+           (error-type #(stores/set-access-check! child (constantly true)))))
+    (is (= #{} (stores/view-in root mem identity)))
+    (is (= [:use :deliver] (mapv :phase @events)))
+    (is (every? #(and (= v (:version %)) (= (store/-identity s) (get-in % [:registration :identity]))) @events))
+    (doseq [read [#(stores/view-in child mem identity)
+                  #(value (sp/with-world child (sp/spin (stores/query mem identity))))
+                  #(value (sp/with-world child (sp/spin (stores/track-ids))))
+                  #(value (sp/with-world child (sp/spin (stores/track-version mem))))
+                  #(value (sp/with-world child (sp/task (stores/view mem identity))))
+                  #(add! child mem :x)]]
+      (is (= ::stores/denied (error-type read))))
+    (is (empty? (fake/private-branches s)))
+    (doseq [kind [:host :query :view :write]]
+      (reset! events [])
+      (swap! grants conj (engine/world-id child))
+      (let [entered (promise) resume (promise) block (held-read entered resume)
+            attempt (future
+                      (error-type
+                       (fn []
+                         (case kind
+                           :host (stores/view-in child mem block)
+                           :query (value (sp/with-world child (sp/spin (stores/query mem block))))
+                           :view (value (sp/with-world child (sp/task (stores/view mem block))))
+                           :write (edit! child mem (fn [h] (block (swap! h conj :denied))))))))]
+        (try
+          (is (true? (wait-for entered)))
+          (swap! grants disj (engine/world-id child))
+          (finally (deliver resume true)))
+        (is (= ::stores/denied (wait-for attempt)) (str kind))
+        (is (= [:use :deliver] (mapv :phase @events)))
+        (is (= {:s v} (stores/versions child)))))
+    (is (= :deleted (:status (stores/await-closed (stores/close! root) 5000))))
+    (is (empty? (fake/private-branches s)))))
+
+(deftest pending-query-retries-check-access-in-the-inheriting-world
+  (let [root (sp/world)
+        _ (stores/set-access-check! root #(= (engine/world-id root) (:world-id %)))
+        _ (stores/register! root :s (fake/fake-store :s))
+        entered (promise) resume (promise)
+        f (held-read entered resume)
+        report (sp/with-world root (sp/spin (stores/query :s f)))
+        pending (future (value report))]
+    (try
+      (is (true? (wait-for entered)))
+      (let [child (sp/fork! root)]
+        (is (= ::stores/denied (error-type #(value (sp/in-world child report))))))
+      (finally (deliver resume true)))
+    (is (= #{} (wait-for pending)))))

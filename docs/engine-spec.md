@@ -2940,6 +2940,17 @@ that needs another mutable thing needs a change of this specification first.
   admission and delivery, including delivery of cached results. A reactive
   dependency is neither a permission check nor a record of review inputs.
 
+  The trusted host can install one live `set-access-check!` callback before
+  registration and any cuts. A V3 or V4 attempt must then have a positive
+  decision at use and again for the executing world at delivery, before
+  returning a result, propagating a provider error or committing a write.
+  Anything except literal true refuses. A refused write never updates the
+  world map. Its holder still owns any private branches. The callback consults
+  current policy outside the snapshot. A fork inherits the callback itself.
+  The host still owns setup, including registration and inspection of the map,
+  and must mediate access to computed data after it leaves a store effect.
+  Reading a cached computation need not invoke an effect at all.
+
 #### Protection
 
 - **V7 – a branch per attempt, a complete version.** No private branch is written by two

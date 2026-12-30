@@ -97,6 +97,23 @@ work and delivering results, including previously cached values. A ref
 identifies a registration only. Never give an untrusted caller direct
 access to a world, a computation handle or its cached results.
 
+### Checking current access
+
+Before the first registration and any forks, the host can install one
+callback with `(stores/set-access-check! root check)`. Consult live host
+policy, so an older snapshot cannot restore a grant. The callback must be
+thread safe, nonblocking and return literal true to permit the operation.
+It may run under the world gate or on a worker. Do not call Spindel from it.
+
+The callback gets `:world-id`, `:sid`, `:registration`, `:version`,
+`:operation` and `:phase`. A read (including `view-in`), write or membership
+read uses `:read`, `:write` or `:membership` at `:use` and `:deliver`.
+Membership has no sid. A write denied on delivery leaves its attempt for
+normal cleanup. A check that returns false or nil yields `::stores/denied`.
+Keep initial registration, host inspection and all delivery of computed
+data behind your own authorization boundary. An ordinary `sp/value` may
+serve a cached result without reevaluating any effect.
+
 ## Trying the Yggdrasil integration
 
 The optional provider `org.replikativ.spindel.stores.yggdrasil` ships in
