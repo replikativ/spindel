@@ -111,7 +111,15 @@
                   plan (edn/read-string (pr-str (stores/publication-plan changes [:a])))]
               (close! source)
               (try
-                (doseq [invalid [(assoc plan :roots {}) (assoc plan :order [:b])
+                (is (= 2 (:format plan)))
+                (let [legacy (dissoc plan :format)
+                      recovered @(stores/recover! root legacy)]
+                  (try
+                    (is (= {:a :pending :b :unchanged} (:observations recovered)))
+                    (is (thrown? Exception (stores/publish! root changes legacy)))
+                    (finally (close! (:holder recovered)))))
+                (doseq [invalid [(assoc plan :format 3) (assoc plan :format nil)
+                                 (assoc plan :roots {}) (assoc plan :order [:b])
                                  (assoc-in plan [:entries :b :before :reg :identity] :wrong)]]
                   (is (= :failed (:status @(stores/recover! root invalid)))))
                 (let [recovered @(stores/recover! root plan)]

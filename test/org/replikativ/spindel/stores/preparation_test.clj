@@ -195,6 +195,7 @@
               (is (thrown? Exception (stores/publication-plan changes (if writes? [] [:late]))))
               (is (= :failed (:status (result (stores/publish! root changes plan)))))
               (is (= :failed (:status (result (stores/recover! root plan)))))
+              (is (= :failed (:status (result (stores/recover! root (dissoc plan :format) opts)))))
               (is (= :failed (:status (result (stores/recover! root (update-in plan [:entries :late] dissoc :before) opts)))))
               (when writes?
                 (is (= :conflict (:status (result (stores/activate! root changes opts))))))

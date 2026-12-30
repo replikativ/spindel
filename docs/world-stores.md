@@ -28,6 +28,32 @@ cut, can write its own, and leaves the store's canonical branch alone. JVM only.
 
 Spindel doesn't bring Datahike along; add it to your own dependencies (0.8.2080 or later).
 
+## Upgrading from 0.2
+
+Recompile callers of the store macros together with Spindel. Existing sid-based
+calls to `register!`, `view`, `write`, `retain!` and `land-in-fork!` still work.
+The old `org.replikativ.spindel.yggdrasil` namespace was removed in 0.2.
+Use [the optional Yggdrasil provider](#trying-the-yggdrasil-integration)
+and `stores/query` to make reads reactive.
+
+1. Stop new dispatch and establish physical completion of outstanding writers.
+   Preserve the host journal, provider descriptors and every old session root.
+2. Reopen existing stores at the same physical identities. Use `recover!` to
+   reconcile pending 0.2 plans. It accepts unversioned records with existing
+   registrations only, including their original session, entries, order and
+   root names. A missing format cannot represent an adoption. Unknown formats
+   are refused.
+3. Persist new protections before dropping old ones. Reconcile any unknown
+   outcomes and review remaining work again. A recovered approval cannot be
+   replayed as a new plan. Reauthorize the exact prepared entries and order.
+4. Store the whole new plan including `:format 2`. Keep the host's durable
+   membership decisions, authorizations and physical descriptors alongside it.
+   Never send a format 2 plan to a 0.2 writer. Before a rollback settle these
+   plans or isolate them for a 0.3 recovery process.
+
+The plan version concerns publication records only. The host owns its own
+journal schema. JVM handles, refs, callbacks and providers stay in memory.
+
 ## Restore a fork at a checkpoint
 
 Pass `:begin` to `stores/fork!` for existing registrations whose versions you

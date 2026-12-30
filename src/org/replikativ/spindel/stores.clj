@@ -748,7 +748,7 @@
         k (require-retained! reviewed)]
     (when-not (valid-order? entries order)
       (throw (fail ::invalid-order "Order each backend move exactly once" {})))
-    {:session session :entries entries :order order :roots (retained-roots k entries)}))
+    {:format 2 :session session :entries entries :order order :roots (retained-roots k entries)}))
 
 (defn- compatible? [current sid {:keys [before after]}]
   (let [reg (get-in current [sid :reg])]
@@ -764,9 +764,13 @@
 (defn- includes-version? [s actual version]
   (or (= actual version) (store/-includes? s actual version)))
 
-(defn- verify-record! [source current {:keys [entries order session roots]} bindings]
-  (when-not (and (string? session) (re-matches #"[0-9a-f]{32}" session)
-                 (map? entries) (map? roots) (= (set (keys entries)) (set (keys roots)))
+(defn- verify-record! [source current {:keys [entries order session roots] :as plan} bindings]
+  (when-not (and (map? entries) (map? roots)
+                 (or (= 2 (:format plan))
+                     (and (not (contains? plan :format)) (every? :before (vals entries))))
+                 (every? #(and (map? %) (contains? % :before)) (vals entries))
+                 (string? session) (re-matches #"[0-9a-f]{32}" session)
+                 (= (set (keys entries)) (set (keys roots)))
                  (valid-order? entries order) (distinct-stores? current entries))
     (throw (fail ::invalid-plan "Incomplete publication record" {})))
   (check-bindings! entries bindings)
@@ -774,7 +778,7 @@
     (doseq [[sid {:keys [before after] :as pair}] entries]
       (let [s (provider source bindings sid after)
             names (get roots sid)]
-        (when-not (and s (contains? pair :before) (get-in after [:reg :identity])
+        (when-not (and s (get-in after [:reg :identity])
                        (some? (get-in after [:reg :origin]))
                        (compatible? current sid pair)
                        (or (nil? before) (= (:reg before) (:reg after)))

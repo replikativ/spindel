@@ -3161,7 +3161,10 @@ that needs another mutable thing needs a change of this specification first.
   recorded (V13). To go on with a recorded change set, it retains it first, in its new session:
   until the host removes them, the old session's branches protect it in place of a holder, V17 holds for them, and
   nothing removes them meanwhile. The layer removes none on its own.
-  The JVM publication plan records the exact root names per sid. After
+  The JVM publication plan records the exact root names per sid. Format 2
+  represents an adoption by an explicit nil `:before`. Accept unversioned
+  0.2 records for recovery only when every entry already had a registration.
+  Reject unknown formats and mixed records before provider access. After
   establishing that the old operation cannot still run, the host calls
   `recover!` with a freshly registered root and the recorded plan. Require
   the same physical identities. Bind fresh entry IDs and acquire new holds
