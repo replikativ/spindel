@@ -254,6 +254,7 @@ jobs:
             '{:mailbox? true}'
             '{:stream-credit? true}'
             '{:traversal? true}'
+            '{:store-query? true}'
             '{:fork-write? true}'
             '{:inline-replay? true}'
             '{:count 32 :seconds 300}'

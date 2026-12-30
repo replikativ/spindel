@@ -4,6 +4,7 @@
    clojure -M:oracle '{:determinism? true :count 1000}'
    clojure -M:oracle '{:pool :cycle :count 32}'
    clojure -M:oracle '{:await-allocator? true}'
+   clojure -M:oracle '{:store-query? true}'
    clojure -M:oracle '{:fork-write? true}'
    clojure -M:oracle '{:inline-replay? true}'
    `:pool` picks the program generator's fragment pool: :default
@@ -501,6 +502,9 @@
 
                   (:mailbox? options)
                   ((requiring-resolve 'spindel.oracle.mailbox-test/check))
+
+                  (:store-query? options)
+                  ((requiring-resolve 'spindel.oracle.store-query-test/check))
 
                   (:fork-write? options)
                   ((requiring-resolve 'spindel.oracle.fork-write/check))

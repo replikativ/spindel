@@ -1175,6 +1175,10 @@
 
 (declare mailbox-buffer)
 
+;; A private T7 source for changes of application state. The value is
+;; constant. Only the T2 version matters, and it belongs to one world.
+#?(:clj (defonce ^:private state-change (Object.)))
+
 (defn- own-copy!
   "Copies version `v` of the inherited row `r` into world `w`: stamps the
    epoch, keeps the creator's own row as its origin (S1: a handle of the copy
@@ -1202,6 +1206,8 @@
       (when (and (== rw/T-SOURCE (long (aget c rw/TYPE)))
                  (not= rw/SRC-LINK (long (aget c rw/X-KIND)))   ; a fork realizes its own (C0)
                  (< (long (aget c rw/ID)) (long (aget ^objects w rw/ID)))
+                 ;; No application state, including its invalidations, crosses L12.
+                 #?(:clj (not (identical? state-change (aget c rw/X-VALUE))) :cljs true)
                  (nil? (get mb (aget c rw/ID))))
         ;; A fresh image can become the writable row itself. Freeze its
         ;; mailbox now, before the first write changes the fork-time queue.
@@ -9615,6 +9621,31 @@
        (do (require-unrefused! (aget ^objects cell 1))
            (pending-alias w (aget ^objects cell 1) (aget ^objects cell 2)))))))
 
+#?(:clj
+   (do
+     (deftype ^:no-doc StateDependency [^Ref source])
+
+     (defn ^:no-doc state-dependency!
+       "For layers under the current world's gate. T1 at the root even when
+        first read in a computation. T20 holds the source for the lifetime
+        of the state key (including copies). Keep only a world-neutral ref."
+       []
+       (let [h (create-source-top-host! (processing-world*) rw/SRC-SIGNAL state-change nil)]
+         (StateDependency. (world-ref (pin! h)))))
+
+     (defn ^:no-doc dependency-handle [^StateDependency dep]
+       (resolve-ref (processing-world*) (.-source dep)))
+
+     (defn ^:no-doc invalidate-state!
+       "T2 under the same gate as the application state commit. The private
+        source has no host observers or watches. Never queue a second item."
+       [^StateDependency dep]
+       (let [w (processing-world*)
+             r (.-source dep)
+             x (ref-row (.-cell ^Ref r))]
+         (require-inherited! w (.-family ^Ref r) x)
+         (write-row! w (rv w x) state-change nil)))))
+
 (defn- updater-abort!
   "Verify mode: a swap's updater threw after its probe accepted, so the
    command neither committed nor was refused: the abort answers the probe
@@ -11776,6 +11807,17 @@
           (if (= :org.replikativ.spindel.core/threw tag) (throw x) x))))
     (host-call! w f)))
 
+#?(:clj
+   (do
+     (deftype ^:no-doc InitialState [state deps])
+
+     (defn ^:no-doc with-invalidations
+       "Pure result for a layer's host-fork init-state. V9 may replace
+        inherited entries. Invalidate exactly their existing dependencies
+        in the child before it can serve reads or resume inherited bodies."
+       [state deps]
+       (if-let [ds (not-empty (vec deps))] (InitialState. state ds) state))))
+
 (defn- fork-host-item!
   "D3, the host fork item of `w` with its default owner (`fork!`), under
    `w`'s gate. In order:
@@ -11807,6 +11849,14 @@
   (when (g w rw/W-UNBORN) (throw (unborn-ex)))
   (let [c (fork-world* w (when init-state
                            (fn [id] (init-state (g w rw/W-STATE) {:world-id id}))))]
+    ;; Queue this first item before publication, while the child is still
+    ;; private. The turn always services ingress before inherited slices,
+    ;; including when atom maintenance reaches the child before handoff.
+    #?(:clj (when (and init-state (instance? InitialState (g c rw/W-STATE)))
+              (let [^InitialState init (g c rw/W-STATE)
+                    deps (.-deps init)]
+                (s! c rw/W-STATE (.-state init))
+                (hs/mpsc-add! (ingress c) #(run! invalidate-state! deps)))))
     (when mergeable?
       (s! c rw/W-MPARENT (g w rw/ID))
       (s! c rw/W-MBASE {}))

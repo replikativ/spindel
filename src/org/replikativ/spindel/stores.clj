@@ -47,7 +47,7 @@
   (when *inside* (throw (fail ::reentrant "A store function cannot call the store layer (V6)" {:op op}))))
 (defn- host! [op]
   (outside! op)
-  (when (engine/in-run?) (throw (fail ::host-only "Only `view` and `write` can be used in a body" {:op op}))))
+  (when (engine/in-run?) (throw (fail ::host-only "Only store effects can be used in a body" {:op op}))))
 (defn- unknown [sid] (fail ::unknown-store "No store is registered under this sid" {:sid sid}))
 
 (def ^:no-doc contentions "How often an attempt can lose before the layer gives up (V4, V14)." 64)
@@ -75,8 +75,28 @@
 
 (defn- same? "Entries are compared by identity (V4, V12)." [a b] (= (:id a) (:id b)))
 
+(deftype StoreRef [sid])
+
+(defn- sid-of [st x]
+  (if (instance? StoreRef x)
+    (let [sid (.-sid ^StoreRef x)]
+      (when-not (identical? x (get-in st [:refs sid]))
+        (throw (fail ::wrong-binding "This world did not inherit the registration" {:sid sid})))
+      sid)
+    x))
+
+(defn store-ref
+  "The local binding of `sid` in `world`. Accepted by view-in, view, query,
+   track-version and write, here and wherever this registration is inherited.
+   A separate installation gets its own ref, even at the same checkpoint."
+  [world sid]
+  (host! :store-ref)
+  (or (get-in (stores-of world) [:refs sid]) (throw (unknown sid))))
+
 (defn- commit!
-  "One gated comparison and installation. A first registration installs the holder too."
+  "One gated comparison and installation. An absent input is expected as nil.
+   A first registration installs the holder too. Membership and entry sources
+   carry no payload. Only the map has the current version."
   ([world expected new] (commit! world expected new nil))
   ([world expected new first-holder]
    (engine/host-call!
@@ -85,10 +105,17 @@
       (let [st (stores-of world)
             old (:map st)]
         (if (every? (fn [[sid e]] (same? e (get old sid))) expected)
-          (do
-            (engine/swap-world! world assoc ::stores
-                                (cond-> (update st :map merge new)
-                                  (and first-holder (not (:holder st))) (assoc :holder first-holder :base {})))
+          (let [added (remove #(contains? old %) (keys new))
+                installed (cond-> (update st :map merge new)
+                            (and first-holder (not (:holder st))) (assoc :holder first-holder :base {})
+                            (seq added) (update :refs (fnil into {}) (map #(vector % (StoreRef. %)) added)))]
+            (engine/swap-world! world assoc ::stores installed)
+            (when (and (seq added) (:membership st))
+              (engine/invalidate-state! (:membership st)))
+            (doseq [[sid entry] new
+                    :let [dep (get-in st [:dependencies sid])]
+                    :when (and dep (not (same? (get old sid) entry)))]
+              (engine/invalidate-state! dep))
             true)
           false))))))
 
@@ -227,9 +254,13 @@
        (cond (and holder (not (identical? k holder))) ::again ; another first registration was faster
              (or (contains? map sid) (some #(= (identity entry) (identity %)) (vals map))) ::taken
              (not (or holder (anchor! k world))) ::given-up
-             :else (do (swap! (:state k) holder/add-store (identity entry) store)
-                       (engine/swap-world! world update ::stores #(assoc-in (or % {:map {} :base {} :holder k}) [:map sid] entry))
-                       ::done))))))
+             ;; Plain forks can register concurrently in one shared holder.
+             ;; A different existing binding cannot serve this provider.
+             :else (let [s (swap! (:state k) holder/add-store (identity entry) store)]
+                     (when (:deleted? s) (throw (closed k :register)))
+                     (if (identical? store (get-in s [:stores (identity entry)]))
+                       (do (commit! world {sid nil} {sid entry} k) ::done)
+                       ::taken)))))))
 
 (defn register!
   "V1: registers `store` as `sid` in `world` at the present head of its canonical
@@ -238,6 +269,8 @@
    canonical branch may only grow, and no collection may drop its history (V17)."
   [world sid store]
   (host! :register!)
+  (when (instance? StoreRef sid)
+    (throw (fail ::invalid-sid "A registration ref cannot be used as a store id" {})))
   (let [found (holder-of world)
         k (or found (child-of! session-holder nil))
         [outcome {:keys [reg version]}]
@@ -256,8 +289,12 @@
                              (if (= (:version e) (get-in cut [sid :version]))
                                m
                                (assoc m sid e)))
-                           cut overrides)]
-    (update state ::stores assoc :map entries :base entries :holder holder)))
+                           cut overrides)
+        initialized (update state ::stores assoc :map entries :base entries :holder holder)]
+    (if (identical? cut entries)
+      initialized
+      (let [changed (remove #(same? (cut %) (entries %)) (keys overrides))]
+        (engine/with-invalidations initialized (keep (get-in state [::stores :dependencies] {}) changed))))))
 
 (defn- construct!
   "In one item of world. The child's holder has already entered its parent."
@@ -339,7 +376,8 @@
   "V3 for the host: `(f view)` on the version that `world` has of `sid`. See `view`."
   [world sid f]
   (host! :view-in)
-  (let [{:keys [map holder]} (stores-of world)
+  (let [{:keys [map holder] :as st} (stores-of world)
+        sid (sid-of st sid)
         {:keys [reg version]} (or (get map sid) (throw (unknown sid)))]
     (operate-and-wait! holder [:view sid] #(store/-view (store-of holder (:identity reg)) version f))))
 
@@ -918,18 +956,61 @@
 ;; ---------------------------------------------------------------------------
 ;; The effects (V3 to V6)
 
+(defn ^:no-doc dependency!
+  "Resolve a V3 source before T7. The whole operation is inside the slice.
+   This does not read the entry for the continuation (T9 may reuse it)."
+  [membership? x]
+  (outside! :track)
+  (when-not (engine/in-run?) (throw (fail ::outside-body "A tracked read requires a body" {})))
+  (let [world (engine/current-world)
+        st (stores-of world)
+        path (if membership?
+               [:membership]
+               (let [sid (sid-of st x)]
+                 (when-not (contains? (:map st) sid) (throw (unknown sid)))
+                 [:dependencies sid]))
+        dep (or (get-in st path)
+                (let [d (engine/state-dependency!)]
+                  (engine/swap-world! world update ::stores assoc-in path d)
+                  d))]
+    (engine/dependency-handle dep)))
+
+(defn ^:no-doc snapshot [membership? x]
+  (outside! :snapshot)
+  (let [st (stores-of (engine/current-world))]
+    (if membership?
+      (set (keys (:map st)))
+      (let [sid (sid-of st x)]
+        (:version (or (get-in st [:map sid]) (throw (unknown sid))))))))
+
+(defmacro track-ids
+  "The set of registered sids. A spin depends on membership, even when empty."
+  []
+  `(do (when-not (engine/in-task?) (engine/track (dependency! true nil)))
+       (snapshot true nil)))
+
+(defmacro track-version
+  "The immutable checkpoint descriptor, without a backend read. A spin
+   depends on the entry, even when another write returns the same version."
+  [sid]
+  `(let [sid# ~sid]
+     (when-not (engine/in-task?) (engine/track (dependency! false sid#)))
+     (snapshot false sid#)))
+
 (defn ^:no-doc begin!
   "Begins an attempt: the entry it starts from and the operation to await."
   [kind sid f]
   (outside! kind)
-  (when-not (engine/in-task?) (throw (fail ::task-only "Stores are used in task bodies: a computation can run again" {:op kind})))
+  (when-not (if (= :query kind) (engine/in-run?) (engine/in-task?))
+    (throw (fail ::task-only "Stores are used in task bodies: a computation can run again" {:op kind})))
   (let [world (engine/current-world)
-        {:keys [map holder]} (stores-of world)
+        {:keys [map holder] :as st} (stores-of world)
+        sid (sid-of st sid)
         {:keys [reg version] :as entry} (or (get map sid) (throw (unknown sid)))
         identity (:identity reg)
         store (store-of holder identity)
         run (case kind
-              :view #(store/-view store version f)
+              (:view :query) #(store/-view store version f)
               :write (do (when-not (engine/derived? world)
                            (throw (fail ::root "A root world follows the canonical branches and does not write (V13)" {:sid sid})))
                          (fn [] (with-root! holder identity #(store/-attempt! store % version f)))))]
@@ -950,10 +1031,23 @@
 (defn ^:no-doc written!
   "V4.3, in the slice that goes on and in the world that executes it."
   [sid entry version]
-  (commit! (engine/current-world) {sid entry} {sid (assoc entry :id (next-id) :version version)}))
+  (let [sid (sid-of (stores-of (engine/current-world)) sid)]
+    (commit! (engine/current-world) {sid entry} {sid (assoc entry :id (next-id) :version version)})))
 
 (defn ^:no-doc contended! [sid n]
   (throw (fail ::contention "Others wrote the store each time" {:sid sid :attempts n})))
+
+(defmacro query
+  "A tracked, repeatable read. In a spin an entry change invalidates the
+   computation, including pending reads. In a task this is a snapshot.
+   `f` runs on a store worker and must return realized data."
+  [sid f]
+  `(let [sid# ~sid f# ~f]
+     (when-not (engine/in-task?) (engine/track (dependency! false sid#)))
+     (loop []
+       (let [r# (try (let [[_# op#] (begin! :query sid# f#)] (engine/await-op op# {:join-before-resume? true}))
+                     (catch Throwable t# (interrupted t#)))]
+         (if (= ::again r#) (recur) (result! r#))))))
 
 (defmacro view
   "An effect of a task: `(f view)` on an immutable view of the version that this
