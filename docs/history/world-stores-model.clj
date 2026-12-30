@@ -87,6 +87,19 @@
 (defn break-op "a store error, or a fork that throws or is refused" [s i]
   (let [{:keys [kind h]} (get-in s [:ops i])] (cond-> (tally (finish s i) :broken) (and (#{:keep :fork} kind) (not= *bug* :construction-abandoned)) (seal h))))
 
+(defn resume-plan
+  "V9. Project authorized checkpoints onto V11 roles and exact V12 comparisons.
+   Inputs are maps of sid to [physical-key version]."
+  [cut basis step includes?]
+  (when (and (seq cut) (= (set (keys basis)) (set (keys step)) (set (keys cut)))
+             (every? (fn [[sid [reg v]]]
+                       (let [[before-key before] (basis sid) [after-key after] (step sid)]
+                         (and (= reg before-key after-key)
+                              (or (= before after) (includes? reg after before)))))
+                     cut))
+    {:guards (set (for [[sid cp] basis :when (= cp (step sid))] sid))
+     :lands? (= cut basis)}))
+
 (defn prepare-plan
   "V16. Each sid either carries an exact pair or needs a private attempt.
    Missing target entries use the canonical head without adding a before entry."

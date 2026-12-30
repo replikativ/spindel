@@ -295,6 +295,68 @@
       (finally (close! helper) (close! root)))
     (is (every? empty? (map fake/private-branches [a b])))))
 
+(defn- checkpoints [w providers]
+  (into {} (for [[sid v] (stores/versions w)]
+             [sid {:identity (store/-identity (providers sid)) :version v}])))
+
+(defn- resume-plan [providers cut basis step]
+  (force oracle)
+  (let [pairs #(update-vals % (juxt :identity :version))
+        plan (resolve 'model/resume-plan)]
+    (plan (pairs cut) (pairs basis) (pairs step)
+          (fn [[_ sid] head prior] (store/-includes? (providers sid) head prior)))))
+
+(deftest resume-against-model
+  (doseq [mode [:exact :moved :guard :sibling :missing :omitted :wrong-store :backwards]]
+    (testing mode
+      (let [root (sp/world)
+            providers {:a (fake/fake-store :a) :b (fake/fake-store :b)}
+            _ (doseq [[sid s] providers] (stores/register! root sid s))
+            target (stores/fork! root)
+            first-run (stores/fork! target)
+            original (checkpoints first-run providers)]
+        (try
+          (add! first-run :a :step)
+          (case mode
+            (:sibling :moved) (add! target :a :other)
+            :guard (add! target :b :other)
+            nil)
+          (let [cut (checkpoints target providers)
+                saved (checkpoints first-run providers)
+                basis (case mode
+                        :wrong-store (assoc original :a (:b original))
+                        :sibling cut
+                        :missing (dissoc original :b)
+                        :omitted (dissoc original :b)
+                        :backwards saved
+                        original)
+                step (case mode :omitted (dissoc saved :b) :backwards original saved)
+                plan (resume-plan providers cut basis step)
+                opts {:begin step :review-basis basis}]
+            (if-not plan
+              (is (= ::stores/invalid-checkpoint
+                     (try (stores/fork! target opts)
+                          (catch Exception e (:type (ex-data e))))))
+              (let [resumed (stores/fork! target opts)]
+                (try
+                  (close! first-run)
+                  (run! fake/collect! (vals providers))
+                  (is (= #{:step} (stores/view-in resumed :a identity)))
+                  (is (= #{} (stores/view-in resumed :b identity)))
+                  (add! resumed :a :later)
+                  (let [review (stores/select-changes (stores/changes resumed) [:a])]
+                    (is (= (:guards plan) (set (for [[sid {:keys [before after]}] @review
+                                                     :when (= before after)] sid))))
+                    (is (= #{} (stores/view-change review :a :before identity)))
+                    (is (= #{:step :later} (stores/view-change review :a :after identity)))
+                    (is (= (if (:lands? plan) :landed :conflict)
+                           (:status (result (stores/land-in-fork! target review)))))
+                    (is (= (case mode :exact #{:step :later} :moved #{:other} :guard #{})
+                           (stores/view-in target :a identity))))
+                  (finally (close! resumed))))))
+          (finally (close! first-run) (close! target) (close! root)))
+        (is (every? empty? (map fake/private-branches (vals providers))))))))
+
 (deftest restore-requires-all-holds
   (let [a (fake/fake-store :a)
         b (fake/fake-store :b)

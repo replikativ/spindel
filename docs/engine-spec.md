@@ -2997,10 +2997,29 @@ that needs another mutable thing needs a change of this specification first.
   inherited readers of that entry become stale before they can use a cached result.
   Entries outside the selection come from the cut. A restore is a new fork base,
   so writes there cannot land over an advanced target without preparation.
+  **Resuming unfinished work.** A host with a durable record of the original
+  cut A and last completed step B may supply `:review-basis` A alongside
+  `:begin` B. These are complete maps of protected checkpoints, never entry
+  IDs or proposed registration changes. A and B must have the same nonempty
+  domain as the authorized parent cut M after exclusions. Their physical keys
+  agree with M. For every sid the provider proves A is B or an ancestor of B.
+  The child retains B independently, including its protected history, and
+  opens both checkpoints before acceptance. The host authenticates the
+  original record and its scope. Ancestry alone cannot establish provenance.
+
+  The child starts at B, with A as its base. A checkpoint equal to M at the
+  fork item uses M's entry. Equal A and B share one entry. Other entries
+  receive fresh IDs, so a mismatch with M conflicts even when M equals the
+  last step. Every unchanged member is a required V11 guard on this anchor.
+  Consequently a resumed write lands on the unchanged parent. A moved write
+  needs V16 and a moved guard prevents acceptance. This option never changes
+  an existing world's base or the meaning of an ordinary `:begin`.
+
   **Restricted fork.** A trusted host may start new work with fewer bindings.
   For cut map M, exclusion set X contained in dom(M) and replacement map B
-  disjoint from X, the new base and current map both equal (M minus X) updated
-  by B. The JVM option `:exclude` names X. Every excluded sid loses its local
+  disjoint from X, the current map equals (M minus X) updated by B. It is
+  also the base except on the explicit resume path above. The JVM option
+  `:exclude` names X. Every excluded sid loses its local
   ref in the child. Membership and affected entry dependencies invalidate
   before child work runs, and inherited operations cannot deliver across a
   missing or replaced binding. Reattaching a sid creates a fresh binding.
@@ -3064,7 +3083,9 @@ that needs another mutable thing needs a change of this specification first.
   Whatever is reviewed, approved or tested is this value. What the world does later is not in it. A
   part of it, by `sid`, is again a change set; each part is decided alone. The host can add
   entries that must be *unchanged* in the target; every part keeps them. Such an entry is one with
-  the same entry before and after, and is treated like the others. A change set is used through
+  the same entry before and after, and is treated like the others. A resumed
+  anchor (V9) includes every unchanged basis member automatically.
+  A change set is used through
   a holder that protects it: its world's, or its own (V15).
 - **V12 – landing in a fork.** `land!(target, changes)`, where the target has holder `K`:
   1. In one operation of `K` and of the change set's holder, make a private branch of `K`

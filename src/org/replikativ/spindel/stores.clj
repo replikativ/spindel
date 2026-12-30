@@ -324,15 +324,20 @@
       ::taken (throw (fail ::taken "This sid, or this store, is already registered in the world" {:sid sid :store (:identity reg)}))
       version)))
 
-(defn- begin [state holder overrides exclude]
+(defn- at-cut [cut replacements]
+  (reduce-kv (fn [m sid e]
+               (if (= (:version e) (get-in cut [sid :version]))
+                 m
+                 (assoc m sid e)))
+             cut replacements))
+
+(defn- begin [state holder {:keys [overrides basis]} exclude]
   (let [cut (get-in state [::stores :map] {})
         selected (if (seq exclude) (apply dissoc cut exclude) cut)
-        entries (reduce-kv (fn [m sid e]
-                             (if (= (:version e) (get-in cut [sid :version]))
-                               m
-                               (assoc m sid e)))
-                           selected overrides)
-        initialized (cond-> (update state ::stores assoc :map entries :base entries :holder holder)
+        entries (at-cut selected overrides)
+        ;; An unchanged guard must have one entry even if its parent moved.
+        base (if basis (at-cut entries (at-cut selected basis)) entries)
+        initialized (cond-> (update state ::stores assoc :map entries :base base :holder holder :resumed? (some? basis))
                       (seq exclude) (update-in [::stores :refs] #(apply dissoc % exclude)))]
     (if (identical? cut entries)
       initialized
@@ -359,26 +364,48 @@
 
 (declare protect!)
 
-(defn- restore-fork! [world {:keys [begin] :as opts} accept!]
-  ;; V1 makes the parent holder and registrations stable. Only versions
-  ;; can move while the worker protects the host's pinned checkpoints.
+(defn- checkpoint-entries [cut checkpoints]
+  (into {} (for [[sid {:keys [identity version]}] checkpoints
+                 :let [reg (get-in cut [sid :reg])]]
+             (do (when-not (and reg (= identity (:identity reg)) (some? version))
+                   (throw (fail ::invalid-checkpoint "Checkpoint does not match the registration" {:sid sid})))
+                 [sid {:reg reg :version version :id (next-id)}]))))
+
+(defn- restore-fork! [world {:keys [begin review-basis exclude] :as opts} accept!]
+  ;; V1 makes the parent holder and registrations stable. Versions and
+  ;; membership can move while we protect the host's pinned checkpoints.
   (let [{:keys [holder map]} (stores-of world)
-        overrides (into {} (for [[sid {:keys [identity version]}] begin
-                                 :let [reg (get-in map [sid :reg])]]
-                             (do (when-not (and reg (= identity (:identity reg)) (some? version))
-                                   (throw (fail ::invalid-checkpoint "Checkpoint does not match the registration" {:sid sid})))
-                                 [sid {:reg reg :version version :id (next-id)}])))
+        overrides (checkpoint-entries map begin)
+        basis (when review-basis (checkpoint-entries map review-basis))
+        check! (fn [phase]
+                 (check-entries! world :restore phase overrides identity)
+                 (when basis (check-entries! world :restore phase basis identity)))
         k (child-of! holder opts)]
     (operate-and-wait!
      k [:begin (vec (keys overrides))]
      (fn []
        (try
-         (check-entries! world :restore :use overrides identity)
+         (check! :use)
          (protect! k k overrides nil)
-         (doseq [[_ {:keys [reg version]}] overrides]
-           (store/-view (store-of k (:identity reg)) version (constantly true)))
-         (engine/host-call! world #(do (check-entries! world :restore :deliver overrides identity)
-                                       (accept! k overrides)))
+         (doseq [[sid {:keys [reg version]}] overrides]
+           (let [s (store-of k (:identity reg))
+                 prior (get-in basis [sid :version])]
+             (store/-view s version (constantly true))
+             (when (and basis (not= prior version))
+               ;; The retained step protects its ancestry (V15). A sibling
+               ;; snapshot cannot legitimize an arbitrary change of base.
+               (when-not (and (satisfies? store/ConditionalPublication s)
+                              (true? (store/-includes? s version prior)))
+                 (throw (fail ::invalid-checkpoint "Step does not include its review basis" {:sid sid})))
+               (store/-view s prior (constantly true)))))
+         (engine/host-call!
+          world
+          (fn []
+            (check! :deliver)
+            (let [cut (:map (stores-of world))]
+              (when (and basis (not= (set (keys basis)) (set (keys (apply dissoc cut exclude)))))
+                (throw (fail ::invalid-checkpoint "Resume requires the complete authorized cut" {})))
+              (accept! k {:overrides overrides :basis basis}))))
          ;; A caller interrupted before the fork can give it up while
          ;; retention is running. Only this worker may abandon the holder.
          (finally (refused! k)))))))
@@ -392,6 +419,10 @@
      :begin    {sid {:identity physical-key :version checkpoint}}. Restore
                existing names from authorized, independently pinned versions.
                Each must be retainable and readable before the fork.
+     :review-basis   Resume the original cut from a trusted host record.
+               Same format as :begin. Both maps must cover the complete
+               nonempty cut. Each :begin step must include its basis.
+               Unchanged members become mandatory review guards.
      :before   a function without arguments, run when the fork has completed and
                nothing uses its stores any more, before its branches are removed
      :after    one that is run after that
@@ -399,10 +430,14 @@
   ([world] (fork! world nil))
   ([world opts]
    (host! :fork!)
-   (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after :begin :exclude} (keys opts)))]
+   (when-let [unknown (seq (remove #{:init-state :mergeable? :before :after :begin :review-basis :exclude} (keys opts)))]
      (throw (fail ::unknown-options "Unknown options" {:options (vec unknown)})))
    (when (and (contains? opts :begin) (not (map? (:begin opts))))
      (throw (fail ::invalid-checkpoint "Expected a checkpoint map" {})))
+   (when (contains? opts :review-basis)
+     (let [{:keys [begin review-basis]} opts]
+       (when-not (and (seq begin) (map? review-basis) (= (set (keys begin)) (set (keys review-basis))))
+         (throw (fail ::invalid-checkpoint "Resume needs matching step and review basis maps" {})))))
    (when (contains? opts :exclude)
      (let [exclude (:exclude opts)
            cut (:map (stores-of world))]
@@ -474,11 +509,12 @@
 
 (defn changes
   "V11. Freeze changes in an anchor relative to its fork, optionally requiring
-   unmodified sids as read dependencies. Keep the source open until admission."
+   unmodified sids as read dependencies. An explicit resume guards every
+   unchanged original member. Keep the source open until admission."
   ([world] (changes world []))
   ([world unchanged]
    (host! :changes)
-   (let [{:keys [holder base map]} (stores-of world)]
+   (let [{:keys [holder base map resumed?]} (stores-of world)]
      (when-not (and holder (engine/derived? world) (= (engine/world-id world) (:world @(:state holder))))
        (throw (fail ::not-an-anchor "Review a stores/fork! anchor" {})))
      (let [guards (set unchanged)]
@@ -488,7 +524,7 @@
        (ChangeSet. holder
                    (into {} (for [[sid after] map
                                   :let [before (base sid)]
-                                  :when (or (contains? guards sid) (not (same? before after)))]
+                                  :when (or resumed? (contains? guards sid) (not (same? before after)))]
                               [sid {:before before :after after}])))))))
 
 (defn select-changes
