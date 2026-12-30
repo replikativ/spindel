@@ -402,3 +402,24 @@
             (is (= #{} (stores/view-in root :b identity))))
           (finally (close! holder))))
       (finally (close! child) (close! root)))))
+
+(deftest a-read-guard-needs-only-read-authority
+  (let [root (sp/world)
+        _ (stores/set-access-check! root #(or (not= :guard (:sid %)) (= :read (:operation %))))
+        _ (stores/register! root :guard (fake/fake-store :guard))
+        store (fake/fake-store :late)
+        source (stores/fork! root)
+        target (stores/fork! root)
+        opts {:bindings {:late store}}]
+    (try
+      (stores/register! source :late store)
+      (add! source :late :peer)
+      (let [review (stores/changes source [:guard])
+            {:keys [changes holder]} (result (stores/prepare! review root nil opts))]
+        (try
+          (is (= :landed (:status (result (stores/land-in-fork! target changes opts)))))
+          (is (= :landed (:status (result (stores/publish! root changes (stores/publication-plan changes [:late]) opts)))))
+          (is (= :landed (:status (result (stores/activate! root changes opts)))))
+          (is (= #{:peer} (stores/view-in root :late identity)))
+          (finally (close! holder))))
+      (finally (doseq [w [source target root]] (close! w))))))

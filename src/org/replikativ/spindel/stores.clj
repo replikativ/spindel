@@ -124,7 +124,8 @@
   (let [st (get-in (engine/peek-state world) [::stores])]
     (when (:access st)
       (doseq [[sid x] entries]
-        (check-access! world st sid operation phase (entry-of x))))))
+        (let [guard? (and (:before x) (= (:before x) (:after x)))]
+          (check-access! world st sid (if guard? :read operation) phase (entry-of x)))))))
 
 (defn- commit!
   "One gated comparison and installation. An absent input is expected as nil.
@@ -930,7 +931,9 @@
              root
              (fn []
                (let [m (target-map root k)]
-                 (check-entries! root :adopt :deliver (merge (update-vals entries :after) writes) identity)
+                 (check-entries! root :adopt :deliver
+                                 (reduce-kv (fn [m sid e] (assoc-in m [sid :after] e)) entries writes)
+                                 :after)
                  (cond
                    (or (not (distinct-stores? m entries))
                        (not-every? (fn [[sid e]] (same? e (get m sid))) expected)) :conflict

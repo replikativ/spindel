@@ -2951,6 +2951,8 @@ that needs another mutable thing needs a change of this specification first.
   For restore (V9), preparation (V16) and adoption (V12 and root activation),
   check the requested entries before use and the proposed result before accepting
   it. Use the parent's policy for restore and the target's for the others.
+  An unchanged review guard always requires only read permission, including
+  when other entries in that decision change.
   For publication (V13), check the plan at preflight and again before each
   physical move. Refusal preserves any earlier acknowledged prefix. A check
   cannot by itself exclude a concurrent policy change during dispatch.
