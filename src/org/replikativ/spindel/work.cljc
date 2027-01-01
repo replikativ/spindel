@@ -211,7 +211,13 @@
          (let [[old _] (swap-vals! state #(if (= :full (admission % weight))
                                             (assoc-in % [:writers token] [weight resolve]) %))]
            (case (admission old weight)
-             :full (engine/on-cancel! #(swap! state update :writers dissoc token))
+             :full (engine/on-cancel!
+                    (fn []
+                      ;; Race change! for the registration. Only the winner
+                      ;; acknowledges the started op, even on cancellation.
+                      (let [[prior _] (swap-vals! state update :writers dissoc token)]
+                        (when (contains? (:writers prior) token)
+                          (resolve :closed)))))
              :accepted (resolve :ready)
              (resolve (admission old weight)))))))))
 
