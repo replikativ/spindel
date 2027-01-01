@@ -22,12 +22,14 @@
                                       (finally (sp/release-world! w) (done))))
                                   0)))))))
 
-(defn- registered-wait [processor weight registered]
-  (let [op (work/writable-op processor weight)]
-    (sp/task
-     (sp/await-op (fn [resolve reject]
-                    (op resolve reject)
-                    (sp/deliver! registered true))))))
+(defn- registered-wait
+  ([processor weight registered] (registered-wait processor weight registered identity))
+  ([processor weight registered observe]
+   (let [op (work/writable-op processor weight)]
+     (sp/task
+      (sp/await-op (fn [resolve reject]
+                     (op (fn [status] (observe status) (resolve status)) reject)
+                     (sp/deliver! registered true)))))))
 
 (defn- bounded-drain []
   (sp/task
@@ -103,6 +105,40 @@
 (deftest cancellation-retains-running-capacity-until-join
   #?(:clj (run-scenario cancel-while-running nil)
      :cljs (async done (run-scenario cancel-while-running done))))
+
+(defn- cancel-capacity-wait []
+  (sp/task
+   (doseq [order [:cancel :close :refill]]
+     (let [gate (sp/deferred)
+           registered (sp/deferred)
+           joined (sp/deferred)
+           p (work/start! {:max-outstanding 1} (fn [_] (sp/task (sp/await gate))))]
+       (is (= :accepted (work/offer! p :first)))
+       (let [resolved (sp/deferred)
+             statuses (atom [])
+             waiter (registered-wait p 0 registered
+                                     (fn [status]
+                                       (swap! statuses conj status)
+                                       (sp/deliver! resolved status)))]
+         (sp/await registered)
+         (sp/on-joined waiter #(sp/deliver! joined true))
+         (case order
+           :cancel nil
+           :close (work/close! p)
+           :refill (do (sp/deliver! gate nil) (sp/await resolved)))
+         (sp/cancel-task! waiter)
+         ;; A cancelled writer joins even if the processor stays full.
+         (sp/await joined)
+         (when-not (= order :refill) (sp/deliver! gate nil))
+         (work/close! p)
+         (sp/await (work/completion p))
+         (is (= [(if (= order :refill) :ready :closed)] @statuses))
+         (is (= 1 (:completed (work/snapshot p)))))))
+   :done))
+
+(deftest cancelled-capacity-waiter-joins
+  #?(:clj (run-scenario cancel-capacity-wait nil)
+     :cljs (async done (run-scenario cancel-capacity-wait done))))
 
 (defn- scope-exits []
   (sp/task
